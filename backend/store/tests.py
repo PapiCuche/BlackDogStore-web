@@ -56079,6 +56079,15 @@ class H412bFrontendLegacyRoleParityTest(TestCase):
         # SCAN-TO-STOCK-01 — «Registrar equipo por escaneo»: its endpoints (`/api/admin/inventory/scan/*`) open with
         # `inventory.adjust` and `_LEGACY_INVENTORY_ADJUST_ROLES` (`scan_intake_views._company`).
         'inventory/scan/page.tsx': ('inventory.adjust', _LEGACY_INVENTORY_ADJUST_ROLES),
+        # TRADE-IN VALUATION PRO · Phase 6 — «Parte de pago» (docs/adr-trade-in-valuation.md §4, §8). The endpoints
+        # behind open with `has_capability` and no legacy bridge (`trade_in_tariff_views._company`). The tariff and
+        # the rules read with `tariff.view`. The settings screen opens with it too, or with any other
+        # `sales.tradein.*` (its `anyCapabilities`, which this guard does not read): the policy also answers an
+        # approver, the verification sources also answer `sales.tradein.view/value`, and the screen shows each part
+        # only to whom its endpoint answers.
+        'trade-in/tariff/page.tsx': ('sales.tradein.tariff.view', frozenset()),
+        'trade-in/rules/page.tsx': ('sales.tradein.tariff.view', frozenset()),
+        'trade-in/settings/page.tsx': ('sales.tradein.tariff.view', frozenset()),
     }
 
     _GUARD = _h412b_re.compile(
