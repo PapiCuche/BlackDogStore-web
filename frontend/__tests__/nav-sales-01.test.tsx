@@ -115,8 +115,21 @@ describe('Parte de pago (TRADE-IN VALUATION PRO · fase 6): una entrada con cual
       ['Configuración', '/admin/trade-in/settings'],
     ]);
     expect(tabsAt(FULL, '/admin/trade-in/rules')?.tabs.map((t) => [t.label, t.active])).toEqual([
-      ['Tarifario', false], ['Reglas', true], ['Configuración', false],
+      ['Cotizaciones de recepción', false], ['Evaluar un equipo', false], ['Tarifario', false], ['Reglas', true],
+      ['Configuración', false],
     ]);
+  });
+
+  it('fase 7: quien ve cotizaciones de recepción llega a su lista; quien valoriza, a la evaluación guiada', () => {
+    const viewer = item(member(['sales.tradein.view']), 'sales', 'Parte de pago')!;
+    expect(viewer.href).toBe('/admin/trade-in/quotes');
+    expect(viewer.children.map((c) => [c.label, c.href])).toEqual([['Configuración', '/admin/trade-in/settings']]);
+    const valuer = item(member(['sales.tradein.view', 'sales.tradein.value']), 'sales', 'Parte de pago')!;
+    expect(valuer.href).toBe('/admin/trade-in/quotes');
+    expect(valuer.children.map((c) => [c.label, c.href])).toEqual([
+      ['Evaluar un equipo', '/admin/trade-in/assessments/new'], ['Configuración', '/admin/trade-in/settings'],
+    ]);
+    expect(item(member(['sales.tradein.value']), 'sales', 'Parte de pago')!.href).toBe('/admin/trade-in/assessments/new');
   });
 
   it.each(TRADE_IN)('con sólo %s la entrada existe y lleva a una pantalla que se puede abrir', (capability) => {
@@ -274,6 +287,9 @@ describe('qué entrada queda marcada', () => {
     ['/admin/products/suppliers/offers', '', '/admin/products/suppliers/offers'],
     ['/admin/trade-in/tariff', '', '/admin/trade-in/tariff'],
     ['/admin/trade-in/settings', '', '/admin/trade-in/settings'],
+    ['/admin/trade-in/quotes', '', '/admin/trade-in/quotes'],
+    ['/admin/trade-in/quotes/12', '', '/admin/trade-in/quotes'],
+    ['/admin/trade-in/assessments/new', '?assessment=3', '/admin/trade-in/assessments/new'],
   ])('%s%s marca %s', (path, search, expected) => {
     expect(activeModuleHref(path, search, all)).toBe(expected);
   });
