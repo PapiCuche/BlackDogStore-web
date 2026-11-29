@@ -8,14 +8,14 @@ de esquema (`rollback_r16_schema.sh`) borra los datos de parte de pago y necesit
 («GO vuelta atrás esquema 0199 prod-02»).
 
 ## R16 DESPLEGADA (2026-11-29) — «GO despliegue fc8a938 prod-02»
-Ejecutor: Claude (sesión principal), bajo `backups/ops/prod_lock.sh`. El GO llegó por escrito antes del ensayo, condicionado
+Ejecutor: Claude (sesión principal), bajo `backups/ops/prod_lock.sh`. El GO, con ese texto y ese SHA, llegó por escrito antes del ensayo, condicionado
 a un ensayo sin fallos, migraciones exactas, preflight, backup, candado, vuelta atrás ensayada, ventana y SUNAT apagado; se
 usó sólo después de comprobar todas esas condiciones.
 
 | Paso | Hora (Lima) | Resultado |
 |---|---|---|
 | Compilación `rc-fc8a938` | 07:54–07:56 | Bajo el candado; sólo etiqueta `rc-fc8a938`; R15 sin tocar. Ids fijados con `pin_r16.sh --from-docker`; kit de 32 archivos con MANIFEST verificado en el servidor y en local |
-| Ensayo 1 | 07:57–08:31 | `fails=1`: las pruebas en la imagen no corrían porque `store.test_preflight` arranca Django desde `ROOT/backend`, que no existe en la imagen; el ejecutor paralelo cayó al no poder serializar el error. Fallo del ensayo, no de la release. Logs `r16-rehearsal-try1.log`, `r16-tests-full-try1.log` |
+| Ensayo 1 | 07:57–08:31 | `fails=1`: una prueba de `store.test_preflight` arranca Django en un subproceso desde `ROOT/backend`, carpeta que no existe dentro de la imagen; ese error tumbó el ejecutor paralelo de pruebas y la tanda terminó sin resumen. Fallo del montaje del ensayo, no de la release. Logs `r16-rehearsal-try1.log`, `r16-tests-full-try1.log` |
 | Corrección del kit | 08:31 | `r16_rehearse.sh` monta `backend/` del mismo SHA (de sólo lectura) en `/backend`. El SHA, las imágenes y `d_deploy_r16.sh` no cambian |
 | Ensayo 2 | 08:32–09:06 | `R16_REHEARSAL_DONE fails=0`: 639 pruebas en la imagen OK; candado retenido aborta sin aplicar; migración 0194–0199 en 45 s; intento cortado a medias deja 0198 y R15 sigue sano en esa hoja; vuelta atrás y vuelta adelante; datos idénticos con los dos códigos; SUNAT nunca en producción |
 | Preflights (sólo lectura) | 09:06–09:08 | `PREFLIGHT OK` (plan = exactamente 0194…0199; `fiscal_preflight` beta=GO, production=NO-GO por el interruptor) y `ROLLBACK PREFLIGHT OK` (`plain_rollback=yes`) |
@@ -35,21 +35,29 @@ Lo que el sistema no puede comprobar y atestigua el propietario: alta como emiso
 usuario SOL secundario con perfil de envío, certificado registrado en SOL, acta del contador, procedimiento de
 contingencia y persona y hora para el Resumen Diario manual (hasta C3b).
 
-Orden de activación (`docs/sunat-estado-2026-11.md` §6.1; kit `backups/sunat-activation/`, revisado de forma independiente):
+Orden de activación (`docs/sunat-estado-2026-11.md` §6.1; kit `backups/sunat-activation/`, preparado y revisado por un
+agente revisor distinto del autor; sin uso todavía):
 1. **Propietario:** confirmar por escrito los puntos de arriba.
-2. **Propietario (MASTER):** crear en Configuración › Integraciones › Series fiscales, ambiente PRODUCCIÓN, `F001` y
-   `B001` (y las de notas que vaya a usar) con primer número 1.
-3. **GO del propietario:** «GO activación SUNAT producción black-dog-store».
-4. **GO del operador para el interruptor:** «GO interruptor SUNAT producción prod-02»
-   (`sunat_switch_on.sh`: backup verificado, edición atómica de las dos líneas, recrea sólo el backend con la misma
-   imagen, exige `fiscal_preflight --target production` = GO y, si algo falla, deja el entorno como estaba).
-5. **Propietario (MASTER):** consola → PRODUCCIÓN, «Probar», «Activar» escribiendo `PRODUCCION <RUC>`.
-6. Primera factura de una **venta real**: CDR 0, verificación en la consulta de validez de SUNAT, XML, CDR y hash
+2. **Propietario (MASTER):** crear en Configuración › Integraciones › Series fiscales, ambiente PRODUCCIÓN, la serie de
+   factura (`F…`) y la de boleta (`B…`), y las de notas que vaya a usar, con los nombres que él decida y primer número 1
+   (§6 fila 8).
+3. **Evidencia BETA sobre R16** (§6 fila 9 y §6.1 paso 3): factura, NC, ND, RC y RA aceptados en BETA con sus CDR,
+   con `fiscal_beta_smoke`. Necesita series BETA (hoy no hay ninguna) y su **propio GO para tocar BETA**. Propuesta:
+   hacerla sobre una **copia aislada** de producción con la imagen de R16, para no dejar pedidos ni comprobantes de
+   prueba en la base de producción (el comando persiste lo que crea); nombre de GO propuesto, por aceptar:
+   «GO evidencia BETA R16 copia aislada».
+4. **GO del propietario:** «GO activación SUNAT producción black-dog-store».
+5. **GO del operador para el interruptor** (§6.1 paso 5 sólo dice «su propio GO posterior»; nombre propuesto, por
+   aceptar: «GO interruptor SUNAT producción prod-02»). Antes, revisar la cola BETA pendiente (§6.1 paso 5.2; hoy
+   vacía). `sunat_switch_on.sh`: backup verificado, edición atómica de las dos líneas, recrea sólo el backend con la
+   misma imagen, exige `fiscal_preflight --target production` = GO y, si algo falla, deja el entorno como estaba.
+6. **Propietario (MASTER):** consola → PRODUCCIÓN, «Probar», «Activar» escribiendo `PRODUCCION <RUC>`.
+7. Primera factura de una **venta real**: CDR 0, verificación en la consulta de validez de SUNAT, XML, CDR y hash
    guardados; nunca reemitir ante una respuesta incierta.
 
 Nada de esto se hace sin su GO. No se crean ventas ficticias ni comprobantes de prueba en producción.
 
-## STOCK REAL — sin cambios · espera archivos, aprobación y «GO carga stock real prod-02»
+## STOCK REAL — BLOQUEADO hasta adaptar y reensayar el kit con R16 · luego archivos, aprobación y «GO carga stock real prod-02»
 Kit `backups/stockreal-preview-r15/` (acepta sólo R15: hay que adaptarlo a R16 antes de usarlo). Carpetas privadas
 `backups/stock-real-inbox/` e `backups/stock-real-inbox-existente/`, vacías. Guía `docs/carga-stock-real.md` §0.
 
@@ -59,5 +67,15 @@ Kit `backups/stockreal-preview-r15/` (acepta sólo R15: hay que adaptarlo a R16 
   la 8 (e2e). Decisiones V1–V7 (ADR §13) y D1–D12 abiertas; sin ellas no hay liquidación real.
 - **SUNAT C3b:** envío programado de facturas y Resumen Diario con alertas; conversión de cotizaciones con
   `expected_environment`; guarda de `resolve_environment` en la caja; #467 (G5, renumerar a 0200); G6 (credenciales
-  por empresa); `AddressTypeCode` (migración); reglas xlsx 26.08.2026 del propietario.
+  por empresa); `AddressTypeCode` (migración); releer las reglas de validación de SUNAT (xlsx del 26.08.2026, descargado a mano).
 - **Cron horario `expire_trade_in_quotes`:** necesita su propio GO (`docs/despliegue-produccion.md` §6.1.3f).
+
+## PREGUNTAS ABIERTAS PARA EL PROPIETARIO (ninguna bloquea R16)
+- Escaneo: D-SCAN-2 (si el escaneo registra como entrada de compra) y la prueba en iPad o Android de que el teclado no
+  aparece al escanear. D-SCAN-1, D-SCAN-3 y D-SCAN-4 están decididos (2026-11-27, `docs/adr-scan-to-stock.md` §5).
+- Selector: valores fijados por el texto de la lista, colores marcados a mano, piezas que nombran otro modelo, límite
+  de 40 palabras.
+- Cargas (#434): si `public_notes` y `cosmetic_grade` cuentan como términos comerciales; si un almacenero ve el precio
+  actual de la variante en su vista previa.
+- Parte de pago: V1–V7 (ADR §13), D1–D12; si «Configuración» debe verse también con sólo `tariff.manage` o aprobar
+  (hoy se ve con cualquier `sales.tradein.*` y explica que no puede leer nada).

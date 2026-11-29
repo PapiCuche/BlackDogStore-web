@@ -33,7 +33,15 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
 - `GET/PUT policy/`, `GET verification-sources/`, `GET rules/groups/` y `GET rules/factors/` devuelven `can`.
   `H412bFrontendLegacyRoleParityTest.EXPECTED` gana las tres pantallas (`sales.tradein.tariff.view`, sin puente).
 
-## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 5a: cotización de recepción (#465, en producción con R16 `fc8a9384` (2026-11-29))
+## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 5b: papeles de la cotización de recepción (#466) — en producción con R16 `fc8a9384`, 2026-11-29
+
+**Added**
+- A4, ticket de 80 mm y ESC-POS con QR para la cotización de recepción; cola de impresión (`Idempotency-Key`) con
+  reimpresión de la revisión exacta; sin datos del cliente en los papeles.
+- `manage.py cancel_trade_in_quote_print_jobs` (simulación por omisión, `--apply` para cancelar).
+- Migración `0199_trade_in_quote_print` con guarda de vuelta atrás.
+
+## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 5a: cotización de recepción (#465) — en producción con R16 `fc8a9384`, 2026-11-29
 
 **Added**
 - Cotización de recepción (`CRE-000001`, revisiones `-R2`…) generada desde una evaluación calculada o aprobada y
@@ -49,10 +57,10 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
   al final).
 
 **Ops**
-- Al desplegar con GO hace falta una línea de crontab para `expire_trade_in_quotes`. Sin ella, la lectura ya muestra
-  «Vencida» y bloquea responder; sólo el estado guardado espera.
+- R16 se desplegó sin la línea de crontab de `expire_trade_in_quotes`; instalarla necesita su propio GO. Sin ella, la
+  lectura ya muestra «Vencida» y bloquea responder; sólo el estado guardado espera.
 
-## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 4: evaluación y cálculo (#464, en producción con R16 `fc8a9384` (2026-11-29))
+## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 4: evaluación y cálculo (#464) — en producción con R16 `fc8a9384`, 2026-11-29
 
 **Added**
 - Evaluación de un equipo (`EVA-000001`) sobre su comprobación de identidad, una entrada del tarifario (por id o desde
@@ -66,7 +74,7 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
 - Migración `0197_trade_in_assessment` (dos tablas, una columna con `db_default`, reparación de instalación nueva,
   guarda al final).
 
-## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 3: elegibilidad y verificación asistida de identidad (#463, en producción con R16 `fc8a9384` (2026-11-29))
+## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 3: elegibilidad y verificación asistida de identidad (#463) — en producción con R16 `fc8a9384`, 2026-11-29
 
 **Added**
 - Comprobación de cada equipo ofrecido: identificadores sólo como resumen con clave propia y últimos 4 (nunca enteros en
@@ -79,7 +87,7 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
 - Capacidades de concesión explícita `sales.tradein.view` y `sales.tradein.value`; migración `0196_trade_in_eligibility`
   (cuatro tablas, tres columnas con `db_default` en la política, reparación de instalación nueva, guarda al final).
 
-## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 2: reglas de valorización (#462, en producción con R16 `fc8a9384` (2026-11-29))
+## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 2: reglas de valorización (#462) — en producción con R16 `fc8a9384`, 2026-11-29
 
 **Added**
 - Grupos y preguntas de valorización de cada empresa (batería, estética, funcionamiento, reparaciones, accesorios u
@@ -91,7 +99,7 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
 - Migración `0195_trade_in_rules` (cuatro tablas nuevas, aditiva, guarda de vuelta atrás al final). Sin capacidades
   nuevas: usa las del tarifario.
 
-## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 1: tarifario de recepción por empresa (#457, en producción con R16 `fc8a9384` (2026-11-29))
+## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 1: tarifario de recepción por empresa (#457) — en producción con R16 `fc8a9384`, 2026-11-29
 
 **Added**
 - Tarifario de recepción de equipos usados por empresa: entradas con la identidad que usa la empresa (marca, modelo,
