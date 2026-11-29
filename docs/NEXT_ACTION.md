@@ -1,4 +1,4 @@
-# NEXT ACTION — 2026-11-29 (mañana)
+# NEXT ACTION — 2026-11-29 (tarde)
 
 ## PRODUCCIÓN (prod-02) — R16 `fc8a9384` desde 2026-11-29 09:11 (Lima), esquema `0199_trade_in_quote_print`; sana
 Imágenes `release-fc8a938` (backend `4f43cc6d…`, frontend `fa156dfe…`). Vuelta atrás de código preparada hacia R15
@@ -62,9 +62,16 @@ Kit `backups/stockreal-preview-r15/` (acepta sólo R15: hay que adaptarlo a R16 
 `backups/stock-real-inbox/` e `backups/stock-real-inbox-existente/`, vacías. Guía `docs/carga-stock-real.md` §0.
 
 ## EN DESARROLLO (nada desplegado)
-- **Parte de pago fase 6** (#469, en `master` `2766bb2b`): pantallas de tarifario, reglas y configuración. Irá en la
-  próxima release con su propio GO. Siguen la fase 5c (página pública del QR), la 7 (evaluación guiada y cotizaciones) y
-  la 8 (e2e). Decisiones V1–V7 (ADR §13) y D1–D12 abiertas; sin ellas no hay liquidación real.
+- **Parte de pago fases 5c–8** (todo en `master` `a69b0436`, sin migraciones nuevas sobre 0199; irá en la próxima
+  release R17 con su propio kit, ensayo y GO para su SHA exacto):
+  - Fase 6 (#469 `2766bb2b`): pantallas de tarifario, reglas y configuración.
+  - Fase 5c (#471): página pública del QR (`/cotizacion-equipo/[token]`), sin importes, equipo, IMEI ni cliente.
+  - Fase 7 (#472 `7c86a5db`): evaluación guiada en 5 pasos (`/admin/trade-in/assessments/new`) y cotizaciones de
+    recepción (`/admin/trade-in/quotes`). Nada recibe, paga, abona ni mueve stock.
+  - Fase 8 (#473 `a69b0436`): pruebas Playwright de extremo a extremo (Chromium y WebKit, 7 escenarios) y un trabajo
+    de CI nuevo `e2e-trade-in.yml` (6 min en la ejecución de #473; corre en PR y en push a `master`
+    que tocan `backend/**` o `frontend/app/**`).
+  - Decisiones V1–V7 (ADR §13) y D1–D12 abiertas; sin ellas no hay liquidación real.
 - **SUNAT C3b:** envío programado de facturas y Resumen Diario con alertas; conversión de cotizaciones con
   `expected_environment`; guarda de `resolve_environment` en la caja; #467 (G5, renumerar a 0200); G6 (credenciales
   por empresa); `AddressTypeCode` (migración); releer las reglas de validación de SUNAT (xlsx del 26.08.2026, descargado a mano).
@@ -79,3 +86,15 @@ Kit `backups/stockreal-preview-r15/` (acepta sólo R15: hay que adaptarlo a R16 
   actual de la variante en su vista previa.
 - Parte de pago: V1–V7 (ADR §13), D1–D12; si «Configuración» debe verse también con sólo `tariff.manage` o aprobar
   (hoy se ve con cualquier `sales.tradein.*` y explica que no puede leer nada).
+- Parte de pago, fase 5c: si la página pública muestra número y revisión (hoy sí), sin importes; «Reemplazada» al
+  revisar; «Anulada» nunca se muestra.
+- Parte de pago, fase 7: (1) el selector de equipo del catálogo pide `products.view`; sin él, sólo búsqueda en el
+  tarifario (darlo con `sales.tradein.value` exige un acceso nuevo); (2) un bloqueo marcado no se puede deshacer en la
+  pantalla, pero el servidor aún lo permite mientras la comprobación del equipo esté abierta (queda auditado): ¿hacerlo
+  definitivo en el servidor?; (3) el campo «procedencia» del ADR §3.4 no existe (necesita migración); (4) notas y fotos
+  por respuesta sin endpoint (fotos con identificadores esperan D6); (5) parte de pago contra una cotización de venta:
+  el servidor la acepta, la pantalla sólo ofrece elegir un producto.
+- Parte de pago, fase 8: mantener o quitar el trabajo de CI `e2e-trade-in.yml`; una ejecución manual deja en esa base
+  dos empresas de prueba desactivadas con sus cotizaciones (la base protege las emitidas). Sin verificar: el flujo de
+  evaluación y cotizaciones entre 360 y 768 px (la página pública se revisó a 320, 390, 768 y 1280 px en #471) e
+  impresión real.
