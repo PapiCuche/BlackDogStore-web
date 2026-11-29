@@ -3,7 +3,20 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
-## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 6 · PARCIAL (rama `feat/trade-in-admin-ui`, sin fusionar ni desplegar) · sin migraciones
+## 2026-11-29 (mañana) — R16 `fc8a9384` DESPLEGADA en prod-02 · migraciones `0194`–`0199` · SUNAT producción sigue sin activar
+
+Con el GO del propietario «GO despliegue fc8a938 prod-02» para ese SHA (dado por escrito antes del ensayo y condicionado a él; usado sólo tras cumplirse sus condiciones), entre las 09:08 y las 09:11 (Lima). R16 es
+`master` tras #468: parte de pago fases 1–5b (#457, #462–#466: tarifario, reglas, elegibilidad, evaluación,
+cotización de recepción de 96 h, ticket 80 mm/A4/ESC-POS con QR) y SUNAT C3a (#468: modo producción de la consola
+detrás de `FISCAL_PRODUCTION_ENABLED` y `FISCAL_CONSULT_ENABLED`, apagados). Backup previo `db-20261129-090851`;
+migraciones aplicadas al primer intento (39 s); imágenes ensayadas; datos, Kardex (52 líneas, 14 cadenas, 0
+rupturas), sellos de las 7 notas e IMEI de #22/#23 idénticos; Caddy, CRM, crontab y enrutamiento sin cambios.
+Verificación posterior `R16POST_DONE fails=0`. Nadie tiene capacidades de parte de pago y el cron
+`expire_trade_in_quotes` no está instalado. SUNAT: consola en BETA, `FISCAL_PRODUCTION_ENABLED` y `FISCAL_CONSULT_ENABLED` ausentes (apagados), 0 series y 0
+comprobantes de producción; el diagnóstico de producción da NO-GO por el interruptor, la consulta de CDR y la falta
+de serie de factura de producción. Detalle en `docs/NEXT_ACTION.md`.
+
+## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 6 · en `master` (#469, `2766bb2b`), sin desplegar (no entra en R16) · sin migraciones
 
 Pantallas del panel «Parte de pago» (`docs/adr-trade-in-valuation.md` §8, puntos 1–3): tarifario
 (`/admin/trade-in/tariff`: búsqueda y filtros, insignias, ficha con historial, proponer, aprobar, rechazar, retirar,
@@ -14,19 +27,25 @@ H412b. El backend sólo gana la bandera `can` en las lecturas de política, fuen
 fase: enlazar una entrada con un modelo del catálogo desde el panel, evaluación guiada y cotizaciones (fase 7). No
 recibe, compra, paga ni acredita.
 
-## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 5a · PARCIAL (rama `feat/trade-in-quote`, sin fusionar ni desplegar) · migración `0198_trade_in_quote`
+## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 5b · en producción con R16 `fc8a9384`, 2026-11-29 · migración `0199_trade_in_quote_print`
+
+Papeles de la cotización de recepción (#466): A4, ticket de 80 mm y ESC-POS con QR, cola de impresión con
+reimpresión de la revisión exacta, guarda de vuelta atrás y comando `cancel_trade_in_quote_print_jobs`. Sin datos del
+cliente en los papeles. No recibe, compra, paga ni acredita.
+
+## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 5a · en producción con R16 `fc8a9384`, 2026-11-29 · migración `0198_trade_in_quote`
 
 Cotización de recepción con estados, revisiones, aprobación (también propia con motivo), emisión con vencimiento
 exacto de 96 h por omisión y cron de vencidas (`docs/adr-trade-in-valuation.md` §3.5, §5.3). Sólo backend. Ticket y
-PDF son la fase 5b, enlace público la 5c. No recibe, compra, paga ni acredita.
+PDF llegaron en la fase 5b (#466); el enlace público es la 5c, pendiente. No recibe, compra, paga ni acredita.
 
-## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 4 · PARCIAL (rama `feat/trade-in-assessment`, sin fusionar ni desplegar) · migración `0197_trade_in_assessment`
+## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 4 · en producción con R16 `fc8a9384`, 2026-11-29 · migración `0197_trade_in_assessment`
 
 Evaluación y cálculo (`docs/adr-trade-in-valuation.md` §5–§6, §8.1): del selector al tarifario, respuestas, cálculo
 congelado con el veredicto de seguridad primero, ajuste con motivo y aprobación por otra persona que rechaza un
 cálculo desfasado. Sólo backend; sin fotos (D6) y sin cotización (fase 5). No recibe, compra, paga ni acredita.
 
-## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 3 · PARCIAL (rama `feat/trade-in-eligibility`, sin fusionar ni desplegar) · migración `0196_trade_in_eligibility`
+## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 3 · en producción con R16 `fc8a9384`, 2026-11-29 · migración `0196_trade_in_eligibility`
 
 Elegibilidad de seguridad y verificación asistida de identidad (`docs/adr-trade-in-valuation.md` §3.3, §5.2): bloqueos
 con mínimo obligatorio, registros manuales de consulta en fuentes oficiales de la empresa (sin API ni scraping),
@@ -34,14 +53,14 @@ identificadores sólo como resumen con clave y últimos 4, duplicados contra el 
 empresa, capacidades `sales.tradein.view` / `value` de concesión explícita. Sólo backend; sin fotos hasta D6. No recibe,
 compra, paga ni acredita equipos.
 
-## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 2 · en `master` (#462), sin desplegar · migración `0195_trade_in_rules`
+## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 2 · en producción con R16 `fc8a9384`, 2026-11-29 · migración `0195_trade_in_rules`
 
 Reglas de valorización por empresa sobre el tarifario de la fase 1 (`docs/adr-trade-in-valuation.md` §3.2 y §6):
 grupos y preguntas de la empresa, versiones del conjunto con instantánea congelada y aprobación por otra persona, y el
 cálculo puro (reglas de estado siempre, una de importe por pregunta, sin doble penalización, topes, nunca negativo,
 NO ELEGIBLE sin valor). Sólo backend; las pantallas son la fase 6. No compra, no paga, no acredita ni recibe equipos.
 
-## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 1 · en `master` (#457), sin desplegar · migración `0194_trade_in_tariff`
+## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 1 · en producción con R16 `fc8a9384`, 2026-11-29 · migración `0194_trade_in_tariff`
 
 Tarifario de recepción de equipos usados por empresa (diseño en `docs/adr-trade-in-valuation.md`, PR propio): entradas
 con versiones de sólo añadir, cinco importes Decimal, vigencia en el calendario de la empresa, aprobación de cambios
