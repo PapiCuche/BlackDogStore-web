@@ -801,6 +801,8 @@ urlpatterns = [
          name='admin-trade-in-quote-pdf'),
     path('admin/trade-in/quotes/<int:pk>/print/', tiq.AdminTradeInQuotePrintView.as_view(),
          name='admin-trade-in-quote-print'),
+    # Phase 5c — public, no session: the token in the paper's QR (docs/adr-trade-in-valuation.md §9).
+    path('trade-in/status/<str:token>/', tiq.TradeInQuoteStatusView.as_view(), name='trade-in-quote-status'),
 
     # --- C1.4: bulk imports ------------------------------------------------
     path('admin/imports/inspect/', AdminImportInspectView.as_view(), name='admin-import-inspect'),

@@ -16,8 +16,10 @@ revision's paper. Only the stamp follows the revision's state (VENCIDA, REEMPLAZ
 NEVER ON THE PAPER: the refurbishment cost, the resale estimate, the margin, the tariff's base or maximum, the
 deductions, any note or reason, a full IMEI or serial — and THE CUSTOMER AT ALL: their name is a live look-up that
 falls back to their DNI/RUC, so it would leak a document number and change a reprint. The price of the device bought
-and the difference only for whom the API shows them (`shows_price`). No fiscal series and no QR (the public link is
-phase 5c).
+and the difference only for whom the API shows them (`shows_price`). No fiscal series.
+
+THE QR (5c) opens the public status of THIS revision (`trade_in_quote_public.url_for`): the token is derived, never
+stored, so a reprint draws the same QR and the paper of revision 1 reads «reemplazada» once there is a revision 2.
 
 Drawn by the shared renderers (`document_layout.render_a4`, `ticket_services._Cursor`, `printing.escpos.Receipt`);
 identity, logo and design are the company's: nothing here names a shop. `quote_document`, `ticket_pdf_from_ctx` and
@@ -42,7 +44,10 @@ from .document_legends import (
 )
 
 CONDITIONS_HEADING = 'CONDICIONES'
+QR_CAPTION = 'Escanea el código para consultar el estado y la vigencia de esta cotización.'
 OFFER_LABEL = 'VALOR OFRECIDO'
+#: The QR's side on the 80 mm roll (as the fiscal ticket's).
+QR_SIDE_MM = 28
 #: The statuses whose paper may be printed: the quote was handed to the customer at some point.
 PRINTABLE = frozenset({'issued', 'accepted', 'declined', 'expired', 'superseded'})
 STAMPS = {'expired': 'VENCIDA', 'superseded': 'REEMPLAZADA', 'declined': 'NO ACEPTADA'}
@@ -90,8 +95,10 @@ def build_context(quote, *, show_price: bool = False) -> dict:
     """Everything the papers say, from the revision's frozen columns and the company's identity. `show_price`
     comes from `shows_price` for the person who asked; without it the paper carries no price of the device bought."""
     from . import fiscal_logo
+    from . import trade_in_quote_public as public
     from .company_settings import company_identity
     from .document_design import design_for
+    from .fiscal.qr import render_qr_png
 
     status = quote.effective_status
     if quote.issued_at is None or status not in PRINTABLE:
@@ -113,6 +120,7 @@ def build_context(quote, *, show_price: bool = False) -> dict:
     valid_until = _local(company, quote.valid_until)
     owner_validity = (quote.valid_until - quote.issued_at
                       == timedelta(hours=TRADE_IN_RECEPTION_LEGEND_HOURS))
+    public_url = public.url_for(quote)
     return {
         'logo_png': fiscal_logo.current_png(company),
         'design': design_for(company),
@@ -136,6 +144,8 @@ def build_context(quote, *, show_price: bool = False) -> dict:
         'difference': quote.difference if trading else None,
         'conditions': quote.conditions,
         'stamp': STAMPS.get(status, ''),
+        'public_url': public_url,
+        'qr_png': render_qr_png(public_url),
     }
 
 
@@ -189,6 +199,7 @@ def quote_document(ctx: dict) -> dict:
         'notes': ctx['conditions'],
         'notes_heading': CONDITIONS_HEADING,
         'footnotes': [TRADE_IN_DIFFERENCE_NOTE] if ctx.get('target_price') is not None else [],
+        'qr': {'png': ctx['qr_png'], 'caption': QR_CAPTION} if ctx.get('qr_png') else None,
         # A reprint is the same file: no creation date, no random document id.
         'invariant': True,
         'footer': '  ·  '.join(part for part in (
@@ -204,6 +215,8 @@ def render_a4_pdf(quote, *, show_price: bool = False) -> bytes:
 
 
 def _lay_out(pdf, ctx: dict, content: float, margin: float, page_height: float) -> float:
+    from reportlab.lib.units import mm
+
     from .ticket_services import _Cursor
 
     design = ctx['design']
@@ -245,6 +258,17 @@ def _lay_out(pdf, ctx: dict, content: float, margin: float, page_height: float) 
                 cur.line(text, size=6.5)
     cur.rule()
     cur.line(ctx['legend'], size=7, bold=True, align='center')
+    if ctx.get('qr_png'):
+        side = min(content, QR_SIDE_MM * mm)
+        cur.gap(3)
+        if pdf is not None:
+            from reportlab.lib.utils import ImageReader
+
+            pdf.drawImage(ImageReader(io.BytesIO(ctx['qr_png'])), cur.left + (content - side) / 2, cur.y - side,
+                          width=side, height=side, mask='auto')
+        cur._advance(side)      # the QR's own height, whatever the density of the gaps
+        cur.gap(2)
+        cur.line(QR_CAPTION, size=6.5, align='center')
     if design.footer_text:
         cur.line(design.footer_text, size=6.5, align='center')
     cur.gap(margin)
@@ -325,6 +349,9 @@ def escpos_from_ctx(ctx: dict, *, paper_width_mm: int = 80, encoding: str = 'cp8
                 r.line(text)
     r.rule()
     r.line(ctx['legend'], align='center', bold=True)
+    if ctx.get('public_url'):
+        r.qr(ctx['public_url'])
+        r.line(QR_CAPTION, align='center')
     if design.footer_text:
         r.line(design.footer_text, align='center')
     return r.cut().to_bytes()

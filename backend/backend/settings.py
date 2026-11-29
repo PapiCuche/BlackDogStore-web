@@ -169,6 +169,8 @@ REST_FRAMEWORK = {
         # TRACKING. Una página de seguimiento pide la orden y una imagen por foto.
         'tracking_read': '240/min',
         'tracking_write': '20/min',
+        # TRADE-IN VALUATION PRO · 5c. The public status of a trade-in quote: one request per page view.
+        'trade_in_quote_status': '30/min',
         # Meta reports every sent, delivered and read message here.
         'whatsapp_webhook': '600/min',
         'account_repairs': '60/min',

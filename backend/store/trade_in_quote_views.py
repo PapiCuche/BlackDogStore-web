@@ -23,7 +23,7 @@ from . import trade_in_quote as quotes
 from . import trade_in_tariff as tariff
 from .models import TradeInAssessment, TradeInQuote
 from .tenancy import has_capability, visible_branches
-from .throttles import AdminSalesQuotesThrottle, AdminSalesQuoteWriteThrottle
+from .throttles import AdminSalesQuotesThrottle, AdminSalesQuoteWriteThrottle, TradeInQuoteStatusThrottle
 from .trade_in_tariff_views import _body, _company, _error, _not_found, _person
 
 
@@ -310,3 +310,40 @@ class AdminTradeInQuotePrintView(APIView):
         return Response({'id': job.pk, 'status': job.status, 'printer': printer.pk, 'printer_name': printer.name,
                          'trade_in_quote': found.pk},
                         status=status.HTTP_200_OK if existed else status.HTTP_201_CREATED)
+
+
+# =============================================================================
+# Phase 5c — the public status of a trade-in quote: `GET /api/trade-in/status/<token>/` (adr §9)
+# =============================================================================
+
+PUBLIC_NOT_FOUND = 'No encontrado.'
+
+
+def _public(response):
+    """Private to whoever holds the paper: never cached, never indexed, and its address is never handed on."""
+    response['Cache-Control'] = 'private, max-age=0, no-store'
+    response['Pragma'] = 'no-cache'
+    response['Referrer-Policy'] = 'no-referrer'
+    response['X-Robots-Tag'] = 'noindex, nofollow'
+    return response
+
+
+class TradeInQuoteStatusView(APIView):
+    """
+    GET — the state and the validity of ONE issued revision, from the token in its QR. No session and no cookies:
+    the token is the only thing that authorises, and a `?company=` or a signed-in user changes nothing. Whatever does
+    not resolve answers the same 404 with the same body and headers.
+    """
+
+    authentication_classes: list = []
+    permission_classes = [permissions.AllowAny]
+    throttle_classes = [TradeInQuoteStatusThrottle]
+    http_method_names = ['get', 'head', 'options']
+
+    def get(self, request, token=None):
+        from . import trade_in_quote_public as public
+
+        quote = public.resolve(token)
+        if quote is None:
+            return _public(Response({'detail': PUBLIC_NOT_FOUND}, status=status.HTTP_404_NOT_FOUND))
+        return _public(Response(public.public_view(quote)))
