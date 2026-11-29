@@ -29,7 +29,7 @@ const WRONG = BODY + String((Number(luhnCheckDigit(BODY)) + 1) % 10);
 
 describe('identificadores', () => {
   it('el IMEI se lee sin separadores y se valida por largo y dígito verificador', () => {
-    expect(cleanImei('3569 3803-5643.00/1')).toBe('356938035643001');
+    expect(cleanImei(`${IMEI.slice(0, 4)} ${IMEI.slice(4, 8)}-${IMEI.slice(8, 12)}.${IMEI.slice(12, 14)}/${IMEI.slice(14)}`)).toBe(IMEI);
     expect(imeiProblem('')).toBe('');
     expect(imeiProblem(IMEI)).toBe('');
     expect(imeiProblem(`${IMEI.slice(0, 7)} ${IMEI.slice(7)}`)).toBe('');
