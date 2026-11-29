@@ -8,7 +8,7 @@
  * Ni un importe, ni el equipo, ni un identificador: un enlace reenviado no los reparte.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   fetchTradeInStatus,
@@ -28,7 +28,7 @@ const TONES: Record<TradeInPublicStatus, string> = {
 const MEANINGS: Record<TradeInPublicStatus, string> = {
   valid: "Puedes presentarla en la tienda hasta la fecha y hora indicadas.",
   expired: "Esta cotización venció. Pide en la tienda una nueva evaluación de tu equipo.",
-  superseded: "Esta cotización fue reemplazada por una revisión más reciente. Pide en la tienda la vigente.",
+  superseded: "Esta cotización fue reemplazada por una revisión y ya no vale. Consulta su situación en la tienda.",
   accepted: "Aceptaste esta cotización. La tienda hará la verificación final del equipo al recibirlo.",
   declined: "Esta cotización no fue aceptada.",
 };
@@ -49,6 +49,8 @@ function Shell({ children }: { children: React.ReactNode }) {
 
 export function TradeInStatusView({ token }: { token: string }) {
   const [state, setState] = useState<State>({ kind: "loading" });
+  // A reply that arrives after the page left (or after another token) is not drawn.
+  const live = useRef<string | null>(token);
 
   const settle = useCallback((result: TradeInQuoteStatus | unknown) => {
     if (result instanceof TradeInStatusError && result.isNotFound) setState({ kind: "missing" });
@@ -56,21 +58,26 @@ export function TradeInStatusView({ token }: { token: string }) {
     else setState({ kind: "ready", data: result as TradeInQuoteStatus });
   }, []);
 
+  const ask = useCallback((asked: string) => {
+    const done = (result: unknown) => { if (live.current === asked) settle(result); };
+    fetchTradeInStatus(asked).then(done, done);
+  }, [settle]);
+
   useEffect(() => {
-    let cancelled = false;
-    const done = (result: unknown) => { if (!cancelled) settle(result); };
-    fetchTradeInStatus(token).then(done, done);
-    return () => { cancelled = true; };
-  }, [token, settle]);
+    live.current = token;
+    ask(token);
+    return () => { live.current = null; };
+  }, [token, ask]);
 
   const retry = () => {
     setState({ kind: "loading" });
-    fetchTradeInStatus(token).then(settle, settle);
+    ask(token);
   };
 
   if (state.kind === "loading") {
     return (
       <Shell>
+        <h1 className="sr-only">Estado de tu cotización</h1>
         <p className="text-center text-sm text-muted" role="status">Consultando la cotización…</p>
       </Shell>
     );
@@ -94,6 +101,7 @@ export function TradeInStatusView({ token }: { token: string }) {
     return (
       <Shell>
         <div className="text-center">
+          <h1 className="sr-only">Estado de tu cotización</h1>
           <p role="alert" className="rounded-xl border border-danger-border bg-danger-surface px-4 py-3 text-sm text-danger">
             No pudimos consultar la cotización. Inténtalo de nuevo en unos minutos.
           </p>

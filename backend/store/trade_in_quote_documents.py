@@ -199,7 +199,7 @@ def quote_document(ctx: dict) -> dict:
         'notes': ctx['conditions'],
         'notes_heading': CONDITIONS_HEADING,
         'footnotes': [TRADE_IN_DIFFERENCE_NOTE] if ctx.get('target_price') is not None else [],
-        'qr': {'png': ctx['qr_png'], 'caption': QR_CAPTION} if ctx.get('qr_png') else None,
+        'qr': {'png': ctx['qr_png'], 'caption': QR_CAPTION} if ctx.get('public_url') else None,
         # A reprint is the same file: no creation date, no random document id.
         'invariant': True,
         'footer': '  ·  '.join(part for part in (
@@ -258,7 +258,7 @@ def _lay_out(pdf, ctx: dict, content: float, margin: float, page_height: float) 
                 cur.line(text, size=6.5)
     cur.rule()
     cur.line(ctx['legend'], size=7, bold=True, align='center')
-    if ctx.get('qr_png'):
+    if ctx.get('public_url'):
         side = min(content, QR_SIDE_MM * mm)
         cur.gap(3)
         if pdf is not None:

@@ -340,10 +340,14 @@ class TradeInQuoteStatusView(APIView):
     throttle_classes = [TradeInQuoteStatusThrottle]
     http_method_names = ['get', 'head', 'options']
 
+    def finalize_response(self, request, response, *args, **kwargs):
+        # Every answer of this route, also a 429 from the throttle or a 405: the same private, unindexed headers.
+        return _public(super().finalize_response(request, response, *args, **kwargs))
+
     def get(self, request, token=None):
         from . import trade_in_quote_public as public
 
         quote = public.resolve(token)
         if quote is None:
-            return _public(Response({'detail': PUBLIC_NOT_FOUND}, status=status.HTTP_404_NOT_FOUND))
-        return _public(Response(public.public_view(quote)))
+            return Response({'detail': PUBLIC_NOT_FOUND}, status=status.HTTP_404_NOT_FOUND)
+        return Response(public.public_view(quote))

@@ -215,9 +215,18 @@ class ThrottleTest(PublicBase):
                      self.status_of(token).status_code]
             other_address = self.status_of(token, REMOTE_ADDR='203.0.113.9').status_code
             signed_in = APIClient()
-            signed_in.force_authenticate(self.reader)
-            with_session = self.status_of(token, client=signed_in).status_code
+            signed_in.force_login(self.reader)          # a real session cookie, as a browser would send it
+            with_session = self.status_of(token, client=signed_in)
+            other_method = self.anon.post(f'{PUBLIC}{token}/', {}, REMOTE_ADDR='203.0.113.10')
         self.assertEqual(codes, [404, 200, 429])
+        # The throttle's 429 and a refused method carry the route's private headers too.
+        for response in (with_session, other_method):
+            with self.subTest(code=response.status_code):
+                self.assertIn('no-store', response['Cache-Control'])
+                self.assertEqual(response['Referrer-Policy'], 'no-referrer')
+                self.assertEqual(response['X-Robots-Tag'], 'noindex, nofollow')
+        self.assertEqual(other_method.status_code, 405)
+        with_session = with_session.status_code
         self.assertEqual(other_address, 200)
         self.assertEqual(with_session, 429)
 

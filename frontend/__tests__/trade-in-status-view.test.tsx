@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 
 import { TradeInStatusView } from '@/app/cotizacion-equipo/[token]/TradeInStatusView';
 import { metadata } from '@/app/cotizacion-equipo/[token]/page';
@@ -105,6 +105,34 @@ test.each([
 
   expect(await screen.findByRole('alert')).toHaveTextContent(/inténtalo de nuevo/i);
   expect(screen.queryByText('Esta cotización no está disponible')).not.toBeInTheDocument();
+});
+
+test('trying again asks the server again and draws its answer; every state has a page heading', async () => {
+  reply = { status: 503, body: null };
+  render(<TradeInStatusView token={TOKEN} />);
+  expect(await screen.findByRole('alert')).toBeInTheDocument();
+  expect(screen.getByRole('heading', { level: 1, name: 'Estado de tu cotización' })).toBeInTheDocument();
+
+  reply = { status: 200, body: payload() };
+  fireEvent.click(screen.getByRole('button', { name: 'Volver a intentar' }));
+  expect(await screen.findByText('Vigente')).toBeInTheDocument();
+  expect(requests).toHaveLength(2);
+});
+
+test('a late reply for an earlier token is not drawn over the current one', async () => {
+  const pending: ((value: Response) => void)[] = [];
+  global.fetch = jest.fn(() => new Promise<Response>((resolve) => { pending.push(resolve); })) as unknown as typeof fetch;
+  const ok = (body: unknown) => ({ ok: true, status: 200, json: async () => body } as Response);
+  const { rerender } = render(<TradeInStatusView token="primero" />);
+  rerender(<TradeInStatusView token="segundo" />);
+  expect(pending).toHaveLength(2);
+
+  pending[1](ok(payload()));
+  expect(await screen.findByText('Vigente')).toBeInTheDocument();
+  pending[0](ok(payload({ status: 'expired', status_label: 'Vencida' })));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(screen.queryByText('Vencida')).not.toBeInTheDocument();
+  expect(screen.getByText('Vigente')).toBeInTheDocument();
 });
 
 test('a body that is not the closed list is not drawn', async () => {
