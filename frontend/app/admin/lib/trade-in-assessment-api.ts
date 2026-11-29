@@ -121,6 +121,13 @@ export function createCheck(input: CheckInput): Promise<DeviceCheck> {
   return json(`${BASE}checks/`, send("POST", input), "No se pudo registrar el equipo.");
 }
 
+export type CheckRow = Pick<DeviceCheck, "id" | "branch" | "branch_name" | "status" | "description" | "imei" | "serial" |
+  "created_at" | "eligibility">;
+
+export function fetchChecks(status: "open" | "closed" | "all" = "open"): Promise<{ results: CheckRow[] }> {
+  return json(`${BASE}checks/${query({ status })}`, undefined, "No se pudieron cargar las comprobaciones.");
+}
+
 export function fetchCheck(id: number): Promise<DeviceCheck> {
   return json(`${BASE}checks/${id}/`, undefined, "No se pudo cargar la comprobación del equipo.");
 }
@@ -222,6 +229,8 @@ export type Assessment = AssessmentRow & {
   approval_note: string;
   created_by: string | null;
   cancel_reason: string;
+  /** A quoted assessment's quote (its latest revision); null otherwise. */
+  quote: number | null;
   actions: AssessmentActions;
 };
 
@@ -361,7 +370,7 @@ export const QUOTE_STATUS_LABELS: Record<QuoteStatus, string> = {
 
 /** The filters of the list, as the server reads `?status=` («current» by default; «expired» is derived). */
 export const QUOTE_FILTERS: { value: string; label: string }[] = [
-  { value: "current", label: "Vigentes y en curso" },
+  { value: "current", label: "Todas menos las reemplazadas" },
   { value: "pending_approval", label: "Pendientes de aprobación" },
   { value: "approved", label: "Aprobadas sin emitir" },
   { value: "issued", label: "Emitidas" },

@@ -32,6 +32,8 @@ export function reachableSteps(state: {
 }): StepId[] {
   if (!state.check || !state.assessment) return ["identify"];
   if (state.check.eligibility === "not_eligible") return ["identify", "security"];
+  // Cancelled: nothing is edited any more; the review says so and offers closing the device check.
+  if (state.assessment.status === "cancelled") return ["identify", "security", "review"];
   const steps: StepId[] = ["identify", "security", "checklist"];
   if (CALCULATED.has(state.assessment.status)) steps.push("summary", "review");
   return steps;
@@ -188,7 +190,8 @@ const STALE_REASONS: Record<string, string> = {
 };
 
 const HINTS: Record<string, { step?: StepId; hint: string }> = {
-  tariff_missing: { step: "identify", hint: "Ese equipo no tiene precio en vigor en el tarifario. Pide su precio a quien administra el tarifario." },
+  // No step: with an assessment open the entry is fixed, and the way out is a price, not a step.
+  tariff_missing: { hint: "Ese equipo no tiene precio en vigor en el tarifario. Pide su precio a quien administra el tarifario." },
   tariff_ambiguous: { step: "identify", hint: "Varios equipos del tarifario podrían ser éste: elige el exacto en la lista." },
   rules_missing: { step: "checklist", hint: "No hay reglas de valorización en vigor hoy: pide a quien las administra que apruebe una versión." },
   customer_required: { step: "security", hint: "La empresa pide identificar al cliente: elígelo en «Procedencia y seguridad»." },
@@ -201,6 +204,7 @@ const HINTS: Record<string, { step?: StepId; hint: string }> = {
   expired: { hint: "La cotización venció: revísala para ofrecer otra con lo que está en vigor hoy." },
   not_issued: { hint: "Sólo se imprime y se responde una cotización emitida." },
   check_closed: { step: "identify", hint: "La comprobación del equipo está cerrada: empieza una evaluación nueva." },
+  closed: { hint: "La comprobación del equipo está cerrada: empieza una evaluación nueva." },
   check_in_use: { step: "identify", hint: "Ese equipo ya tiene una evaluación en curso: retómala desde la lista." },
   not_editable: { hint: "La evaluación ya no se modifica: está cotizada o anulada." },
   identifier_in_text: { hint: "Quita el IMEI, la serie u otros identificadores del texto: van en sus campos." },
@@ -226,7 +230,7 @@ export function explainError(error: unknown): Explained {
   }
   if (error.code === "above_maximum") {
     const maximum = typeof error.body.maximum === "string" ? error.body.maximum : "";
-    return { ...base, step: "summary", hint: maximum ? `El máximo autorizado para este equipo es ${formatMoney(maximum)}.` : undefined };
+    return { ...base, step: "summary", hint: maximum ? `El máximo autorizado para este equipo es ${formatMoney(maximum, typeof error.body.currency === "string" ? error.body.currency : "PEN")}.` : undefined };
   }
   const known = HINTS[error.code];
   if (!known || known.hint === error.message) return known ? { ...base, step: known.step } : base;

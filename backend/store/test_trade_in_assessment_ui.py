@@ -202,3 +202,28 @@ class AssessmentQuoteActionTest(QuoteBase):
         self.assertEqual(pending['eligibility'], 'pending_verification')
         self.assertFalse(self.actions(pending['id'])['quote'])
         self.post('quotes/', {'assessment': pending['id']}, expect=409)
+
+
+class ReviewFindingsTest(QuoteBase):
+    """Review of the phase-7 PR: what the screens need to resume a quoted assessment and to say VENCIDA everywhere."""
+
+    def test_a_quoted_assessment_names_its_live_quote(self):
+        done = self.calculated()
+        self.assertIsNone(self.api(self.valuer).get(f'{URL}assessments/{done["id"]}/').json()['quote'])
+        created = self.post('quotes/', {'assessment': done['id']})
+        self.assertEqual(self.api(self.valuer).get(f'{URL}assessments/{done["id"]}/').json()['quote'], created['id'])
+        second = self.act(created['id'], 'revise')
+        self.assertEqual(self.api(self.valuer).get(f'{URL}assessments/{done["id"]}/').json()['quote'], second['id'])
+
+    def test_the_revisions_say_the_derived_expiry(self):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        created = self.quote()
+        self.act(created['id'], 'issue')
+        past = timezone.now() - timedelta(hours=100)
+        TradeInQuote.objects.filter(pk=created['id']).update(issued_at=past, valid_until=past + timedelta(hours=96))
+        body = self.api(self.reader).get(f'{URL}quotes/{created["id"]}/').json()
+        self.assertEqual(body['status'], 'expired')
+        self.assertEqual(body['revisions'], [{'id': created['id'], 'revision': 1, 'status': 'expired'}])

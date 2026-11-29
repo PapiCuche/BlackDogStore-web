@@ -104,6 +104,9 @@ function CustomerPicker({ assessment, context, onChange }: {
       <h3 id="tradein-customer" className="text-sm font-semibold text-foreground">
         Cliente{required ? " *" : " (opcional)"}
       </h3>
+      {assessment.actions.edit && assessment.status !== "draft" ? (
+        <p className="text-xs text-muted">Cambiar el cliente descarta el cálculo: la evaluación vuelve a borrador y se calcula otra vez.</p>
+      ) : null}
       {assessment.customer ? (
         <p className="flex flex-wrap items-center gap-2 text-sm">
           <span className="font-semibold">{label || `Cliente n.º ${assessment.customer}`}</span>
@@ -193,7 +196,7 @@ function BlockerWalker({ check, onCheck }: { check: DeviceCheck; onCheck: (check
             {current.mandatory ? <Badge tone="info">Obligatorio</Badge> : null}
             <Badge tone={stateTone(current.state)}>{STATE_TEXT[current.state] ?? current.state}</Badge>
           </p>
-          {check.actions.answer && current.source !== "identity_record" ? (
+          {check.actions.answer && check.eligibility !== "not_eligible" && current.source !== "identity_record" ? (
             <>
               <div>
                 <label htmlFor="tradein-blocker-note" className={labelClass}>Nota (opcional, sin identificadores)</label>
@@ -213,6 +216,8 @@ function BlockerWalker({ check, onCheck }: { check: DeviceCheck; onCheck: (check
             </>
           ) : current.source === "identity_record" ? (
             <p className="text-sm text-muted">Lo marcó una verificación de identidad registrada: no se responde a mano.</p>
+          ) : check.eligibility === "not_eligible" ? (
+            <p className="text-sm text-muted">Con un bloqueo marcado no se cambian respuestas: se cierra la comprobación y, si hace falta, se empieza otra.</p>
           ) : null}
           <div className="flex flex-wrap gap-2">
             <button type="button" className={internalButtonClass} disabled={index === 0} onClick={() => setIndex(index - 1)}>Anterior</button>
@@ -266,12 +271,16 @@ function IdentityVerification({ check, sources, onCheck }: {
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if (!open || !result) return;
+    if (Boolean(date) !== Boolean(time)) {
+      setExplained({ code: "checked_at", message: "Indica la fecha y la hora de la consulta, o deja las dos vacías para registrar la de ahora." });
+      return;
+    }
     setBusy(true);
     setExplained(null);
     try {
       const saved = await recordIdentity(check.id, {
         slot: open, result, source: result === "declared_clear" ? null : (source || null),
-        checked_at: date ? `${date}T${time || "00:00"}` : undefined, note: note.trim(),
+        checked_at: date && time ? `${date}T${time}` : undefined, note: note.trim(),
       });
       onCheck(saved);
       setOpen(null);
@@ -356,7 +365,7 @@ function IdentityVerification({ check, sources, onCheck }: {
                       <input id={`tradein-time-${item.slot}`} type="time" value={time} onChange={(event) => setTime(event.target.value)} className={fieldClass} />
                     </div>
                   </div>
-                  <p className="text-xs text-muted">Sin fecha, se registra la de ahora. La hora es la de la empresa.</p>
+                  <p className="text-xs text-muted">Sin fecha ni hora, se registra la de ahora. La hora es la de la empresa.</p>
                   <div>
                     <label htmlFor={`tradein-record-note-${item.slot}`} className={labelClass}>Nota (opcional, sin identificadores)</label>
                     <input id={`tradein-record-note-${item.slot}`} value={note} onChange={(event) => setNote(event.target.value)} maxLength={300} className={fieldClass} />

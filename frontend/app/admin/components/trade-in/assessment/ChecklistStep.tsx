@@ -37,20 +37,24 @@ function QuestionField({ question, value, onChange, disabled, missing }: {
       : question.input === "boolean" ? [{ value: "true", label: "Sí" }, { value: "false", label: "No" }]
         : question.input === "choice" ? question.options.map((option) => ({ value: option, label: option }))
           : [];
+  const missingText = missing ? <p id={`${id}-missing`} className="mt-1 text-xs text-danger">Sin responder.</p> : null;
   if (question.input === "percent") {
     return (
       <div>
         <label htmlFor={`${id}-percent`} className={labelClass}>{question.label} (%)</label>
         <input id={`${id}-percent`} type="number" inputMode="decimal" min={0} max={100} step="0.01" value={value}
           onChange={(event) => onChange(event.target.value)} disabled={disabled}
-          aria-invalid={missing ? "true" : undefined} className={fieldClass} />
+          aria-invalid={missing ? "true" : undefined} aria-describedby={missing ? `${id}-missing` : undefined}
+          className={fieldClass} />
+        {missingText}
       </div>
     );
   }
   return (
-    <fieldset aria-invalid={missing ? "true" : undefined}>
-      <legend className="text-sm font-semibold text-foreground">{question.label}</legend>
-      <div className="mt-2 flex flex-wrap gap-2">
+    <div>
+      <p id={`${id}-label`} className="text-sm font-semibold text-foreground">{question.label}</p>
+      <div role="radiogroup" aria-labelledby={`${id}-label`} aria-invalid={missing ? "true" : undefined}
+        aria-describedby={missing ? `${id}-missing` : undefined} className="mt-2 flex flex-wrap gap-2">
         {options.map((option) => (
           <label key={option.value}
             className={`inline-flex min-h-11 cursor-pointer items-center rounded-lg border px-3 py-2 text-sm has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-foreground/30 has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50 ${
@@ -61,8 +65,8 @@ function QuestionField({ question, value, onChange, disabled, missing }: {
           </label>
         ))}
       </div>
-      {missing ? <p className="mt-1 text-xs text-danger">Sin responder.</p> : null}
-    </fieldset>
+      {missingText}
+    </div>
   );
 }
 
@@ -100,9 +104,11 @@ export function ChecklistStep({ assessment, onAssessment, onCalculated, onGoTo }
     setBusy(true);
     setExplained(null);
     try {
-      const wanted = Object.fromEntries(questions.map((q) => [q.code, answers[q.code].trim()]));
-      const saved = await saveAnswers(assessment.id, wanted);
-      onAssessment(saved);
+      // Rules that ask nothing of this device: there is nothing to save (the server refuses an empty set).
+      if (questions.length) {
+        const wanted = Object.fromEntries(questions.map((q) => [q.code, answers[q.code].trim()]));
+        onAssessment(await saveAnswers(assessment.id, wanted));
+      }
       onCalculated(await calculateAssessment(assessment.id));
     } catch (err) {
       setExplained(explainError(err));

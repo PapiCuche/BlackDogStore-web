@@ -12,7 +12,7 @@
  * una reimpresión es una clave nueva. Aceptar no recibe el equipo, no paga y no acredita (01B / 01C, D1–D12).
  */
 import { useRef, useState } from "react";
-import { saveBlob } from "../../../lib/trade-in-api";
+import { TradeInApiError, saveBlob } from "../../../lib/trade-in-api";
 import { explainError, type Explained } from "../../../lib/trade-in-assessment-flow";
 import {
   downloadTradeInQuotePdf,
@@ -62,7 +62,10 @@ export function QuoteActions({ quote, onChange }: { quote: Quote; onChange: (quo
       setMessage(`Ticket enviado a ${job.printer_name}.`);
       printKey.current = newPrintKey();     // the next press is a reprint: a new key
     } catch (err) {
-      setExplained(explainError(err));      // the same key on a retry: never printed twice
+      // The same key on a retry: never printed twice. A 409 says the key belongs to another quote or printer: that
+      // key is spent, the next press is a new one.
+      if (err instanceof TradeInApiError && err.status === 409) printKey.current = newPrintKey();
+      setExplained(explainError(err));
     } finally {
       setBusy(null);
     }

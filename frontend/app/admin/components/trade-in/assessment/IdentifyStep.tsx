@@ -11,6 +11,7 @@ import { useEffect, useState } from "react";
 import { IMEI_PROBLEM_TEXT, imeiProblem, serialProblem } from "../../../lib/trade-in-identifiers";
 import { explainError, type Explained } from "../../../lib/trade-in-assessment-flow";
 import {
+  closeCheck,
   createAssessment,
   createCheck,
   type Assessment,
@@ -21,16 +22,18 @@ import {
 import { searchQuoteProducts, type QuoteProductHit } from "../../../lib/sales-quotes-api";
 import { formatMoney } from "../../../lib/trade-in-api";
 import { internalButtonClass, internalPrimaryButtonClass } from "../../internal-ui";
-import { fieldClass, labelClass } from "../trade-in-ui";
+import { DecisionForm, fieldClass, labelClass } from "../trade-in-ui";
 import { ExplainedNotice, IdentifierField } from "./assessment-ui";
 import { TariffDevicePicker, TariffSearch, choiceWords } from "./TariffDevicePicker";
 
 type Purpose = "valuation_only" | "trade_towards";
 
 export function IdentifyStep({
-  context, check, onOpened, onCheck,
+  context, check, onOpened, onCheck, onClosed,
 }: {
   context: AssessmentContext;
+  /** The check taken up was closed here: the wizard starts over. */
+  onClosed?: () => void;
   /** A check registered in an earlier try whose assessment did not open: it is not registered twice. */
   check: DeviceCheck | null;
   onCheck: (check: DeviceCheck) => void;
@@ -51,26 +54,29 @@ export function IdentifyStep({
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [explained, setExplained] = useState<Explained | null>(null);
+  const [closing, setClosing] = useState(false);
 
   const imeiText = imeiProblem(imei);
   const imei2Text = imeiProblem(imei2);
   const serialText = serialProblem(serial);
   const badCheckDigit = !noImei && (imeiText === "check_digit" || imei2Text === "check_digit");
 
-  const searchingProducts = purpose === "trade_towards" && typeof branch === "number" && productTerm.trim().length >= 2;
+  const productBranch = check ? check.branch : branch;
+  const searchingProducts = purpose === "trade_towards" && typeof productBranch === "number" && productTerm.trim().length >= 2;
   useEffect(() => {
     if (!searchingProducts) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      searchQuoteProducts(branch as number, productTerm.trim())
+      searchQuoteProducts(productBranch as number, productTerm.trim())
         .then((data) => { if (!cancelled) setProducts(data.results); })
         .catch(() => { if (!cancelled) setProducts([]); });
     }, 250);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [searchingProducts, branch, productTerm]);
+  }, [searchingProducts, productBranch, productTerm]);
 
   function firstProblem(): string {
-    if (check) return entry ? "" : "Elige el equipo del tarifario.";
+    const target = purpose === "trade_towards" && !product ? "Elige el producto que compra el cliente." : "";
+    if (check) return entry ? target : "Elige el equipo del tarifario.";
     if (branch === "") return "Elige la sucursal.";
     if (!entry) return "Elige el equipo del tarifario.";
     if (noImei) {
@@ -84,8 +90,7 @@ export function IdentifyStep({
       if (serial && serialText) return serialText;
       if (badCheckDigit && !confirmedInvalid) return "Confirma que el IMEI está bien escrito o corrígelo.";
     }
-    if (purpose === "trade_towards" && !product) return "Elige el producto que compra el cliente.";
-    return "";
+    return target;
   }
 
   async function submit(event: React.FormEvent) {
@@ -132,9 +137,21 @@ export function IdentifyStep({
           </select>
         </div>
       ) : (
-        <p className="rounded-lg border border-bd-border bg-background px-4 py-3 text-sm">
-          {`Equipo registrado en ${check.branch_name}: ${check.has_imei ? `IMEI ${check.imei}` : `serie ${check.serial}`}. Elige su equipo del tarifario para abrir la evaluación.`}
-        </p>
+        <div className="space-y-2 rounded-lg border border-bd-border bg-background px-4 py-3 text-sm">
+          <p>{`Equipo registrado en ${check.branch_name}: ${check.has_imei ? `IMEI ${check.imei}` : `serie ${check.serial}`}. Elige su equipo del tarifario para abrir la evaluación, o cierra la comprobación si el cliente no sigue.`}</p>
+          {check.actions.close && !closing ? (
+            <button type="button" className={internalButtonClass} onClick={() => setClosing(true)}>Cerrar la comprobación</button>
+          ) : null}
+          {closing ? (
+            <DecisionForm confirmLabel="Cerrar la comprobación" noteLabel="Motivo del cierre (sin identificadores)" required danger
+              onSubmit={async (reason) => {
+                onCheck(await closeCheck(check.id, reason));
+                setClosing(false);
+                onClosed?.();
+              }}
+              onCancel={() => setClosing(false)} />
+          ) : null}
+        </div>
       )}
 
       <section aria-labelledby="tradein-device" className="space-y-3">
@@ -204,7 +221,7 @@ export function IdentifyStep({
           <div className="space-y-2">
             <label htmlFor="tradein-target" className={labelClass}>Producto que compra el cliente</label>
             <input id="tradein-target" type="search" value={productTerm} onChange={(event) => setProductTerm(event.target.value)}
-              disabled={branch === ""} placeholder={branch === "" ? "Elige antes la sucursal" : "Nombre o código"} className={fieldClass} />
+              disabled={productBranch === ""} placeholder={productBranch === "" ? "Elige antes la sucursal" : "Nombre o código"} className={fieldClass} />
             {product ? (
               <p className="text-sm">{`Elegido: ${product.name} (${formatMoney(product.price)}, precio de hoy en caja)`}
                 <button type="button" className={`${internalButtonClass} ml-2`} onClick={() => setProduct(null)}>Quitar</button>

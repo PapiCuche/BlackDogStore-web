@@ -58,6 +58,9 @@ def assessment_payload(user, company, a, *, full=True) -> dict:
         'calculated_by': _person(a.calculated_by), 'calculated_at': a.calculated_at,
         'approved_by': _person(a.approved_by), 'approved_at': a.approved_at, 'approval_note': a.approval_note,
         'created_by': _person(a.created_by), 'cancel_reason': a.cancel_reason,
+        # Phase 7: the quote a quoted assessment lives in (its latest revision), so the screen can resume it.
+        'quote': (a.quotes.order_by('-revision').values_list('pk', flat=True).first()
+                  if a.status == TradeInAssessment.STATUS_QUOTED else None),
         'actions': {
             'edit': can_value and a.status in TradeInAssessment.EDITABLE,
             'calculate': can_value and a.status in TradeInAssessment.EDITABLE,

@@ -71,6 +71,11 @@ describe('pasos', () => {
       .toEqual(['identify', 'security', 'checklist', 'summary', 'review']);
   });
 
+  it('anulada, sólo queda la revisión (para cerrar la comprobación), sin checklist ni resumen', () => {
+    const check = { eligibility: 'eligible' } as never;
+    expect(reachableSteps({ check, assessment: { status: 'cancelled' } as never })).toEqual(['identify', 'security', 'review']);
+  });
+
   it('un bloqueo termina el flujo: no hay checklist ni importes', () => {
     const check = { eligibility: 'not_eligible' } as never;
     expect(reachableSteps({ check, assessment: { status: 'calculated' } as never })).toEqual(['identify', 'security']);
@@ -132,7 +137,6 @@ describe('códigos de error', () => {
     new TradeInApiError('Detalle del servidor.', status, { code, detail: 'Detalle del servidor.', ...extra });
 
   it.each([
-    ['tariff_missing', 'identify'],
     ['tariff_ambiguous', 'identify'],
     ['customer_required', 'security'],
     ['unanswered', 'checklist'],
@@ -149,6 +153,9 @@ describe('códigos de error', () => {
     expect(explained.hint).toMatch(/tarifa/);
     expect(explained.hint).toMatch(/reglas/);
     expect(explainError(error('expired')).hint).toMatch(/revísala/i);
+    // tariff_missing has no step to go to: with an assessment open, the entry is fixed; the way out is a price.
+    expect(explainError(error('tariff_missing')).step).toBeUndefined();
+    expect(explainError(error('tariff_missing')).hint).toMatch(/administra el tarifario/);
     expect(explainError(error('own_change', 403)).hint).toMatch(/otra persona/i);
     expect(explainError(new Error('red caída')).message).toBe('red caída');
   });

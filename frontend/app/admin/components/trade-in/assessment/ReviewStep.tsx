@@ -14,8 +14,10 @@ import { explainError, type Explained, type StepId } from "../../../lib/trade-in
 import {
   approveAssessment,
   cancelAssessment,
+  closeCheck,
   generateTradeInQuote,
   type Assessment,
+  type DeviceCheck,
   type Quote,
 } from "../../../lib/trade-in-assessment-api";
 import { formatMoney } from "../../../lib/trade-in-api";
@@ -24,15 +26,17 @@ import { DecisionForm } from "../trade-in-ui";
 import { QuoteActions } from "../quotes/QuoteActions";
 import { EligibilityBadge, ExplainedNotice, Fact, QuoteStatusBadge } from "./assessment-ui";
 
-export function ReviewStep({ assessment, quote, onAssessment, onQuote, onGoTo, onExit }: {
+export function ReviewStep({ assessment, check, onCheck, quote, onAssessment, onQuote, onGoTo, onExit }: {
   onExit: () => void;
   assessment: Assessment;
+  check: DeviceCheck | null;
+  onCheck: (check: DeviceCheck) => void;
   quote: Quote | null;
   onAssessment: (assessment: Assessment) => void;
   onQuote: (quote: Quote) => void;
   onGoTo: (step: StepId) => void;
 }) {
-  const [asking, setAsking] = useState<"approve" | "cancel" | null>(null);
+  const [asking, setAsking] = useState<"approve" | "cancel" | "close" | null>(null);
   const [busy, setBusy] = useState(false);
   const [explained, setExplained] = useState<Explained | null>(null);
   const actions = assessment.actions;
@@ -81,7 +85,8 @@ export function ReviewStep({ assessment, quote, onAssessment, onQuote, onGoTo, o
             <QuoteStatusBadge status={quote.status} label={quote.status_label} />
           </h3>
           {quote.valid_until_display ? <p className="text-sm">{`Válida hasta el ${quote.valid_until_display}`}</p> : null}
-          <QuoteActions quote={quote} onChange={onQuote} />
+          {/* One print key per revision: a revise mounts a new one (the old key belongs to the old revision). */}
+          <QuoteActions key={quote.id} quote={quote} onChange={onQuote} />
           <Link href={`/admin/trade-in/quotes/${quote.id}`} className="inline-flex min-h-11 items-center text-sm underline underline-offset-2">
             Ver el detalle de la cotización
           </Link>
@@ -113,19 +118,45 @@ export function ReviewStep({ assessment, quote, onAssessment, onQuote, onGoTo, o
           {assessment.eligibility === "pending_verification" ? (
             <p className="text-sm text-warning">Pendiente de verificación: completa la seguridad y vuelve a calcular para poder cotizar.</p>
           ) : null}
-          {asking ? (
+          {asking === "approve" || asking === "cancel" ? (
             <DecisionForm
               key={asking}
               confirmLabel={asking === "approve" ? "Aprobar" : "Anular"}
               noteLabel={asking === "approve" ? "Nota (obligatoria si participaste en la valorización)" : "Motivo de la anulación"}
               required={asking === "cancel"}
               danger={asking === "cancel"}
-              onSubmit={(note) => decide(asking, note)}
+              onSubmit={(note) => decide(asking as "approve" | "cancel", note)}
               onCancel={() => setAsking(null)}
             />
           ) : null}
         </div>
       )}
+      {assessment.status === "cancelled" && check?.status === "open" && check.actions.close ? (
+        <div className="space-y-2 rounded-lg border border-bd-border bg-background p-4 text-sm">
+          <p>
+            La evaluación está anulada, pero la comprobación del equipo sigue abierta: mientras lo esté, el mismo IMEI o
+            serie vuelve a salir como duplicado. Ciérrala si el cliente no sigue.
+          </p>
+          {asking !== "close" ? (
+            <button type="button" className={internalButtonClass} onClick={() => setAsking("close")}>
+              Cerrar la comprobación del equipo
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {asking === "close" && check ? (
+        <DecisionForm key="close" confirmLabel="Cerrar la comprobación" noteLabel="Motivo del cierre (sin identificadores)" required danger
+          onSubmit={async (reason) => {
+            setExplained(null);
+            try {
+              onCheck(await closeCheck(check.id, reason));
+              setAsking(null);
+            } catch (err) {
+              setExplained(explainError(err));
+            }
+          }}
+          onCancel={() => setAsking(null)} />
+      ) : null}
       <ExplainedNotice explained={explained} onGoTo={onGoTo} />
     </div>
   );

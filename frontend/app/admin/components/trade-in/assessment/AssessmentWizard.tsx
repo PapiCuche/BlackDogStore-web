@@ -16,13 +16,16 @@ import {
   fetchAssessmentContext,
   fetchAssessments,
   fetchCheck,
+  fetchChecks,
+  fetchTradeInQuote,
   type Assessment,
   type AssessmentContext,
   type AssessmentRow,
+  type CheckRow,
   type DeviceCheck,
   type Quote,
 } from "../../../lib/trade-in-assessment-api";
-import { formatMoney } from "../../../lib/trade-in-api";
+import { errorMessage, formatMoney } from "../../../lib/trade-in-api";
 import { internalButtonClass } from "../../internal-ui";
 import { ChecklistStep } from "./ChecklistStep";
 import { EligibilityBadge } from "./assessment-ui";
@@ -78,8 +81,34 @@ function InProgress({ rows, onResume }: { rows: AssessmentRow[]; onResume: (id: 
   );
 }
 
+/**
+ * Devices registered whose check is still open but has no live assessment (it failed to open, was cancelled, or its
+ * quote was cancelled): while open, the same IMEI or serial comes back as a duplicate. Take it up or close it.
+ */
+function OpenChecks({ rows, onTake }: { rows: CheckRow[]; onTake: (id: number) => void }) {
+  if (!rows.length) return null;
+  return (
+    <section aria-labelledby="tradein-open-checks" className="space-y-2">
+      <h2 id="tradein-open-checks" className="text-sm font-semibold text-foreground">Equipos registrados sin evaluación</h2>
+      <p className="text-xs text-muted">Mientras su comprobación siga abierta, el mismo IMEI o serie sale como duplicado: retómala o ciérrala.</p>
+      <ul className="divide-y divide-bd-border rounded-xl border border-bd-border bg-surface">
+        {rows.map((row) => (
+          <li key={row.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-sm">
+            <span className="min-w-0 break-words">{`${row.imei || row.serial} · ${row.branch_name}`}</span>
+            <button type="button" className={internalButtonClass} onClick={() => onTake(row.id)}>
+              Retomar o cerrar<span className="sr-only">{` ${row.imei || row.serial}`}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 function resumeStep(check: DeviceCheck, assessment: Assessment): StepId {
   if (check.eligibility === "not_eligible") return "security";
+  if (assessment.status === "cancelled") return "review";
+  if (assessment.status === "quoted") return "review";
   if (assessment.status === "draft") return check.eligibility === "eligible" ? "checklist" : "security";
   return "summary";
 }
@@ -92,21 +121,44 @@ export function AssessmentWizard() {
   const [quote, setQuote] = useState<Quote | null>(null);
   const [step, setStep] = useState<StepId>("identify");
   const [inProgress, setInProgress] = useState<AssessmentRow[]>([]);
+  const [openChecks, setOpenChecks] = useState<CheckRow[]>([]);
+  const [resumeError, setResumeError] = useState<string | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
 
   const loadInProgress = useCallback(async () => {
-    const rows = await Promise.all(["draft", "calculated", "approved"].map((status) =>
-      fetchAssessments(status).then((data) => data.results).catch(() => [] as AssessmentRow[])));
-    setInProgress(rows.flat().slice(0, 20));
+    const [rows, checks] = await Promise.all([
+      Promise.all(["draft", "calculated", "approved", "quoted"].map((status) =>
+        fetchAssessments(status).then((data) => data.results).catch(() => [] as AssessmentRow[]))),
+      fetchChecks("open").then((data) => data.results).catch(() => [] as CheckRow[]),
+    ]);
+    const live = rows.flat();
+    setInProgress(live.filter((row) => row.status !== "quoted").slice(0, 20));
+    const taken = new Set(live.map((row) => row.device_check));
+    setOpenChecks(checks.filter((row) => !taken.has(row.id)).slice(0, 20));
+  }, []);
+
+  /** An open check without an assessment: back to Identificación with it (open the assessment, or close it). */
+  const takeCheck = useCallback(async (id: number) => {
+    setResumeError(null);
+    try {
+      const found = await fetchCheck(id);
+      setAssessment(null);
+      setQuote(null);
+      setCheck(found);
+      setStep("identify");
+    } catch (err) {
+      setResumeError(errorMessage(err, "No se pudo cargar la comprobación."));
+    }
   }, []);
 
   /** Take up an assessment in progress: its check and the step it was left at. The address says which. */
   const resume = useCallback(async (id: number) => {
     const found = await fetchAssessment(id);
     const foundCheck = await fetchCheck(found.device_check);
+    const foundQuote = found.quote ? await fetchTradeInQuote(found.quote).catch(() => null) : null;
     setAssessment(found);
     setCheck(foundCheck);
-    setQuote(null);
+    setQuote(foundQuote);
     setStep(resumeStep(foundCheck, found));
     window.history.replaceState(null, "", `/admin/trade-in/assessments/new?assessment=${id}`);
   }, []);
@@ -116,6 +168,7 @@ export function AssessmentWizard() {
     setAssessment(null);
     setCheck(null);
     setQuote(null);
+    setResumeError(null);
     setStep("identify");
     window.history.replaceState(null, "", "/admin/trade-in/assessments/new");
     void loadInProgress();
@@ -128,8 +181,12 @@ export function AssessmentWizard() {
       .then(async (ctx) => {
         if (cancelled) return;
         setContext(ctx);
-        if (Number.isFinite(wanted) && wanted > 0) await resume(wanted);
-        else await loadInProgress();
+        if (Number.isFinite(wanted) && wanted > 0) {
+          // An address that does not open (another company, cancelled and gone, a typo) is said here, with a way out.
+          await resume(wanted).catch((err: unknown) => {
+            if (!cancelled) setResumeError(errorMessage(err, "No se pudo abrir esa evaluación."));
+          });
+        } else await loadInProgress();
       })
       .catch((err: unknown) => { if (!cancelled) setLoadError(err instanceof Error ? err.message : "No se pudo abrir la evaluación."); });
     return () => { cancelled = true; };
@@ -162,6 +219,15 @@ export function AssessmentWizard() {
     );
   }
 
+  if (resumeError && !assessment && !check) {
+    return (
+      <div className="space-y-3">
+        <p role="alert" className="rounded-lg border border-danger-border bg-danger-surface px-4 py-3 text-sm text-danger">{resumeError}</p>
+        <button type="button" className={internalButtonClass} onClick={startOver}>Empezar una evaluación nueva</button>
+      </div>
+    );
+  }
+
   const current = reachable.includes(step) ? step : reachable[reachable.length - 1];
   const label = STEPS.find((s) => s.id === current)?.label ?? "";
   const blockerLabels = Object.fromEntries((check?.blockers ?? []).map((b) => [b.code, b.label]));
@@ -182,7 +248,7 @@ export function AssessmentWizard() {
           {label}
         </h2>
         {current === "identify" && !assessment ? (
-          <IdentifyStep context={context} check={check} onCheck={setCheck}
+          <IdentifyStep context={context} check={check} onCheck={setCheck} onClosed={startOver}
             onOpened={(opened) => { setAssessment(opened); goTo("security"); }} />
         ) : null}
         {current === "identify" && assessment ? (
@@ -205,13 +271,15 @@ export function AssessmentWizard() {
             onContinue={() => goTo("review")} onGoTo={goTo} />
         ) : null}
         {current === "review" && assessment ? (
-          <ReviewStep assessment={assessment} quote={quote} onAssessment={setAssessment} onExit={startOver}
+          <ReviewStep assessment={assessment} check={check} onCheck={onCheck} quote={quote} onAssessment={setAssessment} onExit={startOver}
             onQuote={(next) => { setQuote(next); fetchAssessment(assessment.id).then(setAssessment).catch(() => undefined); }}
             onGoTo={goTo} />
         ) : null}
       </section>
-      {!assessment ? <InProgress rows={inProgress} onResume={(id) => { resume(id).catch((err: unknown) =>
-        setLoadError(err instanceof Error ? err.message : "No se pudo cargar la evaluación.")); }} /> : null}
+      {resumeError ? <p role="alert" className="text-sm text-danger">{resumeError}</p> : null}
+      {!assessment && !check ? <InProgress rows={inProgress} onResume={(id) => { resume(id).catch((err: unknown) =>
+        setResumeError(errorMessage(err, "No se pudo cargar la evaluación."))); }} /> : null}
+      {!assessment && !check ? <OpenChecks rows={openChecks} onTake={(id) => void takeCheck(id)} /> : null}
     </div>
   );
 }

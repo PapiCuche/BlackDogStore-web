@@ -133,7 +133,7 @@ function assessment(over: Record<string, unknown> = {}) {
     offered_value: null, needs_approval: false, created_at: '2026-11-29T10:00:00Z', target_product: null,
     target_sales_quote: null, target_price: null, difference: null, adjustment_reason: '', answers: {},
     calculation: null, calculated_by: null, calculated_at: null, approved_by: null, approved_at: null,
-    approval_note: '', created_by: 'Ana', cancel_reason: '',
+    approval_note: '', created_by: 'Ana', cancel_reason: '', quote: null,
     actions: { edit: true, calculate: true, approve: false, cancel: true, quote: false }, ...over,
   };
 }
@@ -350,8 +350,9 @@ describe('1 · Identificación con el selector de equipos (§8.1)', () => {
       { id: 3, name: 'SIM', role: 'sim', kind: 'text', options: [
         { id: 31, label: 'eSIM', swatch_hex: '', in_palette: true }, { id: 32, label: 'Física', swatch_hex: '', in_palette: true }] },
     ],
+    // 256 GB does not exist with eSIM: changing the capacity can leave the choice incomplete.
     combinations: [11, 12].flatMap((cap) => [21, 22].flatMap((col) => [31, 32].map((sim) => ({
-      key: `${cap}-${col}-${sim}`, option_ids: [cap, col, sim], products: [] })))),
+      key: `${cap}-${col}-${sim}`, option_ids: [cap, col, sim], products: [] })))).filter((c) => !(c.option_ids.includes(12) && c.option_ids.includes(31))),
     variants: [], summary: { combinations: 8, existing: 0, valid_without_variant: 8, outside: 0, incomplete: 0 },
   };
 
@@ -375,6 +376,17 @@ describe('1 · Identificación con el selector de equipos (§8.1)', () => {
     expect(url).toContain('product_model=3');
     expect(url).toContain('capacity=128+GB');
     expect(url).toContain('sim=eSIM');
+  });
+
+  it('cambiar la configuración tras una coincidencia la olvida: nunca se abre sobre la entrada vieja', async () => {
+    route({ 'GET trade-in/tariff/match/': () => reply(200, CHOICE) });
+    await pickDevice();
+    expect(await screen.findByText(/En el tarifario:/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('radio', { name: '256 GB' }));
+    await waitFor(() => expect(screen.queryByText(/En el tarifario:/)).not.toBeInTheDocument());
+    expect((screen.getByRole('radio', { name: /^eSIM/ }) as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Registrar el equipo y continuar' }));
+    expect(await screen.findByText('Elige el equipo del tarifario.')).toBeInTheDocument();
   });
 
   it('tariff_ambiguous lista las candidatas y la persona elige; nunca en silencio', async () => {
@@ -441,6 +453,8 @@ describe('2 · Procedencia y seguridad', () => {
     expect(screen.queryByRole('button', { name: 'Continuar al checklist' })).not.toBeInTheDocument();
     expect(onContinue).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'Cerrar la comprobación' })).toBeInTheDocument();
+    // A marked blocker is not undone from here: the way out is closing the check (audited) and starting again.
+    expect(screen.queryByRole('button', { name: 'Sin problema' })).not.toBeInTheDocument();
   });
 
   it('la verificación abre la fuente en pestaña nueva y registra resultado, fecha y hora', async () => {
@@ -462,6 +476,18 @@ describe('2 · Procedencia y seguridad', () => {
     await waitFor(() => expect(onCheck).toHaveBeenCalledWith(recorded));
     expect(bodyOf(calls('POST', 'trade-in/checks/7/identity-records/')[0][1])).toEqual({
       slot: 'imei', result: 'no_report', source: 4, checked_at: '2026-11-29T10:30' });
+  });
+
+  it('fecha y hora van juntas: una sola no se manda', async () => {
+    route({ 'GET trade-in/verification-sources/': () => reply(200, SOURCES) });
+    renderSecurity();
+    fireEvent.click(await screen.findByRole('button', { name: 'Registrar verificación' }));
+    fireEvent.change(await screen.findByLabelText('Fuente oficial consultada'), { target: { value: '4' } });
+    fireEvent.change(screen.getByLabelText(/Resultado/), { target: { value: 'no_report' } });
+    fireEvent.change(screen.getByLabelText('Fecha de la consulta'), { target: { value: '2026-11-29' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Registrar' }));
+    expect(await screen.findByText('Indica la fecha y la hora de la consulta, o deja las dos vacías para registrar la de ahora.')).toBeInTheDocument();
+    expect(calls('POST', 'trade-in/checks/7/identity-records/')).toHaveLength(0);
   });
 
   it('el IMEI 2 también se verifica; la declaración sólo vale para una serie sin fuente de series', async () => {
@@ -497,6 +523,12 @@ describe('2 · Procedencia y seguridad', () => {
     expect(bodyOf(calls('PATCH', 'trade-in/assessments/11/')[0][1])).toEqual({ customer: 3 });
   });
 
+  it('cambiar el cliente de una evaluación calculada avisa que vuelve a borrador', async () => {
+    route({ 'GET trade-in/verification-sources/': () => reply(200, SOURCES) });
+    await act(async () => { renderSecurity(check(), assessment(CALCULATED)); });
+    expect(screen.getByText(/vuelve a borrador/)).toBeInTheDocument();
+  });
+
   it('sin permiso para buscar clientes no se ofrece la búsqueda', async () => {
     route({ 'GET trade-in/verification-sources/': () => reply(200, SOURCES) });
     await act(async () => { renderSecurity(check(), assessment(), context({}, { search_customers: false })); });
@@ -520,7 +552,7 @@ describe('3 · Checklist técnico', () => {
     render(<ChecklistStep assessment={assessment()} onAssessment={jest.fn()} onCalculated={onCalculated} onGoTo={jest.fn()} />);
     expect(await screen.findByRole('region', { name: 'Estética' })).toBeInTheDocument();
     expect(screen.getByRole('region', { name: 'Batería' })).toBeInTheDocument();
-    const screenGroup = screen.getByRole('group', { name: 'Pantalla' });
+    const screenGroup = screen.getByRole('radiogroup', { name: 'Pantalla' });
     expect(within(screenGroup).getAllByRole('radio')).toHaveLength(6);
 
     fireEvent.click(within(screenGroup).getByRole('radio', { name: 'Con detalle' }));
@@ -528,11 +560,36 @@ describe('3 · Checklist técnico', () => {
     expect(await screen.findByText('Faltan 2 de 3 preguntas por responder.')).toBeInTheDocument();
     expect(calls('PUT', 'trade-in/assessments/11/answers/')).toHaveLength(0);
 
-    fireEvent.click(within(screen.getByRole('group', { name: 'Tapa trasera' })).getByRole('radio', { name: 'Funciona' }));
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: 'Tapa trasera' })).getByRole('radio', { name: 'Funciona' }));
     fireEvent.change(screen.getByLabelText('Salud de batería (%)'), { target: { value: '75' } });
     fireEvent.click(screen.getByRole('button', { name: 'Guardar y calcular' }));
     await waitFor(() => expect(onCalculated).toHaveBeenCalled());
     expect(bodyOf(calls('PUT', 'trade-in/assessments/11/answers/')[0][1])).toEqual({ answers: { pantalla: 'detail', tapa: 'works', bateria: '75' } });
+  });
+
+  it('si las reglas no preguntan nada, se calcula sin mandar respuestas vacías', async () => {
+    route({
+      'GET trade-in/assessments/11/questions/': () => reply(200, { results: [] }),
+      'POST trade-in/assessments/11/calculate/': () => reply(200, assessment(CALCULATED)),
+    });
+    const onCalculated = jest.fn();
+    render(<ChecklistStep assessment={assessment()} onAssessment={jest.fn()} onCalculated={onCalculated} onGoTo={jest.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Guardar y calcular' }));
+    await waitFor(() => expect(onCalculated).toHaveBeenCalled());
+    expect(calls('PUT', 'trade-in/assessments/11/answers/')).toHaveLength(0);
+  });
+
+  it('una pregunta sin responder lo dice en pantalla y al lector, también un porcentaje', async () => {
+    route({ 'GET trade-in/assessments/11/questions/': () => reply(200, { results: QUESTIONS }) });
+    render(<ChecklistStep assessment={assessment()} onAssessment={jest.fn()} onCalculated={jest.fn()} onGoTo={jest.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Guardar y calcular' }));
+    expect(await screen.findAllByText('Sin responder.')).toHaveLength(3);
+    const percent = screen.getByLabelText('Salud de batería (%)');
+    expect(percent).toHaveAttribute('aria-invalid', 'true');
+    expect(document.getElementById(percent.getAttribute('aria-describedby')!)).toHaveTextContent('Sin responder.');
+    const group = screen.getByRole('radiogroup', { name: 'Pantalla' });
+    expect(group).toHaveAttribute('aria-invalid', 'true');
+    expect(document.getElementById(group.getAttribute('aria-describedby')!)).toHaveTextContent('Sin responder.');
   });
 
   it('rules_missing se explica', async () => {
@@ -618,7 +675,8 @@ describe('5 · Revisión', () => {
     const onQuote = jest.fn();
     const onAssessment = jest.fn();
     const onGoTo = jest.fn();
-    render(<ReviewStep assessment={a} quote={q} onAssessment={onAssessment} onQuote={onQuote} onGoTo={onGoTo} onExit={jest.fn()} />);
+    render(<ReviewStep assessment={a} check={check()} onCheck={jest.fn()} quote={q} onAssessment={onAssessment} onQuote={onQuote}
+      onGoTo={onGoTo} onExit={jest.fn()} />);
     return { onQuote, onAssessment, onGoTo };
   }
 
@@ -646,6 +704,18 @@ describe('5 · Revisión', () => {
     expect(await screen.findByText(/Cambió desde el cálculo: la tarifa/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Ir a «Resumen del cálculo»' }));
     expect(onGoTo).toHaveBeenCalledWith('summary');
+  });
+
+  it('anulada la evaluación, ofrece cerrar la comprobación para que el equipo no quede como duplicado', async () => {
+    route({ 'POST trade-in/checks/7/close/': () => reply(200, check({ status: 'closed', actions: { answer: false, record: false, close: false } })) });
+    const onCheck = jest.fn();
+    render(<ReviewStep assessment={assessment({ ...CALCULATED, status: 'cancelled', status_label: 'Anulada', actions: NO_ACTIONS })}
+      check={check()} onCheck={onCheck} quote={null} onAssessment={jest.fn()} onQuote={jest.fn()} onGoTo={jest.fn()} onExit={jest.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar la comprobación del equipo' }));
+    fireEvent.change(screen.getByLabelText(/Motivo del cierre/), { target: { value: 'El cliente se fue' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar la comprobación' }));
+    await waitFor(() => expect(onCheck).toHaveBeenCalledWith(expect.objectContaining({ status: 'closed' })));
+    expect(bodyOf(calls('POST', 'trade-in/checks/7/close/')[0][1])).toEqual({ reason: 'El cliente se fue' });
   });
 
   it('own_change: quien participó no aprueba sin approve_own', async () => {
@@ -701,6 +771,17 @@ describe('Cotizaciones de recepción', () => {
     expect(keys[0]).toBeTruthy();
     expect(keys[1]).toBe(keys[0]);
     expect(keys[2]).not.toBe(keys[1]);
+  });
+
+  it('una clave rechazada por conflicto (409) no se reintenta: la siguiente es otra', async () => {
+    route({ 'POST trade-in/quotes/41/print/': () => reply(409, { detail: 'Esa clave ya se usó para otra cotización o impresora.' }) });
+    render(<TradeInQuoteDetail quote={quote(ISSUED)} onChange={jest.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Imprimir ticket' }));
+    expect(await screen.findByText('Esa clave ya se usó para otra cotización o impresora.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Imprimir ticket' }));
+    await waitFor(() => expect(calls('POST', 'trade-in/quotes/41/print/')).toHaveLength(2));
+    const keys = calls('POST', 'trade-in/quotes/41/print/').map(([, init]) => (init?.headers as Record<string, string>)['Idempotency-Key']);
+    expect(keys[1]).not.toBe(keys[0]);
   });
 
   it('expired al registrar la respuesta del cliente se explica con su salida', async () => {
@@ -759,12 +840,58 @@ describe('la evaluación guiada', () => {
     route({
       'GET trade-in/assessments/context/': () => reply(200, context()),
       'GET trade-in/assessments/': () => reply(200, { results: [assessment({ number: 'EVA-000009', id: 9 })] }),
+      'GET trade-in/checks/': () => reply(200, { results: [] }),
     });
     await act(async () => { render(<AssessmentWizard />); });
     const steps = within(await screen.findByRole('navigation', { name: 'Pasos de la evaluación' })).getAllByRole('button');
     expect(steps.map((s) => (s as HTMLButtonElement).disabled)).toEqual([false, true, true, true, true]);
     expect(steps[0]).toHaveAttribute('aria-current', 'step');
     expect(await screen.findAllByText(/EVA-000009/)).not.toHaveLength(0);
+  });
+
+  it('una comprobación abierta sin evaluación viva se lista para retomarla o cerrarla', async () => {
+    route({
+      'GET trade-in/assessments/context/': () => reply(200, context()),
+      'GET trade-in/assessments/': (_init, url) => reply(200, { results: url.includes('status=draft') ? [assessment({ id: 9, device_check: 8, number: 'EVA-000009' })] : [] }),
+      'GET trade-in/checks/': () => reply(200, { results: [
+        { id: 7, branch: 1, branch_name: 'Centro', status: 'open', description: '', imei: '•••• 3001', serial: '', created_at: '2026-11-29T10:00:00Z', eligibility: 'pending_verification' },
+        { id: 8, branch: 1, branch_name: 'Centro', status: 'open', description: '', imei: '•••• 4002', serial: '', created_at: '2026-11-29T10:00:00Z', eligibility: 'eligible' },
+      ] }),
+      'GET trade-in/checks/7/': () => reply(200, check()),
+    });
+    await act(async () => { render(<AssessmentWizard />); });
+    const orphans = await screen.findByRole('region', { name: 'Equipos registrados sin evaluación' });
+    expect(within(orphans).getByText('•••• 3001 · Centro')).toBeInTheDocument();
+    expect(within(orphans).queryByText(/•••• 4002/)).not.toBeInTheDocument();
+    fireEvent.click(within(orphans).getByRole('button', { name: /Retomar/ }));
+    expect(await screen.findByRole('button', { name: 'Abrir la evaluación' })).toBeInTheDocument();
+  });
+
+  it('?assessment= de una cotizada retoma su cotización; uno que no abre deja empezar de nuevo', async () => {
+    window.history.replaceState(null, '', '/admin/trade-in/assessments/new?assessment=11');
+    route({
+      'GET trade-in/assessments/context/': () => reply(200, context()),
+      'GET trade-in/assessments/11/': () => reply(200, assessment({ ...CALCULATED, status: 'quoted', status_label: 'Cotizada', quote: 41, actions: NO_ACTIONS })),
+      'GET trade-in/checks/7/': () => reply(200, check({ eligibility: 'eligible', label: 'APTO' })),
+      'GET trade-in/quotes/41/': () => reply(200, quote()),
+    });
+    await act(async () => { render(<AssessmentWizard />); });
+    expect(await screen.findByRole('heading', { name: 'Revisión' })).toBeInTheDocument();
+    expect(await screen.findByText('Cotización CRE-000004')).toBeInTheDocument();
+  });
+
+  it('un ?assessment= que no se puede abrir lo dice y ofrece empezar de nuevo', async () => {
+    window.history.replaceState(null, '', '/admin/trade-in/assessments/new?assessment=99');
+    route({
+      'GET trade-in/assessments/context/': () => reply(200, context()),
+      'GET trade-in/assessments/99/': () => reply(404, { detail: 'No encontrado.' }),
+      'GET trade-in/assessments/': () => reply(200, { results: [] }),
+      'GET trade-in/checks/': () => reply(200, { results: [] }),
+    });
+    await act(async () => { render(<AssessmentWizard />); });
+    expect(await screen.findByText('No encontrado.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Empezar una evaluación nueva' }));
+    expect(await screen.findByRole('heading', { name: 'Identificación' })).toBeInTheDocument();
   });
 
   it('?assessment= retoma una evaluación calculada en su resumen', async () => {

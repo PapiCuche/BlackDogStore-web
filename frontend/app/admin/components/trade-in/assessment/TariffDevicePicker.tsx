@@ -232,7 +232,13 @@ export function TariffDevicePicker({
           attribute={attribute}
           isChecked={(optionId) => picked[attribute.id] === optionId}
           stateOf={(optionId) => optionState(space, picked, attribute.id, optionId)}
-          onToggle={(optionId) => { setPicked(autoFill(space, pickOption(space, picked, attribute.id, optionId))); }}
+          onToggle={(optionId) => {
+            // Whatever was matched belonged to the previous choice: forgotten at once, so an incomplete choice, or a
+            // quick submit while the new match is on its way, never opens on the old entry.
+            onChoose(null);
+            setMatch({ kind: "idle" });
+            setPicked(autoFill(space, pickOption(space, picked, attribute.id, optionId)));
+          }}
           unavailableText="no existe con lo elegido antes"
         />
       )) : null}
