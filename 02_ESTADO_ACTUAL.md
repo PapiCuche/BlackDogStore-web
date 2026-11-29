@@ -3,6 +3,17 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 6 · PARCIAL (rama `feat/trade-in-admin-ui`, sin fusionar ni desplegar) · sin migraciones
+
+Pantallas del panel «Parte de pago» (`docs/adr-trade-in-valuation.md` §8, puntos 1–3): tarifario
+(`/admin/trade-in/tariff`: búsqueda y filtros, insignias, ficha con historial, proponer, aprobar, rechazar, retirar,
+desactivar y reactivar según `actions`, exportar e importar Excel con vista previa), reglas (`/admin/trade-in/rules`:
+grupos, preguntas, borrador, proponer, aprobar y «Probar un caso») y configuración (`/admin/trade-in/settings`:
+política y fuentes de verificación). Entrada de menú con cualquier `sales.tradein.*`; las tres pantallas declaradas en
+H412b. El backend sólo gana la bandera `can` en las lecturas de política, fuentes, grupos y preguntas. Fuera de esta
+fase: enlazar una entrada con un modelo del catálogo desde el panel, evaluación guiada y cotizaciones (fase 7). No
+recibe, compra, paga ni acredita.
+
 ## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 5a · PARCIAL (rama `feat/trade-in-quote`, sin fusionar ni desplegar) · migración `0198_trade_in_quote`
 
 Cotización de recepción con estados, revisiones, aprobación (también propia con motivo), emisión con vencimiento

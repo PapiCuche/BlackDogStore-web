@@ -3,6 +3,25 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 6: pantallas de tarifario, reglas y configuración (rama `feat/trade-in-admin-ui`, sin fusionar ni desplegar)
+
+**Added**
+- Panel › Ventas › «Parte de pago» (Tarifario, Reglas, Configuración), visible con cualquier capacidad
+  `sales.tradein.*`; cada pantalla pide sólo lo que su endpoint contesta a quien mira.
+- Tarifario: tabla con búsqueda, marca, estado y «sólo pendientes» (filtrados en el servidor), insignias «Pendiente de
+  aprobación», «Desactivado» y «Sin precio en vigor», ficha con historial de versiones y acciones según `actions`;
+  exportar .xlsx e importar con vista previa por filas. `file_too_large` (también el 413 del proxy), `preview_stale` y
+  `preview_expired` se explican y ofrecen subir el archivo otra vez.
+- Reglas: grupos y preguntas, versiones con sus reglas, borrador con condición según el tipo de respuesta, proponer,
+  aprobar, rechazar y retirar según `actions`, y «Probar un caso» que explica lo que no se cuenta dos veces.
+- Configuración: política (de sólo lectura sin `can.edit`; los bloqueos obligatorios no se apagan; bloqueos propios) y
+  fuentes de verificación (crear, editar, desactivar; se abren en pestaña nueva sin referer).
+- `AccessGuard` acepta `anyCapabilities` (sólo con empresa resuelta; ningún rol legacy las sustituye).
+
+**Changed**
+- `GET/PUT policy/`, `GET verification-sources/`, `GET rules/groups/` y `GET rules/factors/` devuelven `can`.
+  `H412bFrontendLegacyRoleParityTest.EXPECTED` gana las tres pantallas (`sales.tradein.tariff.view`, sin puente).
+
 ## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 5a: cotización de recepción (rama `feat/trade-in-quote`, sin fusionar ni desplegar)
 
 **Added**
