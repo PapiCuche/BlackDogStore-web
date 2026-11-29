@@ -92,8 +92,10 @@ const SECURITY_HEADERS = [
 // Pages whose URL carries a token. Listed AFTER the general rule: when two
 // rules set the same header, the last one wins. A repair's tracking link is
 // not one-time, which makes it matter more: whoever holds it can answer the
-// quote as the customer.
-const TOKEN_IN_URL_PAGES = ["/auth/verify-email", "/auth/reset-password", "/invitacion", "/seguimiento/:token"];
+// quote as the customer. A trade-in quote's QR (TRADE-IN 5c) opens its state the same way.
+const TOKEN_IN_URL_PAGES = [
+  "/auth/verify-email", "/auth/reset-password", "/invitacion", "/seguimiento/:token", "/cotizacion-equipo/:token",
+];
 
 const nextConfig: NextConfig = {
   async headers() {
