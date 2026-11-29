@@ -3,6 +3,17 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 5c · PR #471 abierto, sin fusionar ni desplegar · sin migraciones
+
+Enlace público de la cotización de recepción (`docs/adr-trade-in-valuation.md` §9): `GET /api/trade-in/status/<token>/`
+sin sesión y página `/cotizacion-equipo/<token>`. El token sale de `public_uid` (5a) con una clave derivada propia y no
+se guarda. Sólo una revisión emitida tiene página; dice empresa, número-revisión, estado (vigente, vencida derivada,
+reemplazada, aceptada, no aceptada) y vigencia, sin importes, equipo, identificadores ni cliente. Todo lo demás, el
+mismo 404. Límite por dirección (30/min), `no-store`, `no-referrer`, `noindex` y sin medición. Los papeles A4, 80 mm y
+ESC/POS ganan el QR de su revisión (los de la 5b, en producción con R16, aún no lo llevan). Para el propietario:
+mostrar el número-revisión (lo pide el ADR) y no mostrar importes son decisiones reversibles. No recibe, compra, paga
+ni acredita.
+
 ## 2026-11-29 (mañana) — R16 `fc8a9384` DESPLEGADA en prod-02 · migraciones `0194`–`0199` · SUNAT producción sigue sin activar
 
 Con el GO del propietario «GO despliegue fc8a938 prod-02» para ese SHA (dado por escrito antes del ensayo y condicionado a él; usado sólo tras cumplirse sus condiciones), entre las 09:08 y las 09:11 (Lima). R16 es

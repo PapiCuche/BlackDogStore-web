@@ -3,6 +3,15 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 5c: enlace público por QR (#471, sin fusionar ni desplegar)
+
+**Added**
+- `GET /api/trade-in/status/<token>/`: estado y vigencia de una revisión emitida por el token de su QR (clave derivada
+  `trade-in-quote-status|`), sin sesión; lista cerrada sin importes ni identificadores; 404 idéntico para todo lo que no
+  abre; límite `trade_in_quote_status` 30/min por dirección; `no-store`, `no-referrer`, `noindex` en toda respuesta.
+- Página `/cotizacion-equipo/[token]` (noindex, no-referrer, sin medición), responsive desde 320 px.
+- QR de la propia revisión en A4, ticket de 80 mm y ESC/POS; `render_a4` acepta un bloque `qr` opcional.
+
 ## 2026-11-29 — R16 desplegada (`fc8a9384`, migraciones 0194–0199)
 
 **Ops**
