@@ -69,7 +69,8 @@ Kit `backups/stockreal-preview-r15/` (acepta sólo R15: hay que adaptarlo a R16 
   - Fase 7 (#472 `7c86a5db`): evaluación guiada en 5 pasos (`/admin/trade-in/assessments/new`) y cotizaciones de
     recepción (`/admin/trade-in/quotes`). Nada recibe, paga, abona ni mueve stock.
   - Fase 8 (#473 `a69b0436`): pruebas Playwright de extremo a extremo (Chromium y WebKit, 7 escenarios) y un trabajo
-    de CI nuevo `e2e-trade-in.yml` (unos 6 min en PR que tocan `backend/**` o `frontend/app/**`).
+    de CI nuevo `e2e-trade-in.yml` (6 min en la ejecución de #473; corre en PR y en push a `master`
+    que tocan `backend/**` o `frontend/app/**`).
   - Decisiones V1–V7 (ADR §13) y D1–D12 abiertas; sin ellas no hay liquidación real.
 - **SUNAT C3b:** envío programado de facturas y Resumen Diario con alertas; conversión de cotizaciones con
   `expected_environment`; guarda de `resolve_environment` en la caja; #467 (G5, renumerar a 0200); G6 (credenciales
@@ -89,10 +90,11 @@ Kit `backups/stockreal-preview-r15/` (acepta sólo R15: hay que adaptarlo a R16 
   revisar; «Anulada» nunca se muestra.
 - Parte de pago, fase 7: (1) el selector de equipo del catálogo pide `products.view`; sin él, sólo búsqueda en el
   tarifario (darlo con `sales.tradein.value` exige un acceso nuevo); (2) un bloqueo marcado no se puede deshacer en la
-  pantalla, pero el servidor aún lo permite mientras la revisión del equipo está abierta (queda auditado): ¿hacerlo
+  pantalla, pero el servidor aún lo permite mientras la comprobación del equipo esté abierta (queda auditado): ¿hacerlo
   definitivo en el servidor?; (3) el campo «procedencia» del ADR §3.4 no existe (necesita migración); (4) notas y fotos
   por respuesta sin endpoint (fotos con identificadores esperan D6); (5) parte de pago contra una cotización de venta:
   el servidor la acepta, la pantalla sólo ofrece elegir un producto.
 - Parte de pago, fase 8: mantener o quitar el trabajo de CI `e2e-trade-in.yml`; una ejecución manual deja en esa base
-  dos empresas de prueba desactivadas con sus cotizaciones (la base protege las emitidas). Sin verificar: anchos entre
-  360 y 768 px e impresión real.
+  dos empresas de prueba desactivadas con sus cotizaciones (la base protege las emitidas). Sin verificar: el flujo de
+  evaluación y cotizaciones entre 360 y 768 px (la página pública se revisó a 320, 390, 768 y 1280 px en #471) e
+  impresión real.
