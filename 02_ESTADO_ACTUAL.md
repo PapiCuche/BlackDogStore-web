@@ -6,20 +6,19 @@ documentación real, sin reemplazar su historial.
 ## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 8 · PR #473 abierto, sin fusionar ni desplegar · sin migraciones
 
 Pruebas de punta a punta de la parte de pago (`frontend/e2e/trade-in.spec.ts`, Playwright, sin simulaciones). La
-siembra pasa por los servicios de la aplicación: dos empresas nuevas, usuarios con capacidades explícitas e IMEI
-inventados con dígito Luhn válido. Siete escenarios:
-- valorizar → cotizar → aprobar por otra persona → emitir → imprimir y reimprimir (la misma clave de idempotencia da
-  un solo trabajo; el PDF sale idéntico byte a byte);
-- la página pública sin importes, el token alterado y la revisión reemplazada;
-- NO ELEGIBLE por bloqueo;
-- VENCIDA derivada antes del cron;
-- 403 sin la capacidad y 404 entre empresas;
-- 320 px en los cinco pasos;
-- las pantallas de la fase 6.
+siembra crea dos empresas nuevas, usuarios con capacidades explícitas e IMEI de prueba (prefijo «00» de la GSMA, Luhn
+válido); todo lo de parte de pago pasa por los servicios de la aplicación. Siete escenarios (A–G):
+- A: valorizar → cotizar → quien valorizó no aprueba aunque tenga el permiso (`own_change`) → aprueba otra persona →
+  emitir → imprimir y reimprimir (la misma clave de idempotencia da un solo trabajo; el PDF sale idéntico byte a byte)
+  → página pública y su respuesta de la API sin importes, token alterado y revisión reemplazada;
+- B: NO ELEGIBLE por bloqueo; C: VENCIDA derivada antes del cron; D: 403 sin la capacidad; E: 404 entre empresas;
+- F: 320 px en los cinco pasos; G: las pantallas de la fase 6.
 
-7/7 en Chromium y en WebKit. Primer trabajo de CI que corre Playwright (`e2e-trade-in.yml`): PostgreSQL desechable
-migrado desde cero y Next en modo producción. Lo demás de la suite sigue siendo manual (AGENTS.md §6). No se encontró
-ningún defecto de la aplicación.
+7/7 en Chromium y en WebKit, en local y con la receta del CI. Primer trabajo de CI que corre Playwright
+(`e2e-trade-in.yml`): PostgreSQL desechable migrado desde cero, Next en modo producción, los dos navegadores. Lo demás
+de la suite sigue siendo manual (AGENTS.md §6). No se encontró ningún defecto de la aplicación. Observación: con el
+build de producción, WebKit informa como error de la página las precargas de Next que cancela una navegación; la
+prueba deja fuera sólo ese mensaje exacto.
 
 ## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 7 · PR #472 abierto, sin fusionar ni desplegar · sin migraciones
 
