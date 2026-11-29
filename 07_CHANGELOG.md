@@ -3,6 +3,18 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 7: evaluación guiada y cotizaciones de recepción (#472, sin fusionar ni desplegar)
+
+**Added**
+- `/admin/trade-in/assessments/new`: evaluación guiada en cinco pasos (identificación, procedencia y seguridad, checklist
+  técnico, resumen del cálculo, revisión); retoma con `?assessment=`; lista lo que está en curso y las comprobaciones
+  abiertas sin evaluación para retomarlas o cerrarlas.
+- `/admin/trade-in/quotes` y `/admin/trade-in/quotes/<id>`: lista por estado («Vencida» derivada), detalle de la
+  revisión exacta, acciones según `actions`, ticket por la cola con `Idempotency-Key`, PDF A4 y 80 mm, enlace público.
+- Menú «Parte de pago»: «Cotizaciones de recepción» y «Evaluar un equipo».
+- API: `GET admin/trade-in/assessments/context/`, `GET admin/trade-in/tariff/choices/` (sin precios), `actions.quote` y
+  `quote` en la evaluación, `public_url` y estado efectivo de las revisiones en la cotización.
+
 ## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 5c: enlace público por QR (#471, sin fusionar ni desplegar)
 
 **Added**
