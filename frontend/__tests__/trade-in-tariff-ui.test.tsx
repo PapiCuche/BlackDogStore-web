@@ -257,6 +257,19 @@ describe('la ficha ofrece sólo lo que el servidor permite', () => {
     expect(onChanged).toHaveBeenCalled();
   });
 
+  it('proponer parte de la vigencia en vigor: un fin de vigencia no se pierde sin querer', async () => {
+    await open({ pending: null, current: version({ valid_until: '2026-12-31' }), versions: [version()],
+      actions: { ...NO_ACTIONS, propose: true } });
+    fireEvent.click(screen.getByRole('button', { name: 'Proponer precio' }));
+    expect(screen.getByLabelText('Vigente hasta')).toHaveValue('2026-12-31');
+    expect(screen.getByLabelText('Valor base de recepción')).toHaveValue('1200.00');
+  });
+
+  it('sin precio en vigor, los estimados internos se dicen del cambio pendiente', async () => {
+    await open({ current: null });
+    expect(screen.getByText('Reacondicionamiento (interno, del cambio pendiente)')).toBeInTheDocument();
+  });
+
   it('un error con campo marca ese campo', async () => {
     await open({ pending: null, versions: [version()], actions: { ...NO_ACTIONS, propose: true } }, {
       'POST tariff/6/versions/': () => reply(400, {
@@ -394,8 +407,18 @@ describe('importar con vista previa por filas', () => {
     await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'Aplicar carga' })); });
     expect(await screen.findByText(title)).toBeInTheDocument();
     expect(screen.getByText(detailText)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Aplicar carga' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Subir el archivo otra vez' }));
     expect(screen.queryByRole('table', { name: 'Vista previa de la carga' })).not.toBeInTheDocument();
-    expect(screen.getByLabelText('Archivo del tarifario (.xlsx)')).toBeInTheDocument();
+    expect(screen.getByLabelText('Archivo del tarifario (.xlsx)')).toHaveFocus();
+  });
+
+  it('los importes de la vista previa no inventan una moneda', async () => {
+    route({ 'POST tariff/import/preview/': () => reply(201, batch()) });
+    await act(async () => { render(<TariffImportPanel onApplied={() => {}} />); });
+    await pick(xlsx());
+    const table = await screen.findByRole('table', { name: 'Vista previa de la carga' });
+    expect(within(table).getByText('500.00')).toBeInTheDocument();
+    expect(within(table).queryByText(/S\//)).not.toBeInTheDocument();
   });
 });

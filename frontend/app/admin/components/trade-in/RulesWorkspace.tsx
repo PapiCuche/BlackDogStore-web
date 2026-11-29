@@ -25,6 +25,7 @@ import {
   fetchRuleSet,
   fetchRuleSets,
   fetchTariff,
+  formatAmount,
   formatMoney,
   formatWindow,
   openRuleDraft,
@@ -389,8 +390,8 @@ function conditionText(rule: Rule, factor: Factor | undefined): string {
 
 function effectText(rule: Pick<Rule, "effect" | "amount" | "percent">): string {
   if (rule.effect === "percent") return `${rule.percent} % del valor base`;
-  if (rule.effect === "fixed") return `Resta ${formatMoney(rule.amount)}`;
-  if (rule.effect === "repair_cost") return `Costo de reparación ${formatMoney(rule.amount)}`;
+  if (rule.effect === "fixed") return `Resta ${formatAmount(rule.amount)}`;
+  if (rule.effect === "repair_cost") return `Costo de reparación ${formatAmount(rule.amount)}`;
   return EFFECT_LABELS[rule.effect] ?? rule.effect;
 }
 
@@ -438,7 +439,9 @@ function RuleForm({ version, factors, outcomes, onAdded }: {
     body.effect = effect;
     if (MONEY_EFFECTS.includes(effect)) body.amount = amount.trim();
     if (effect === "percent") body.percent = percent.trim();
-    body.priority = Number.parseInt(priority, 10) || 0;
+    // As typed: an integer travels as a number, anything else as text for the server to refuse on its field.
+    const typed = priority.trim();
+    body.priority = /^-?\d+$/.test(typed) ? Number(typed) : typed || 0;
     body.notes = notes.trim();
     setBusy(true);
     setError(null);
@@ -709,7 +712,22 @@ function VersionDetail({ version, catalogue, onChanged }: {
 // «Probar un caso»
 // ---------------------------------------------------------------------------
 
-function TryCase({ catalogue, sets }: { catalogue: Catalogue; sets: RuleSet[] }) {
+/** The questions a proposed or decided version computes with: its frozen snapshot (null for a draft: live ones). */
+function snapshotFactors(snapshot: unknown): Factor[] | null {
+  const factors = (snapshot as { factors?: Record<string, Record<string, unknown>> } | null)?.factors;
+  if (!factors || !Object.keys(factors).length) return null;
+  return Object.entries(factors)
+    .map(([code, f]) => ({
+      id: Number(f.id), code, group: Number(f.group), label: String(f.label ?? code), input: f.input as FactorInput,
+      options: Array.isArray(f.options) ? (f.options as string[]) : [], component: String(f.component ?? ""),
+      applies_brand: String(f.applies_brand ?? ""), applies_model_name: String(f.applies_model_name ?? ""),
+      applies_product_model: (f.applies_product_model as number | null) ?? null, requires_photo: Boolean(f.requires_photo),
+      sort_order: Number(f.sort_order ?? 0), is_active: f.is_active !== false,
+    }))
+    .sort((a, b) => a.sort_order - b.sort_order || a.label.localeCompare(b.label));
+}
+
+function TryCase({ catalogue, sets, inForce }: { catalogue: Catalogue; sets: RuleSet[]; inForce: number | null }) {
   const id = useId();
   const [term, setTerm] = useState("");
   const [devices, setDevices] = useState<TariffRow[] | null>(null);
@@ -720,9 +738,24 @@ function TryCase({ catalogue, sets }: { catalogue: Catalogue; sets: RuleSet[] })
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const activeGroups = new Set(catalogue.groups.filter((g) => g.is_active).map((g) => g.id));
-  const questions = catalogue.factors.filter((f) => f.is_active && activeGroups.has(f.group));
   const candidates = sets.filter((s) => s.status === "draft" || s.status === "pending");
-  const labelOf = (code: string) => catalogue.factors.find((f) => f.code === code)?.label ?? code;
+  // A version that stopped being a draft or a pending one (approved, rejected, withdrawn) is no longer offered: the
+  // choice falls back to «in force», for what is shown and for what is sent.
+  const chosen = candidates.some((s) => String(s.id) === version) ? version : "";
+  const chosenId = chosen ? Number(chosen) : inForce;
+  const [frozen, setFrozen] = useState<{ id: number; factors: Factor[] | null } | null>(null);
+  useEffect(() => {
+    if (!chosenId) return;
+    let cancelled = false;
+    fetchRuleSet(chosenId)
+      .then((data) => { if (!cancelled) setFrozen({ id: data.id, factors: data.status === "draft" ? null : snapshotFactors(data.snapshot) }); })
+      .catch(() => { if (!cancelled) setFrozen({ id: chosenId, factors: null }); });
+    return () => { cancelled = true; };
+  }, [chosenId]);
+  const live = catalogue.factors.filter((f) => f.is_active && activeGroups.has(f.group));
+  const questions = (frozen && frozen.id === chosenId ? frozen.factors : null) ?? live;
+  const labelOf = (code: string) =>
+    questions.find((f) => f.code === code)?.label ?? catalogue.factors.find((f) => f.code === code)?.label ?? code;
 
   async function search(event: React.FormEvent) {
     event.preventDefault();
@@ -743,11 +776,13 @@ function TryCase({ catalogue, sets }: { catalogue: Catalogue; sets: RuleSet[] })
       setError("Elige un equipo del tarifario.");
       return;
     }
-    const given = Object.fromEntries(Object.entries(answers).filter(([, value]) => value !== ""));
+    // Only the questions on screen: an answer typed for another version's questions would be «unknown» to these rules.
+    const shown = new Set(questions.map((f) => f.code));
+    const given = Object.fromEntries(Object.entries(answers).filter(([code, value]) => value !== "" && shown.has(code)));
     setBusy(true);
     try {
       setResult(await previewRules({
-        tariff_entry: Number(entry), ...(version ? { rule_set_version: Number(version) } : {}), answers: given,
+        tariff_entry: Number(entry), ...(chosen ? { rule_set_version: Number(chosen) } : {}), answers: given,
       }));
     } catch (err) {
       setError(errorMessage(err, "No se pudo calcular el caso."));
@@ -786,7 +821,7 @@ function TryCase({ catalogue, sets }: { catalogue: Catalogue; sets: RuleSet[] })
         ) : null}
         <div>
           <label htmlFor={`${id}-version`} className={labelClass}>Reglas con las que calcular</label>
-          <select id={`${id}-version`} value={version} onChange={(e) => setVersion(e.target.value)} className={fieldClass}>
+          <select id={`${id}-version`} value={chosen} onChange={(e) => setVersion(e.target.value)} className={fieldClass}>
             <option value="">Las que están en vigor hoy</option>
             {candidates.map((s) => <option key={s.id} value={s.id}>v{s.number} · {s.status_label}</option>)}
           </select>
@@ -1010,7 +1045,7 @@ export function RulesWorkspace() {
         {detail && catalogue && detail.id === selected ? <VersionDetail version={detail} catalogue={catalogue} onChanged={changed} /> : null}
       </section>
 
-      {catalogue && sets ? <TryCase catalogue={catalogue} sets={sets.results} /> : null}
+      {catalogue && sets ? <TryCase catalogue={catalogue} sets={sets.results} inForce={sets.in_force} /> : null}
     </div>
   );
 }

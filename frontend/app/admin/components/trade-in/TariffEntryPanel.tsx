@@ -38,6 +38,9 @@ function termsFrom(version: TariffVersion | null): TariffTerms {
     refurbishment_cost: version.refurbishment_cost ?? "",
     resale_value: version.resale_value ?? "",
     target_margin: version.target_margin ?? "",
+    // The end of the price in force carries over: leaving it empty would make the new price open-ended (and ask
+    // for approval as a longer validity) without anybody meaning it. The start stays empty: «from today».
+    valid_until: version.valid_until ?? "",
   };
 }
 
@@ -192,6 +195,7 @@ export function TariffEntryPanel({ entryId, onChanged, onClose }: {
 
   const { actions, current, pending } = entry;
   const internal = current ?? pending;
+  const of = current ? "" : ", del cambio pendiente";
 
   return (
     <section aria-labelledby={`tariff-entry-${entry.id}`} className="space-y-5 rounded-xl border border-bd-border bg-surface p-4 sm:p-6">
@@ -225,11 +229,11 @@ export function TariffEntryPanel({ entryId, onChanged, onClose }: {
           <dd className="tabular-nums">{current ? formatWindow(current.valid_from, current.valid_until) : "—"}</dd></div>
         {internal ? (
           <>
-            <div><dt className="text-xs text-muted">Reacondicionamiento (interno)</dt>
+            <div><dt className="text-xs text-muted">Reacondicionamiento (interno{of})</dt>
               <dd className="tabular-nums">{formatMoney(internal.refurbishment_cost, internal.currency)}</dd></div>
-            <div><dt className="text-xs text-muted">Reventa estimada (interno)</dt>
+            <div><dt className="text-xs text-muted">Reventa estimada (interno{of})</dt>
               <dd className="tabular-nums">{formatMoney(internal.resale_value, internal.currency)}</dd></div>
-            <div><dt className="text-xs text-muted">Margen buscado (interno)</dt>
+            <div><dt className="text-xs text-muted">Margen buscado (interno{of})</dt>
               <dd className="tabular-nums">{formatMoney(internal.target_margin, internal.currency)}</dd></div>
           </>
         ) : null}

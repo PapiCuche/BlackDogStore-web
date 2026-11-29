@@ -188,6 +188,20 @@ describe('versiones de reglas: los botones salen de `actions`', () => {
     });
   });
 
+  it('la prioridad viaja como se escribió: el servidor rechaza lo que no es un entero', async () => {
+    route(handlers({ 'POST rules/versions/31/rules/': () => reply(400, { detail: 'La prioridad no es un número entero.', field: 'priority' }) }));
+    await mount();
+    await screen.findByRole('table', { name: 'Reglas del borrador v2' });
+    fireEvent.change(screen.getByLabelText('Pregunta de la regla'), { target: { value: '11' } });
+    fireEvent.change(screen.getByLabelText('Cuando el resultado es'), { target: { value: 'detail' } });
+    fireEvent.change(screen.getByLabelText('Efecto'), { target: { value: 'none' } });
+    fireEvent.change(screen.getByLabelText('Prioridad'), { target: { value: '1.5' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Añadir regla' })); });
+    expect(bodyOf(calls('POST', 'rules/versions/31/rules/')[0][1]).priority).toBe('1.5');
+    expect(await screen.findByText('La prioridad no es un número entero.')).toBeInTheDocument();
+    expect(screen.getByLabelText('Prioridad')).toHaveAttribute('aria-invalid', 'true');
+  });
+
   it('proponer manda la vigencia y el motivo', async () => {
     route(handlers({
       'POST rules/versions/31/propose/': () => reply(200, { ...ruleSet({ status: 'pending', actions: NONE }), rules: RULES }),
@@ -262,6 +276,39 @@ describe('«Probar un caso»', () => {
     expect(within(result).getByText('Apto con descuentos')).toBeInTheDocument();
     expect(within(result).getByText(/No se cuenta dos veces: ya se descontó por «Pantalla»/)).toBeInTheDocument();
     expect(calls('GET', 'tariff/')[0][0]).toContain('active=true');
+  });
+
+  it('con una versión propuesta, las preguntas son las de su instantánea, no las de ahora', async () => {
+    const snapshot = { groups: { '1': { kind: 'cosmetic', name: 'Estética', combine: 'max', cap_percent: null, is_active: true, sort_order: 0 } },
+      factors: { pantalla: { id: 11, group: '1', label: 'Pantalla (al proponer)', input: 'check', options: [], component: 'pantalla',
+        applies_brand: '', applies_model_name: '', applies_product_model: null, requires_photo: false, is_active: true, sort_order: 0 } } };
+    const pending = { status: 'pending', status_label: 'Pendiente de aprobación', actions: NONE };
+    route(handlers({
+      'GET rules/versions/31/': () => reply(200, { ...ruleSet(pending), rules: RULES, snapshot }),
+    }, { draft: pending }));
+    await mount();
+    fireEvent.change(screen.getByLabelText('Reglas con las que calcular'), { target: { value: '31' } });
+    expect(await screen.findByLabelText('Respuesta a «Pantalla (al proponer)»')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Respuesta a «Pantalla reemplazada»')).not.toBeInTheDocument();
+  });
+
+  it('una versión elegida que deja de ser candidata vuelve a «las que están en vigor»', async () => {
+    let status = 'draft';
+    route(handlers({
+      'GET rules/versions/': () => reply(200, { results: [ruleSet(status === 'draft' ? {} : { status: 'approved', status_label: 'Aprobada', actions: NONE }), APPROVED], in_force: 30, can: { manage: true, approve: false } }),
+      'POST rules/versions/31/propose/': () => { status = 'approved'; return reply(200, { ...ruleSet({ status: 'approved', actions: NONE }), rules: RULES }); },
+      'GET tariff/': () => reply(200, { results: [{ id: 5, brand: 'Marca Uno', model_name: 'Modelo X 12', capacity: '', sim: '', region: '' }] }),
+      'POST rules/preview/': () => reply(200, PREVIEW),
+    }));
+    await mount();
+    await screen.findByRole('table', { name: 'Reglas del borrador v2' });
+    fireEvent.change(screen.getByLabelText('Reglas con las que calcular'), { target: { value: '31' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Proponer' }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Enviar a aprobación' })); });
+    await waitFor(() => expect(screen.getByLabelText('Reglas con las que calcular')).toHaveValue(''));
+    await chooseDevice();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Calcular' })); });
+    expect(bodyOf(calls('POST', 'rules/preview/')[0][1])).not.toHaveProperty('rule_set_version');
   });
 
   it('sin reglas en vigor el servidor lo dice y se muestra', async () => {

@@ -17,7 +17,7 @@ import {
   TOO_LARGE_MESSAGE,
   applyTariffImport,
   errorMessage,
-  formatMoney,
+  formatAmount,
   previewTariffImport,
   type ImportAction,
   type ImportResult,
@@ -47,7 +47,9 @@ export function resultSentence(result: ImportResult): string {
 
 export function TariffImportPanel({ onApplied }: { onApplied: () => void }) {
   const id = useId();
-  const input = useRef<HTMLInputElement>(null);
+  const input = useRef<HTMLInputElement | null>(null);
+  /** «Subir el archivo otra vez» unmounts nothing it can focus yet: the picker takes focus when it is back. */
+  const focusPicker = useRef(false);
   const [file, setFile] = useState<File | null>(null);
   const [batch, setBatch] = useState<TariffImportBatch | null>(null);
   const [busy, setBusy] = useState(false);
@@ -61,8 +63,12 @@ export function TariffImportPanel({ onApplied }: { onApplied: () => void }) {
     setError(null);
     setOutdated(null);
     setDone(null);
-    if (input.current) input.current.value = "";
-    input.current?.focus();
+    if (input.current) {
+      input.current.value = "";
+      input.current.focus();
+    } else {
+      focusPicker.current = true;
+    }
   }
 
   async function preview(event: React.FormEvent) {
@@ -132,7 +138,13 @@ export function TariffImportPanel({ onApplied }: { onApplied: () => void }) {
             <label htmlFor={`${id}-file`} className={labelClass}>Archivo del tarifario (.xlsx)</label>
             <input
               id={`${id}-file`}
-              ref={input}
+              ref={(element) => {
+                input.current = element;
+                if (element && focusPicker.current) {
+                  focusPicker.current = false;
+                  element.focus();
+                }
+              }}
               type="file"
               accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
               onChange={(event) => { setFile(event.target.files?.[0] ?? null); setBatch(null); setError(null); setDone(null); }}
@@ -145,7 +157,7 @@ export function TariffImportPanel({ onApplied }: { onApplied: () => void }) {
 
       <ErrorNotice message={error} />
 
-      {batch && summary ? (
+      {batch && summary && !outdated ? (
         <div className="space-y-3">
           <p className="text-sm text-foreground">
             {batch.original_filename}: {plural(summary.create, "nuevo", "nuevos")}, {plural(summary.update, "cambio", "cambios")},{" "}
@@ -181,8 +193,8 @@ export function TariffImportPanel({ onApplied }: { onApplied: () => void }) {
                       ) : "—"}
                     </td>
                     <td className="px-3 py-2"><Badge tone={ACTION[row.action]?.tone}>{ACTION[row.action]?.label ?? row.action}</Badge></td>
-                    <td className="px-3 py-2 text-right tabular-nums">{formatMoney(row.terms?.base_reception_value ?? null)}</td>
-                    <td className="px-3 py-2 text-right tabular-nums">{formatMoney(row.terms?.max_reception_value ?? null)}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{formatAmount(row.terms?.base_reception_value ?? null)}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{formatAmount(row.terms?.max_reception_value ?? null)}</td>
                     <td className="px-3 py-2 text-xs">
                       {row.action === "error" ? <span className="text-danger">{row.error}</span> : null}
                       {(row.reasons ?? []).map((code) => (

@@ -583,6 +583,13 @@ export function formatMoney(value: string | number | null | undefined, currency 
   return `${symbol} ${amount.toFixed(2)}`;
 }
 
+/** An amount with no currency to name (an import row, a rule): two decimals, no symbol invented. */
+export function formatAmount(value: string | number | null | undefined): string {
+  if (value === null || value === undefined || value === "") return "—";
+  const amount = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(amount) ? amount.toFixed(2) : String(value);
+}
+
 export function formatWindow(from: string | null, until: string | null): string {
   if (!from) return "—";
   return until ? `${from} → ${until}` : `desde ${from}`;
