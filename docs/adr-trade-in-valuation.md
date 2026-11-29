@@ -572,7 +572,8 @@ Implementado en la fase 5b:
   verificación final del estado, identidad y procedencia del equipo. No constituye aceptación definitiva ni comprobante
   de pago.», con la línea «Válido por 4 días». Si la política de la empresa da otra vigencia, la frase nombra el final
   exacto («válida hasta el <fecha hora>») y no hay línea de días. El ESC/POS conserva las tildes (cp858).
-- **Sin QR todavía**: el enlace público es de la 5c; cuando llegue, el QR se añade al mismo contexto.
+- **Sin QR todavía**: el enlace público es de la 5c; cuando llegue, el QR se añade al mismo contexto (hecho en la 5c,
+  abajo).
 - API: `GET quotes/<id>/pdf/?format=a4|ticket80` y `POST quotes/<id>/print/` con `Idempotency-Key`, ambos con
   `sales.tradein.view`; cada descarga y cada petición de impresión se auditan sin identificadores.
 - Cola: `enqueue_trade_in_quote_ticket` rechaza otra empresa, otra sede, impresora inactiva o de etiquetas; la misma
@@ -580,6 +581,26 @@ Implementado en la fase 5b:
   la otra petición ganó la inserción a la vez. La cola de Impresión muestra «Cotización de recepción CRE-…» en vez de
   «Pedido #null». La base rechaza un trabajo con el destino equivocado (`print_job_target_matches_kind_v3`).
 - Antes de volver a una imagen sin 0199: `cancel_trade_in_quote_print_jobs --apply` (runbook §6.1.3g).
+
+Implementado en la fase 5c (#471, sin migraciones):
+- `GET /api/trade-in/status/<token>/` (`trade_in_quote_public`, `TradeInQuoteStatusView`), sin sesión ni cookies. El
+  token se deriva de `public_uid` con la clave `trade-in-quote-status|`; no se guarda y sólo vale su escritura canónica.
+- **Sólo tiene página una revisión emitida** (`issued_at` fijado): `issued`, `accepted`, `declined`, `expired` y
+  `superseded` tras emitirse. Borrador, pendiente, aprobada, rechazada, anulada y reemplazada sin haberse emitido dan el
+  mismo 404 que un token inventado, alterado, firmado con otra clave o de una empresa desactivada (cuerpo y cabeceras
+  iguales). **«Anulada» no sale**: una revisión emitida no puede anularse (`TRANSITIONS`).
+- Lista cerrada: nombre público de la empresa, número-revisión, estado (Vigente, Vencida —derivada antes del cron—,
+  Reemplazada, Aceptada, No aceptada) y vigencia exacta (ISO y en la zona de la empresa). **Sin importes** (tampoco el
+  valor ofrecido: V7 trata del papel; un enlace reenviado no lo reparte), sin equipo, identificadores, cliente,
+  sucursal, estimaciones internas ni ids. Leer no escribe nada.
+- Una revisión 1 dice «Reemplazada» desde que se revisa, aunque la 2 aún no se haya emitido (o se anule después); el
+  texto de la página no promete una revisión vigente.
+- Límite propio por dirección (`trade_in_quote_status`, 30/min), también con sesión; los tokens desconocidos gastan el
+  mismo cupo. Toda respuesta de la ruta (también 429 y 405) lleva `no-store`, `no-referrer` y `noindex`.
+- Los tres papeles llevan el QR de su propia revisión (`FRONTEND_URL` + `/cotizacion-equipo/<token>`, sin dominio por
+  empresa); la reimpresión sigue idéntica byte a byte. `render_a4` gana el bloque opcional `qr`.
+- Página `frontend/app/cotizacion-equipo/[token]`: `noindex`, `no-referrer` (meta y cabecera), ruta privada para la
+  medición; 404 con un único mensaje, 429/500/red piden reintentar.
 
 ---
 

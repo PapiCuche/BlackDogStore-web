@@ -414,6 +414,21 @@ class TrackingDecisionThrottle(AnonRateThrottle):
         return self.cache_format % {'scope': self.scope, 'ident': self.get_ident(request)}
 
 
+class TradeInQuoteStatusThrottle(SimpleRateThrottle):
+    """
+    TRADE-IN VALUATION PRO · 5c. The public status of a trade-in quote, opened from the QR of its paper.
+
+    Per address, always. The route reads no session today, so `AnonRateThrottle` would count it too; keyed by
+    address, it stays per address if a session is ever read here. Unknown tokens spend the same budget, so guessing
+    is throttled too.
+    """
+
+    scope = 'trade_in_quote_status'
+
+    def get_cache_key(self, request, view):
+        return self.cache_format % {'scope': self.scope, 'ident': self.get_ident(request)}
+
+
 class AccountRepairsThrottle(UserRateThrottle):
     scope = 'account_repairs'
 

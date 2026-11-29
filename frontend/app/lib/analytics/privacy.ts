@@ -23,6 +23,7 @@ import type { ConsentCategory } from "../consent";
 /** Routes whose address is, or may carry, something private. No measurement here. */
 const SENSITIVE_PREFIXES = [
   "/seguimiento",          // the token that opens a repair order
+  "/cotizacion-equipo",    // the token in a trade-in quote's QR
   "/auth/reset-password",  // ?token=
   "/auth/verify-email",    // ?token=
   "/invitacion",           // ?token=
