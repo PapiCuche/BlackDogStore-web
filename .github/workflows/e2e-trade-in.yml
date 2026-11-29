@@ -1,11 +1,12 @@
 name: E2E trade-in
 
 # TRADE-IN VALUATION PRO · phase 8 (docs/adr-trade-in-valuation.md §11 row 8).
-# The trade-in end-to-end spec, in a real browser against a real Django and a
+# The trade-in end-to-end spec, in real browsers (Chromium and WebKit) against a real Django and a
 # real Next: `frontend/e2e/trade-in.spec.ts`. It is the one Playwright spec CI
 # runs, because it is the one that needs nothing but a freshly migrated
-# database: it creates its own two companies, users, tariff, rules and printer
-# through the application's services (`frontend/e2e/trade-in-support.ts`). The
+# database: it creates its own two companies, users and printer, and every
+# trade-in row (tariff, rules, checks, assessments, quotes) through the
+# application's services (`frontend/e2e/trade-in-support.ts`). The
 # rest of the suite still runs by hand on a copy of the development database
 # (AGENTS.md §6).
 #
@@ -17,45 +18,33 @@ on:
     branches:
       - master
     paths:
+      # Everything the spec runs through, not only the trade-in files: the models, tenancy, throttles, settings
+      # and URLs on one side; the proxy, the session, the access guard and the shell on the other.
+      - "backend/**"
+      - "frontend/app/**"
       - "frontend/e2e/trade-in*.ts"
       - "frontend/e2e/inventory-first-support.ts"
       - "frontend/e2e/inventory-first-guard.ts"
       - "frontend/playwright.config.ts"
+      - "frontend/next.config.ts"
+      - "frontend/package.json"
       - "frontend/package-lock.json"
-      - "frontend/app/admin/trade-in/**"
-      - "frontend/app/admin/components/trade-in/**"
-      - "frontend/app/admin/components/AccessGuard.tsx"
-      - "frontend/app/admin/components/AdminShell.tsx"
-      - "frontend/app/admin/lib/trade-in-*.ts"
-      - "frontend/app/cotizacion-equipo/**"
-      - "frontend/app/lib/trade-in-status.ts"
-      - "frontend/app/api/**"
-      - "backend/store/trade_in_*.py"
-      - "backend/store/printing/**"
-      - "backend/store/migrations/**"
-      - "backend/requirements.txt"
       - ".github/workflows/e2e-trade-in.yml"
   pull_request:
     branches:
       - master
     paths:
+      # Everything the spec runs through, not only the trade-in files: the models, tenancy, throttles, settings
+      # and URLs on one side; the proxy, the session, the access guard and the shell on the other.
+      - "backend/**"
+      - "frontend/app/**"
       - "frontend/e2e/trade-in*.ts"
       - "frontend/e2e/inventory-first-support.ts"
       - "frontend/e2e/inventory-first-guard.ts"
       - "frontend/playwright.config.ts"
+      - "frontend/next.config.ts"
+      - "frontend/package.json"
       - "frontend/package-lock.json"
-      - "frontend/app/admin/trade-in/**"
-      - "frontend/app/admin/components/trade-in/**"
-      - "frontend/app/admin/components/AccessGuard.tsx"
-      - "frontend/app/admin/components/AdminShell.tsx"
-      - "frontend/app/admin/lib/trade-in-*.ts"
-      - "frontend/app/cotizacion-equipo/**"
-      - "frontend/app/lib/trade-in-status.ts"
-      - "frontend/app/api/**"
-      - "backend/store/trade_in_*.py"
-      - "backend/store/printing/**"
-      - "backend/store/migrations/**"
-      - "backend/requirements.txt"
       - ".github/workflows/e2e-trade-in.yml"
 
 permissions:
@@ -127,9 +116,9 @@ jobs:
         working-directory: frontend
         run: npm ci
 
-      - name: Install Chromium for Playwright
+      - name: Install Chromium and WebKit for Playwright
         working-directory: frontend
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install --with-deps chromium webkit
 
       - name: Migrate the throwaway database
         working-directory: backend
@@ -155,9 +144,16 @@ jobs:
           tail -n 50 "$RUNNER_TEMP/backend.log" "$RUNNER_TEMP/frontend.log" >&2
           exit 1
 
-      - name: Run the trade-in spec
+      # Desktop and mobile widths in both engines the ADR names (§11 row 8). The second pass starts within the
+      # minute of the first one's five sign-ins: its first sign-in waits out the 5/min limit once (62 s).
+      - name: Run the trade-in spec (Chromium)
         working-directory: frontend
-        run: npx playwright test e2e/trade-in.spec.ts --reporter=list
+        run: npx playwright test e2e/trade-in.spec.ts --reporter=list --trace=retain-on-failure --output=test-results/chromium
+
+      - name: Run the trade-in spec (WebKit)
+        if: ${{ !cancelled() }}
+        working-directory: frontend
+        run: npx playwright test e2e/trade-in.spec.ts --reporter=list --trace=retain-on-failure --browser=webkit --output=test-results/webkit
 
       - name: Server logs
         if: ${{ failure() }}

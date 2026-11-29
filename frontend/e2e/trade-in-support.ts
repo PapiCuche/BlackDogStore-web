@@ -1,5 +1,5 @@
 import { expect, type Browser, type BrowserContext, type Page } from "@playwright/test";
-import { RUN, TAG, apiBase, imei, shell } from "./inventory-first-support";
+import { RUN, TAG, apiBase, shell } from "./inventory-first-support";
 
 /**
  * TRADE-IN VALUATION PRO · fase 8 — apoyo de `trade-in.spec.ts` (docs/adr-trade-in-valuation.md §11 fila 8).
@@ -7,12 +7,15 @@ import { RUN, TAG, apiBase, imei, shell } from "./inventory-first-support";
  * Todo es SINTÉTICO y propio de la corrida: dos empresas nuevas (A, la de la prueba; B, la ajena), sus usuarios con
  * capacidades explícitas, una impresora de tickets, un tarifario, reglas y una fuente de verificación. Nada sale de la
  * tienda piloto ni de la base de desarrollo: la especificación corre igual sobre una base recién migrada (es lo que
- * hace el CI) que sobre la copia de desarrollo de AGENTS.md §6. Los IMEI son inventados con dígito de control Luhn
- * válido (`imei()`); el cliente es un nombre inventado, sin documento ni contacto.
+ * hace el CI) que sobre la copia de desarrollo de AGENTS.md §6. Los IMEI son inventados, con el prefijo «00» que la
+ * GSMA reserva a equipos de prueba y dígito de control Luhn válido (`testImei()`); el cliente es un nombre inventado,
+ * sin documento ni contacto.
  *
- * El backend se toca con `manage.py shell` (la guarda de `inventory-first-support`: sólo una base local desechable) y
- * SIEMPRE por los servicios de la aplicación, nunca escribiendo filas a mano: la cotización vencida se emite con un
- * instante pasado (`issue(now=…)`), exactamente como si el reloj hubiera corrido; el cron no pasa.
+ * El backend se toca con `manage.py shell` (la guarda de `inventory-first-support`: sólo una base local desechable).
+ * Las empresas, usuarios, roles, la impresora y el cliente se crean con el ORM, como en las demás siembras; TODO lo de
+ * parte de pago (tarifario, reglas, fuente, comprobación, evaluación y cotización) pasa por los servicios de la
+ * aplicación, nunca escribiendo esas filas a mano: la cotización vencida se emite con un instante pasado
+ * (`issue(now=…)`), exactamente como si el reloj hubiera corrido; el cron no pasa.
  *
  * LO QUE PERSISTE: las dos empresas y sus filas de parte de pago (una cotización, su evaluación y su papel no se
  * borran: los protege la base). `limpiar()` desactiva los usuarios, las dos empresas y las entradas del tarifario; una
@@ -22,7 +25,7 @@ import { RUN, TAG, apiBase, imei, shell } from "./inventory-first-support";
 export const PASSWORD = "Qae-Parte-2026!";
 const prefix = `qati_${RUN.toLowerCase()}`;
 export const USERS = {
-  valuer: `${prefix}_val`,     // ver + valorizar + buscar clientes
+  valuer: `${prefix}_val`,     // ver + valorizar + aprobar (sin approve_own) + buscar clientes
   approver: `${prefix}_apr`,   // ver + aprobar + ver tarifario (estimados internos)
   reader: `${prefix}_lee`,     // sólo ver
   nobody: `${prefix}_sin`,     // ninguna capacidad de parte de pago
@@ -46,11 +49,26 @@ export const MAXIMUM = "1200.00";
 /** Estimados internos: nunca en papel, página pública ni para quien no tiene `tariff.view`. */
 export const INTERNAL = { refurbishment: "111.11", resale: "1777.77", margin: "222.22" };
 
-/** IMEI sintéticos de la corrida (Luhn válido): uno por equipo que se registra en pantalla. */
+/**
+ * Un IMEI de PRUEBA: el prefijo «00» (organismo de asignación reservado por la GSMA a equipos de prueba), 11 dígitos
+ * propios de la corrida y el dígito de control Luhn: un número de prueba, no el de un equipo comercial.
+ */
+export function testImei(seed: number): string {
+  const body = `001${String(Date.now()).slice(-7)}${String(seed).padStart(4, "0")}`;
+  let total = 0;
+  for (let index = 0; index < body.length; index += 1) {
+    let digit = Number(body[body.length - 1 - index]);
+    if (index % 2 === 0) { digit *= 2; if (digit > 9) digit -= 9; }
+    total += digit;
+  }
+  return body + String((10 - (total % 10)) % 10);
+}
+
+/** IMEI de prueba de la corrida: uno por equipo que se registra en pantalla. */
 export const IMEIS = {
-  happy: imei(8101),
-  blocked: imei(8102),
-  mobile: imei(8103),
+  happy: testImei(8101),
+  blocked: testImei(8102),
+  mobile: testImei(8103),
 };
 
 export type TradeInSeed = {
@@ -154,7 +172,9 @@ def issued_quote(company, branch, valuer, entry, source, customer, imei_value, *
 with transaction.atomic():
     a = make_company(data['slug_a'], data['company_a'])
     b = make_company(data['slug_b'], data['company_b'])
-    valuer = make_user(a, users['valuer'], ['company.view', VIEW, VALUE, 'service.customers.view'])
+    # The valuer also holds 'approve' (not 'approve_own'): what stops them approving their own quote is the four-eyes
+    # rule ('own_change'), not a missing capability.
+    valuer = make_user(a, users['valuer'], ['company.view', VIEW, VALUE, APPROVE, 'service.customers.view'])
     make_user(a, users['approver'], ['company.view', VIEW, APPROVE, 'sales.tradein.tariff.view'])
     make_user(a, users['reader'], ['company.view', VIEW])
     make_user(a, users['nobody'], ['company.view', 'sales.quotes.view'])
@@ -174,7 +194,7 @@ out({
 `, {
     users: USERS, password: PASSWORD, prefix, slug_a: SLUG_A, slug_b: SLUG_B, company_a: COMPANY_A, company_b: COMPANY_B,
     brand: BRAND, model: MODEL, capacity: CAPACITY, base: BASE, maximum: MAXIMUM, internal: INTERNAL, printer: PRINTER,
-    customer_last: CUSTOMER_LAST, source: SOURCE, imei_expired: imei(8104), imei_foreign: imei(8105),
+    customer_last: CUSTOMER_LAST, source: SOURCE, imei_expired: testImei(8104), imei_foreign: testImei(8105),
   });
 }
 
@@ -218,7 +238,8 @@ export const BASE_URL = process.env.E2E_BASE_URL ?? "http://localhost:3002";
 
 /**
  * Entra por la API (la misma ruta que la pantalla) y devuelve un contexto con la sesión y su CSRF. El límite de
- * inicios de sesión es 5/min por dirección: la especificación entra UNA vez por persona y, si aun así lo toca, espera.
+ * inicios de sesión es 5/min por dirección y la especificación usa justo cinco personas, una vez cada una: una
+ * segunda pasada dentro del mismo minuto (otro navegador, `--repeat-each`) toca el límite y espera 62 s.
  */
 export async function login(browser: Browser, who: Who, viewport = DESKTOP): Promise<BrowserContext> {
   for (let attempt = 0; ; attempt++) {
@@ -234,10 +255,19 @@ export async function login(browser: Browser, who: Who, viewport = DESKTOP): Pro
   }
 }
 
+/**
+ * WebKit, con el build de producción, informa como error de la página cada precarga RSC de un enlace de Next
+ * (`…?_rsc=…`) que una navegación cancela («… due to access control checks.»). Es del enrutador de Next al salir de
+ * una página, no de estas pantallas, y Chromium no lo hace: sólo ESE mensaje exacto se deja fuera.
+ */
+const CANCELLED_PREFETCH = /\?_rsc=[\w-]+ due to access control checks\.$/;
+
 /** Una página nueva que deja constancia de cualquier error de JavaScript de la pantalla. */
 export async function pageOf(context: BrowserContext, errors: string[], who: string): Promise<Page> {
   const page = await context.newPage();
-  page.on("pageerror", (error) => errors.push(`${who}: ${error.message}`));
+  page.on("pageerror", (error) => {
+    if (!CANCELLED_PREFETCH.test(error.message)) errors.push(`${who}: ${error.message}`);
+  });
   return page;
 }
 

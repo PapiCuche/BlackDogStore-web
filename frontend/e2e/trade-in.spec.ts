@@ -14,17 +14,20 @@ import {
  *   E2E_BACKEND_DIR=<backend> E2E_DB_OK=<ruta de la base> E2E_BASE_URL=http://localhost:3002 \
  *     E2E_API_BASE=http://127.0.0.1:8100/api npx playwright test e2e/trade-in.spec.ts
  *
- * Escenarios (seriales; cada persona entra una sola vez: el límite de inicios de sesión es 5/min):
+ * Escenarios (seriales; cinco personas, cada una entra una sola vez: el límite de inicios de sesión es 5/min, así
+ * que una segunda pasada dentro del mismo minuto espera 62 s antes de entrar):
  *   A  valorizar → cotizar → aprobar → emitir → imprimir: la evaluación guiada en sus cinco pasos; la cotización que
- *      requiere aprobación la aprueba OTRA persona; emitir fija la vigencia y abre el enlace público; imprimir dos
+ *      requiere aprobación no la aprueba quien la valorizó aunque tenga el permiso (`own_change`), la aprueba OTRA
+ *      persona; emitir fija la vigencia y abre el enlace público; imprimir dos
  *      veces son dos trabajos, la misma clave de idempotencia es uno solo, y el PDF de la revisión sale idéntico
- *      byte a byte; la página pública dice el estado y la vigencia SIN importes, equipo ni identificador; un token
- *      alterado es «no disponible»; revisar deja la revisión 1 «Reemplazada» también en su página pública.
+ *      byte a byte; la página pública (y su respuesta de la API) dice el estado y la vigencia SIN importes, equipo
+ *      ni identificador; un token alterado en medio o al final es «no disponible»; revisar deja la revisión 1 «Reemplazada» también en su página pública.
  *   B  NO ELEGIBLE: un bloqueo marcado termina el flujo en seguridad, sin importes ni pasos siguientes, con las
  *      respuestas cerradas; el servidor tampoco calcula ni cotiza; cerrar la comprobación anula la evaluación.
  *   C  VENCIDA derivada: una cotización emitida pasada su vigencia (el cron no corrió) se lista como vencida, no
  *      ofrece registrar la respuesta del cliente, el servidor la rechaza y su página pública dice «Vencida».
- *   D  capacidades: quien sólo ve no tiene acciones (sólo reimprimir) y el servidor le responde 403; quien no tiene
+ *   D  capacidades: quien sólo ve no tiene acciones (sólo reimprimir, que el servidor acepta) y el servidor le
+ *      responde 403 en lo demás; quien no tiene
  *      ninguna capacidad de parte de pago no abre las pantallas y la API le responde 403.
  *   E  aislamiento: la cotización de otra empresa no existe para A (404 en detalle, PDF e impresión, también con
  *      `?company=`), ni la de A para B; su página pública dice el nombre de SU empresa, nunca el de A.
@@ -33,6 +36,10 @@ import {
  *   G  fase 6: tarifario, reglas y configuración abren para quien tiene `tariff.view` con los datos sembrados; quien
  *      no la tiene no entra.
  */
+
+/** What the server says for a missing capability and for anything that does not exist for you (§4, AGENTS.md §3). */
+const DENIED = "No tienes permisos para esta operación.";
+const NOT_FOUND = "No encontrado.";
 
 const sessions = new Map<Who, BrowserContext>();
 const pageErrors: string[] = [];
@@ -81,17 +88,17 @@ async function identify(page: Page, imeiValue: string) {
 /** Paso 2: cada bloqueo «Sin problema», uno por uno, hasta que no quede ninguno sin responder. */
 async function clearBlockers(page: Page) {
   const walker = page.getByRole("region", { name: "Bloqueos de seguridad" });
+  const all = walker.locator("details");
+  const pending = all.getByRole("button").filter({ hasText: "Sin responder" });
   for (let guard = 0; guard < 20; guard++) {
-    const counter = await walker.getByText(/^Bloqueo \d+ de \d+$/).textContent();
-    const all = walker.locator("details");
     if (!(await all.evaluate((el) => (el as HTMLDetailsElement).open))) await all.locator("summary").click();
-    const pending = all.getByRole("button").filter({ hasText: "Sin responder" });
-    if ((await pending.count()) === 0) return;
+    const before = await pending.count();
+    if (before === 0) return;
     await pending.first().click();
     const answers = walker.getByRole("group", { name: /^Respuesta: / });
     await answers.getByRole("button", { name: "Sin problema" }).click();
-    await expect(walker.getByText(/^Bloqueo \d+ de \d+$/)).not.toHaveText(counter ?? "", { timeout: 15_000 }).catch(() => undefined);
-    await expect(answers.getByRole("button", { name: "Sin problema" })).toBeEnabled({ timeout: 15_000 });
+    // The server saved it: one fewer unanswered (a refused save leaves the count, and the wait fails loudly).
+    await expect(pending).toHaveCount(before - 1, { timeout: 15_000 });
   }
   throw new Error("los bloqueos no terminaron de responderse");
 }
@@ -130,7 +137,9 @@ test.describe("parte de pago de punta a punta", () => {
     expect(cleaned.companies).toBe(2);
   });
 
-  test.afterEach(() => {
+  test.afterEach(async () => {
+    // One live page per person at most: an admin page left open keeps polling and could report late errors.
+    for (const context of sessions.values()) for (const open of context.pages()) await open.close();
     expect(pageErrors, "errores de JavaScript en las pantallas").toEqual([]);
   });
 
@@ -155,8 +164,10 @@ test.describe("parte de pago de punta a punta", () => {
     await expect(summary.getByText("S/ 950.00").first()).toBeVisible();
     await page.getByRole("button", { name: "Continuar a la revisión" }).click();
 
-    // Paso 5 · revisión: generar es solicitar la aprobación; quien valorizó no la aprueba.
+    // Paso 5 · revisión: generar es solicitar la aprobación. Quien valorizó TIENE `sales.tradein.approve` (no
+    // `approve_own`): lo que le impide aprobar su propia valorización es la regla de los cuatro ojos.
     await expect(page.getByRole("heading", { name: "Revisión" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Aprobar la valorización" })).toHaveCount(0);
     await page.getByRole("button", { name: "Solicitar aprobación (generar la cotización)" }).click();
     const quoteBox = page.getByRole("region", { name: /^Cotización CRE-/ });
     await expect(quoteBox).toContainText("Pendiente de aprobación", { timeout: 30_000 });
@@ -167,6 +178,9 @@ test.describe("parte de pago de punta a punta", () => {
     expect(id).toBeGreaterThan(0);
     const number = ((await quoteBox.getByRole("heading").textContent()) ?? "").replace("Cotización ", "").replace(/Pendiente.*$/, "").trim();
     expect(number).toMatch(/^CRE-\d{6}$/);
+    const own = await call<{ code?: string }>(api("valuer"), "POST", `/admin/trade-in/quotes/${id}/approve/`, { note: "Apruebo lo mío" });
+    expect([own.status, own.body.code]).toEqual([403, "own_change"]);
+    expect(estadoCotizacion(id).stored).toBe("pending_approval");
     // The valuer does not read the internal estimates (no `tariff.view`).
     await page.goto(`/admin/trade-in/quotes/${id}`, { waitUntil: "domcontentloaded" });
     await expect(page.getByRole("heading", { name: number })).toBeVisible({ timeout: 60_000 });
@@ -176,8 +190,7 @@ test.describe("parte de pago de punta a punta", () => {
     const approver = await as(browser, "approver");
     await approver.goto(`/admin/trade-in/quotes/${id}`, { waitUntil: "domcontentloaded" });
     await expect(approver.getByRole("heading", { name: number })).toBeVisible({ timeout: 60_000 });
-    await expect(approver.getByRole("group", { name: "Estimados internos" }).or(approver.locator('dl[aria-label="Estimados internos"]')))
-      .toContainText(`S/ ${INTERNAL.refurbishment}`);
+    await expect(approver.getByLabel("Estimados internos")).toContainText(`S/ ${INTERNAL.refurbishment}`);
     await expect(approver.getByRole("button", { name: "Emitir" })).toHaveCount(0);
     await approver.getByRole("button", { name: "Aprobar", exact: true }).click();
     await approver.locator("form").getByRole("button", { name: "Aprobar", exact: true }).click();
@@ -224,8 +237,14 @@ test.describe("parte de pago de punta a punta", () => {
     }
 
     // La página pública (lo que abre el QR), sin sesión: empresa, número, estado y vigencia. Nada más.
+    // Each visit is a fresh page, as a QR scan is.
     const anonymous = await browser.newContext({ baseURL: BASE_URL });
-    const visitor = await pageOf(anonymous, pageErrors, "visitante");
+    let visitor = await pageOf(anonymous, pageErrors, "visitante");
+    const scan = async (target: string) => {
+      await visitor.close();
+      visitor = await pageOf(anonymous, pageErrors, "visitante");
+      await visitor.goto(target, { waitUntil: "domcontentloaded" });
+    };
     await visitor.goto(path, { waitUntil: "domcontentloaded" });
     await expect(visitor.getByRole("heading", { name: number })).toBeVisible({ timeout: 60_000 });
     await expect(visitor.getByText("Vigente", { exact: true })).toBeVisible();
@@ -236,17 +255,30 @@ test.describe("parte de pago de punta a punta", () => {
       expect(text, `la página pública muestra «${secret}»`).not.toContain(secret.toLowerCase());
     }
     await expect(visitor.locator('meta[name="robots"]')).toHaveAttribute("content", /noindex/);
-    // A token altered by one character opens nothing, with the one message.
-    const last = path.slice(-1);
-    await visitor.goto(path.slice(0, -1) + (last === "A" ? "B" : "A"), { waitUntil: "domcontentloaded" });
-    await expect(visitor.getByRole("heading", { name: "Esta cotización no está disponible" })).toBeVisible({ timeout: 60_000 });
+    // What the page is SENT, not only what it draws: exactly the closed list, no amount hiding in the payload.
+    const token = path.split("/").pop() ?? "";
+    const status = await anonymous.request.get(`${apiBase()}/trade-in/status/${token}/`);
+    expect(status.status()).toBe(200);
+    const payload = await status.json();
+    expect(Object.keys(payload).sort()).toEqual(["company", "quote"]);
+    expect(Object.keys(payload.company)).toEqual(["name"]);
+    expect(Object.keys(payload.quote).sort()).toEqual(["number", "status", "status_label", "valid_until", "valid_until_display"]);
+    expect(payload.quote.status).toBe("valid");
+    // A token altered by one character opens nothing, with the one message: in the middle (the revision's uid, so
+    // the signature no longer matches) and at the end.
+    const swap = (at: number) => token.slice(0, at) + (token[at] === "A" ? "B" : "A") + token.slice(at + 1);
+    for (const altered of [swap(10), swap(token.length - 1)]) {
+      await scan(`/cotizacion-equipo/${altered}`);
+      await expect(visitor.getByRole("heading", { name: "Esta cotización no está disponible" })).toBeVisible({ timeout: 60_000 });
+      expect((await anonymous.request.get(`${apiBase()}/trade-in/status/${altered}/`)).status()).toBe(404);
+    }
 
     // Revisar: la revisión 2 nace en borrador con su propia dirección; la 1 queda «Reemplazada», también en su QR.
     await page.getByRole("button", { name: "Revisar" }).click();
     await page.locator("form").getByRole("button", { name: "Crear la revisión" }).click();
     await page.waitForURL((url) => url.pathname.startsWith("/admin/trade-in/quotes/") && !url.pathname.endsWith(`/${id}`), { timeout: 30_000 });
     await expect(page.getByRole("heading", { name: `${number}-R2` })).toBeVisible({ timeout: 60_000 });
-    await visitor.goto(path, { waitUntil: "domcontentloaded" });
+    await scan(path);
     await expect(visitor.getByText("Reemplazada", { exact: true })).toBeVisible({ timeout: 60_000 });
     expect(estadoCotizacion(id).stored).toBe("superseded");
     await anonymous.close();
@@ -274,13 +306,15 @@ test.describe("parte de pago de punta a punta", () => {
       await expect(stepper.getByRole("button", { name: new RegExp(name) })).toBeDisabled();
     }
 
-    // The server agrees: nothing is calculated or quoted, whatever the screen offers.
+    // The server agrees: nothing is calculated or quoted, whatever the screen offers. A blocked device never shows
+    // the customer picker, so the calculation is refused before any value (no customer); the quote, because nothing
+    // was calculated.
     const found = evaluacionDe(IMEIS.blocked.slice(-4));
     expect(found).toMatchObject({ status: "draft", computed: null, offered: null, quotes: 0 });
     const calc = await call<{ code?: string }>(api("valuer"), "POST", `/admin/trade-in/assessments/${found.assessment}/calculate/`, {});
-    expect(calc.status).toBeGreaterThanOrEqual(400);
+    expect([calc.status, calc.body.code], JSON.stringify(calc.body)).toEqual([400, "customer_required"]);
     const quote = await call<{ code?: string }>(api("valuer"), "POST", "/admin/trade-in/quotes/", { assessment: found.assessment });
-    expect(quote.status).toBe(409);
+    expect([quote.status, quote.body.code], JSON.stringify(quote.body)).toEqual([409, "not_calculated"]);
     expect(evaluacionDe(IMEIS.blocked.slice(-4))).toMatchObject({ computed: null, offered: null, quotes: 0 });
 
     // Closing the check takes its assessment with it.
@@ -338,16 +372,19 @@ test.describe("parte de pago de punta a punta", () => {
     for (const name of ["Aprobar", "No aprobar", "Emitir", "El cliente acepta", "El cliente no acepta", "Revisar", "Anular"]) {
       await expect(reader.getByRole("button", { name, exact: true }), `«${name}» para quien sólo ve`).toHaveCount(0);
     }
-    // Reprinting the exact revision is a `view` right (§4).
+    // Reprinting the exact revision is a `view` right (§4): the button, and the server accepts it. That also proves
+    // the reader's session and CSRF work, so the 403s below are the capability, not a broken request.
     await expect(reader.getByRole("button", { name: "Imprimir ticket" })).toBeVisible();
     await expect(reader.getByText("Reacondicionamiento (interno)")).toHaveCount(0);
+    const reprint = await call(api("reader"), "POST", `/admin/trade-in/quotes/${seed.expired.quote}/print/`, {}, { "Idempotency-Key": `e2e-r-${Date.now()}` });
+    expect(reprint.status, JSON.stringify(reprint.body)).toBe(201);
     for (const [path, body] of [
       [`/admin/trade-in/quotes/${seed.expired.quote}/revise/`, {}],
       [`/admin/trade-in/quotes/${happy.id}/accept/`, {}],
       ["/admin/trade-in/assessments/", { device_check: 1, tariff_entry: seed.a.entry }],
     ] as const) {
-      const res = await call(api("reader"), "POST", path, body);
-      expect(res.status, `POST ${path}`).toBe(403);
+      const res = await call<{ detail?: string }>(api("reader"), "POST", path, body);
+      expect([res.status, res.body.detail], `POST ${path}`).toEqual([403, DENIED]);
     }
     expect(estadoCotizacion(seed.expired.quote).stored).toBe("issued");
 
@@ -358,15 +395,15 @@ test.describe("parte de pago de punta a punta", () => {
     await expect(nobody.getByText("Tu cuenta no tiene permiso para esta sección en esta empresa.")).toBeVisible({ timeout: 60_000 });
     await expect(nobody.getByRole("heading", { name: seed.expired.number })).toHaveCount(0);
     for (const path of ["/admin/trade-in/quotes/", `/admin/trade-in/quotes/${seed.expired.quote}/`, "/admin/trade-in/assessments/context/"]) {
-      const res = await call(api("nobody"), "GET", path);
-      expect(res.status, `GET ${path}`).toBe(403);
+      const res = await call<{ detail?: string }>(api("nobody"), "GET", path);
+      expect([res.status, res.body.detail], `GET ${path}`).toEqual([403, DENIED]);
     }
   });
 
   test("E · aislamiento entre empresas: la cotización y el enlace ajenos no existen", async ({ browser }) => {
     const page = await as(browser, "valuer");
     await page.goto(`/admin/trade-in/quotes/${seed.b.quote}`, { waitUntil: "domcontentloaded" });
-    await expect(page.getByRole("alert")).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByRole("alert").filter({ hasText: NOT_FOUND })).toHaveText(NOT_FOUND, { timeout: 60_000 });
     await expect(page.getByRole("heading", { name: seed.b.number, exact: true })).toHaveCount(0);
     await expect(page.getByText("Enlace público de esta revisión")).toHaveCount(0);
     const asA = api("valuer");
@@ -376,11 +413,11 @@ test.describe("parte de pago de punta a punta", () => {
       `/admin/trade-in/quotes/${seed.b.quote}/pdf/?format=a4`,
       `/admin/trade-in/assessments/context/?company=${seed.b.company}`,
     ]) {
-      const res = await call(asA, "GET", path);
-      expect(res.status, `GET ${path}`).toBe(404);
+      const res = await call<{ detail?: string }>(asA, "GET", path);
+      expect([res.status, res.body.detail], `GET ${path}`).toEqual([404, NOT_FOUND]);
     }
-    const print = await call(asA, "POST", `/admin/trade-in/quotes/${seed.b.quote}/print/`, {}, { "Idempotency-Key": `e2e-x-${Date.now()}` });
-    expect(print.status).toBe(404);
+    const print = await call<{ detail?: string }>(asA, "POST", `/admin/trade-in/quotes/${seed.b.quote}/print/`, {}, { "Idempotency-Key": `e2e-x-${Date.now()}` });
+    expect([print.status, print.body.detail]).toEqual([404, NOT_FOUND]);
     const list = await call<{ results: { id: number }[] }>(asA, "GET", "/admin/trade-in/quotes/?status=all");
     expect(list.status).toBe(200);
     expect(list.body.results.map((row) => row.id)).not.toContain(seed.b.quote);
@@ -388,8 +425,8 @@ test.describe("parte de pago de punta a punta", () => {
     // And the other way round: company B's staff do not reach A's quote.
     await as(browser, "other");
     for (const path of [`/admin/trade-in/quotes/${happy.id}/`, `/admin/trade-in/quotes/${seed.expired.quote}/?company=${seed.a.company}`]) {
-      const res = await call(api("other"), "GET", path);
-      expect(res.status, `GET ${path} desde B`).toBe(404);
+      const res = await call<{ detail?: string }>(api("other"), "GET", path);
+      expect([res.status, res.body.detail], `GET ${path} desde B`).toEqual([404, NOT_FOUND]);
     }
 
     // B's public page names B, never A: the token carries its own company and nothing of A's.
