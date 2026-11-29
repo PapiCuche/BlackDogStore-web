@@ -4,14 +4,13 @@
  * TRADE-IN VALUATION PRO · fase 7 — la lista de cotizaciones de recepción (docs/adr-trade-in-valuation.md §8 punto 5).
  *
  * Por estado, como lo lee el servidor: «Vencida» es derivada (una emitida pasada su instante es vencida aunque el
- * cron aún no la estampe). La tabla ancha vive en su propio contenedor. Sin importes internos ni identificadores
+ * cron aún no la estampe). La tabla ancha se desplaza en su propio contenedor, nunca la página. Sin importes internos ni identificadores
  * completos: el IMEI o la serie llegan enmascarados.
  */
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { formatMoney } from "../../../lib/trade-in-api";
 import { QUOTE_FILTERS, fetchTradeInQuotes, type QuoteRow } from "../../../lib/trade-in-assessment-api";
-import { TableShell } from "../../internal-ui";
 import { fieldClass, labelClass } from "../trade-in-ui";
 import { QuoteStatusBadge } from "../assessment/assessment-ui";
 
@@ -49,7 +48,7 @@ export function TradeInQuotesList({ canValue }: { canValue: boolean }) {
       {rows === null && !error ? <p className="text-sm text-muted">Cargando…</p> : null}
       {rows && rows.length === 0 ? <p className="text-sm text-muted">No hay cotizaciones de recepción con ese estado.</p> : null}
       {rows && rows.length ? (
-        <TableShell>
+        <div className="overflow-x-auto rounded-xl border border-bd-border bg-surface">
           <table className="w-full min-w-[640px] text-left text-sm">
             <caption className="sr-only">Cotizaciones de recepción</caption>
             <thead className="text-xs uppercase tracking-wide text-muted">
@@ -80,7 +79,7 @@ export function TradeInQuotesList({ canValue }: { canValue: boolean }) {
               ))}
             </tbody>
           </table>
-        </TableShell>
+        </div>
       ) : null}
     </div>
   );
