@@ -82,6 +82,11 @@ def version_payload(user, company, version, *, with_rules=True) -> dict:
     return body
 
 
+def _can_manage(user, company) -> dict:
+    """Whether the panel offers to write groups and factors. A courtesy: each write is decided again."""
+    return {'manage': has_capability(user, company, rules.CAP_MANAGE)}
+
+
 class _Base(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
@@ -98,7 +103,8 @@ class AdminTradeInFactorGroupListView(_Base):
             return error
         rows = TradeInFactorGroup.objects.filter(company=company)
         return Response({'results': [group_payload(g) for g in rows],
-                         'kinds': [{'value': v, 'label': l} for v, l in TradeInFactorGroup.KIND_CHOICES]})
+                         'kinds': [{'value': v, 'label': l} for v, l in TradeInFactorGroup.KIND_CHOICES],
+                         'can': _can_manage(request.user, company)})
 
     def post(self, request):
         company, error = _company(request, rules.CAP_MANAGE)
@@ -136,7 +142,8 @@ class AdminTradeInFactorListView(_Base):
         if (request.query_params.get('active') or '').lower() in ('true', '1'):
             rows = rows.filter(is_active=True)
         return Response({'results': [factor_payload(f) for f in rows],
-                         'check_outcomes': list(TradeInFactor.CHECK_OUTCOMES)})
+                         'check_outcomes': list(TradeInFactor.CHECK_OUTCOMES),
+                         'can': _can_manage(request.user, company)})
 
     def post(self, request):
         company, error = _company(request, rules.CAP_MANAGE)

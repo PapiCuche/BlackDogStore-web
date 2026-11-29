@@ -514,6 +514,11 @@ def _blocker_catalogue() -> list[dict]:
             for code, label in BLOCKERS.items()]
 
 
+def _policy_for(user, company, policy) -> dict:
+    """The policy as the panel reads it, with whether the caller may change it (the PUT still decides)."""
+    return {**policy_payload(policy), 'can': {'edit': has_capability(user, company, tariff.CAP_APPROVE)}}
+
+
 class AdminTradeInPolicyView(APIView):
     """GET (who sees the tariff) and PUT (an approver) the company's approval policy."""
 
@@ -528,7 +533,7 @@ class AdminTradeInPolicyView(APIView):
         company, error = _company(request, tariff.CAP_VIEW, tariff.CAP_APPROVE)
         if error:
             return error
-        return Response(policy_payload(tariff.policy_of(company)))
+        return Response(_policy_for(request.user, company, tariff.policy_of(company)))
 
     def put(self, request):
         company, error = _company(request, tariff.CAP_APPROVE)
@@ -538,4 +543,4 @@ class AdminTradeInPolicyView(APIView):
             policy = tariff.update_policy(actor=request.user, company=company, data=_body(request), request=request)
         except tariff.TariffError as exc:
             return _error(exc)
-        return Response(policy_payload(policy))
+        return Response(_policy_for(request.user, company, policy))
