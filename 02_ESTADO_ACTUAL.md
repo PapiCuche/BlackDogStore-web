@@ -3,6 +3,24 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 8 · PR #473 abierto, sin fusionar ni desplegar · sin migraciones
+
+Pruebas de punta a punta de la parte de pago (`frontend/e2e/trade-in.spec.ts`, Playwright, sin simulaciones). La
+siembra pasa por los servicios de la aplicación: dos empresas nuevas, usuarios con capacidades explícitas e IMEI
+inventados con dígito Luhn válido. Siete escenarios:
+- valorizar → cotizar → aprobar por otra persona → emitir → imprimir y reimprimir (la misma clave de idempotencia da
+  un solo trabajo; el PDF sale idéntico byte a byte);
+- la página pública sin importes, el token alterado y la revisión reemplazada;
+- NO ELEGIBLE por bloqueo;
+- VENCIDA derivada antes del cron;
+- 403 sin la capacidad y 404 entre empresas;
+- 320 px en los cinco pasos;
+- las pantallas de la fase 6.
+
+7/7 en Chromium y en WebKit. Primer trabajo de CI que corre Playwright (`e2e-trade-in.yml`): PostgreSQL desechable
+migrado desde cero y Next en modo producción. Lo demás de la suite sigue siendo manual (AGENTS.md §6). No se encontró
+ningún defecto de la aplicación.
+
 ## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 7 · PR #472 abierto, sin fusionar ni desplegar · sin migraciones
 
 Evaluación guiada y cotizaciones de recepción en el panel (`docs/adr-trade-in-valuation.md` §8, puntos 4–5).
