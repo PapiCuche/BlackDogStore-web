@@ -3,6 +3,15 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 8: pruebas de punta a punta (#473, sin fusionar ni desplegar)
+
+**Added**
+- `frontend/e2e/trade-in.spec.ts` y `trade-in-support.ts`, con siete escenarios: recorrido completo con impresión
+  idempotente y página pública sin importes, NO ELEGIBLE, VENCIDA derivada, capacidades (403), aislamiento entre
+  empresas (404), 320 px y las pantallas de la fase 6. Datos sintéticos.
+- `.github/workflows/e2e-trade-in.yml`: el primer trabajo de CI que corre Playwright, en Chromium y WebKit, sobre
+  PostgreSQL desechable y Next en modo producción.
+
 ## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 7: evaluación guiada y cotizaciones de recepción (#472, sin fusionar ni desplegar)
 
 **Added**
