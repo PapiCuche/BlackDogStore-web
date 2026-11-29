@@ -96,17 +96,19 @@ export function CalculationSummary({ assessment, questions, blockerLabels }: {
             {assessment.adjustment_reason ? <Fact term="Motivo del ajuste">{assessment.adjustment_reason}</Fact> : null}
           </dl>
           {assessment.purpose === "trade_towards" ? (
-            <dl className="grid gap-4 rounded-lg border border-bd-border bg-background p-4 sm:grid-cols-2">
-              <Fact term="Precio del equipo que compra (hoy, en caja)">
-                {assessment.target_price === null ? "Lo ve sólo quien elabora cotizaciones de venta." : money(assessment.target_price)}
-              </Fact>
-              <Fact term="Diferencia">
-                {differenceText(assessment.target_price, assessment.difference, assessment.offered_value, currency) || "—"}
-              </Fact>
-              <p className="text-xs text-muted sm:col-span-2">
+            <div className="space-y-3 rounded-lg border border-bd-border bg-background p-4">
+              <dl className="grid gap-4 sm:grid-cols-2">
+                <Fact term="Precio del equipo que compra (hoy, en caja)">
+                  {assessment.target_price === null ? "Lo ve sólo quien elabora cotizaciones de venta." : money(assessment.target_price)}
+                </Fact>
+                <Fact term="Diferencia">
+                  {differenceText(assessment.target_price, assessment.difference, assessment.offered_value, currency) || "—"}
+                </Fact>
+              </dl>
+              <p className="text-xs text-muted">
                 Es informativa: no es un descuento, no cambia el IGV y no crea crédito ni saldo.
               </p>
-            </dl>
+            </div>
           ) : null}
         </>
       )}
