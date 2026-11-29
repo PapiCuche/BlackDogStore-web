@@ -31,6 +31,14 @@ def _money(value):
     return None if value is None else str(value)
 
 
+def _public_url(q):
+    from . import trade_in_quote_public as public
+
+    if q.issued_at is None or q.valid_until is None or q.effective_status not in public.PUBLIC_STATUSES:
+        return None
+    return public.url_for(q)
+
+
 def quote_payload(user, company, q, *, full=True) -> dict:
     effective = q.effective_status
     check = q.assessment.device_check
@@ -65,8 +73,11 @@ def quote_payload(user, company, q, *, full=True) -> dict:
         'approval_kind': q.approval_kind, 'approved_by': _person(q.approved_by), 'approved_at': q.approved_at,
         'issued_by': _person(q.issued_by), 'decided_by': _person(q.decided_by), 'decided_at': q.decided_at,
         'decision_note': q.decision_note, 'created_by': _person(q.created_by),
-        'revisions': list(TradeInQuote.objects.filter(company=company, number=q.number).order_by('revision')
-                          .values('id', 'revision', 'status')),
+        # Each sibling's EFFECTIVE status: an issued revision past its instant says «Vencida» before the cron too.
+        'revisions': [{'id': r.pk, 'revision': r.revision, 'status': r.effective_status}
+                      for r in TradeInQuote.objects.filter(company=company, number=q.number).order_by('revision')],
+        # Phase 7: the address the paper's QR prints, for a revision that HAS a page (5c: issued once); else None.
+        'public_url': _public_url(q),
         'actions': {
             'approve': pending and approver and (user.pk not in quotes._authors(q)
                                                  or has_capability(user, company, quotes.CAP_APPROVE_OWN)),

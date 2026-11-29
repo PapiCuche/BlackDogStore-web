@@ -56088,6 +56088,11 @@ class H412bFrontendLegacyRoleParityTest(TestCase):
         'trade-in/tariff/page.tsx': ('sales.tradein.tariff.view', frozenset()),
         'trade-in/rules/page.tsx': ('sales.tradein.tariff.view', frozenset()),
         'trade-in/settings/page.tsx': ('sales.tradein.tariff.view', frozenset()),
+        # Phase 7 — the guided assessment writes (`sales.tradein.value`, `trade_in_assessment_views`); the quotes
+        # list and detail read (`sales.tradein.view`, `trade_in_quote_views`). No legacy bridge either.
+        'trade-in/assessments/new/page.tsx': ('sales.tradein.value', frozenset()),
+        'trade-in/quotes/page.tsx': ('sales.tradein.view', frozenset()),
+        'trade-in/quotes/[id]/page.tsx': ('sales.tradein.view', frozenset()),
     }
 
     _GUARD = _h412b_re.compile(

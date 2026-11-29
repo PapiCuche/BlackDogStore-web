@@ -765,6 +765,11 @@ urlpatterns = [
          name='admin-trade-in-check-close'),
     # TRADE-IN VALUATION PRO · Phase 4 — the assessment and its calculation (adr §7, phase 4).
     path('admin/trade-in/tariff/match/', tia.AdminTradeInTariffMatchView.as_view(), name='admin-trade-in-tariff-match'),
+    # Phase 7 — what the guided assessment starts from (adr §8 item 4).
+    path('admin/trade-in/tariff/choices/', tia.AdminTradeInTariffChoicesView.as_view(),
+         name='admin-trade-in-tariff-choices'),
+    path('admin/trade-in/assessments/context/', tia.AdminTradeInAssessmentContextView.as_view(),
+         name='admin-trade-in-assessment-context'),
     path('admin/trade-in/assessments/', tia.AdminTradeInAssessmentListView.as_view(),
          name='admin-trade-in-assessments'),
     path('admin/trade-in/assessments/<int:pk>/', tia.AdminTradeInAssessmentDetailView.as_view(),

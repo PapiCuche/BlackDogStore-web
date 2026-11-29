@@ -3,6 +3,21 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 7 · PR #472 abierto, sin fusionar ni desplegar · sin migraciones
+
+Evaluación guiada y cotizaciones de recepción en el panel (`docs/adr-trade-in-valuation.md` §8, puntos 4–5).
+`/admin/trade-in/assessments/new` (`sales.tradein.value`) en cinco pasos para móvil: identificación (selector de equipos
+con `products.view` o búsqueda en el tarifario; `tariff_ambiguous` y `tariff_missing` explicados; IMEI 1/2 y serie
+validados y enmascarados al salir del campo; «sin IMEI» pide la serie), procedencia y seguridad (cliente, bloqueos uno por
+uno, verificación asistida en la fuente oficial en pestaña nueva; un bloqueo termina en NO ELEGIBLE sin importes),
+checklist técnico, resumen del cálculo (aplicadas, suprimidas, topes, ajuste con motivo, diferencia que no es un
+descuento) y revisión (aprobar, generar, emitir, imprimir). `/admin/trade-in/quotes` y su detalle (`sales.tradein.view`):
+por estado con «Vencida» derivada, revisiones, reimpresión de la revisión exacta con `Idempotency-Key`, revisar y enlace
+público de una revisión emitida. Backend sólo de lectura: contexto de la evaluación, elecciones del tarifario sin
+precios, `actions.quote`, `quote`, `public_url` y revisiones con estado efectivo; tres pantallas en H412b. PARCIAL frente
+al ADR: sin campo de procedencia, notas por respuesta ni fotos (el backend de la fase 4 no los tiene; las fotos con
+identificadores esperan D6) y sin enlazar una cotización de venta como destino. No recibe, compra, paga ni acredita.
+
 ## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 5c · PR #471 abierto, sin fusionar ni desplegar · sin migraciones
 
 Enlace público de la cotización de recepción (`docs/adr-trade-in-valuation.md` §9): `GET /api/trade-in/status/<token>/`

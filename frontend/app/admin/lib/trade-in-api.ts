@@ -9,7 +9,7 @@
 import { fetchWithAuth } from "../../lib/auth";
 import { API_BASE } from "../../lib/api";
 
-const BASE = `${API_BASE}/admin/trade-in/`;
+export const BASE = `${API_BASE}/admin/trade-in/`;
 
 /** Every capability of «Parte de pago». Any of them opens the panel entry (§8). */
 export const TRADE_IN_CAPABILITIES = [
@@ -58,7 +58,7 @@ export function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
 }
 
-async function failure(res: Response, fallback: string): Promise<TradeInApiError> {
+export async function failure(res: Response, fallback: string): Promise<TradeInApiError> {
   const raw = await res.json().catch(() => null);
   const body = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   let message = typeof body.detail === "string" ? body.detail : "";
@@ -72,13 +72,13 @@ async function failure(res: Response, fallback: string): Promise<TradeInApiError
   return new TradeInApiError(message || fallback, res.status, body);
 }
 
-async function json<T>(url: string, init: RequestInit | undefined, fallback: string): Promise<T> {
+export async function json<T>(url: string, init: RequestInit | undefined, fallback: string): Promise<T> {
   const res = await fetchWithAuth(url, init);
   if (!res.ok) throw await failure(res, fallback);
   return res.json();
 }
 
-function query(params: Record<string, string | number | boolean | null | undefined>): string {
+export function query(params: Record<string, string | number | boolean | null | undefined>): string {
   const qs = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value === undefined || value === null || value === "" || value === false) continue;
@@ -88,7 +88,7 @@ function query(params: Record<string, string | number | boolean | null | undefin
   return text ? `?${text}` : "";
 }
 
-function send(method: "POST" | "PUT" | "PATCH" | "DELETE", body?: unknown): RequestInit {
+export function send(method: "POST" | "PUT" | "PATCH" | "DELETE", body?: unknown): RequestInit {
   return body === undefined
     ? { method }
     : { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
