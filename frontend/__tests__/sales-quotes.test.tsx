@@ -217,3 +217,58 @@ test('a serialized line asks for its devices before charging', () => {
   expect(screen.getByLabelText('IMEI o serie para Teléfono')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: /Cobrar/ })).toBeDisabled();
 });
+
+describe('C3b — the conversion issues in the SUNAT environment the dialog showed', () => {
+  const FISCAL = {
+    ...CONTEXT,
+    payment_methods: [{ value: 'card', label: 'Tarjeta' }],
+    receipt_options: [
+      { value: 'sales_note', label: 'Nota de venta interna', branches: [3], enabled: true, disabled_reason: '' },
+      { value: 'boleta', label: 'Boleta electrónica · BETA', branches: [3], enabled: true, disabled_reason: '',
+        environment: 'beta' },
+    ],
+  };
+
+  function chargeWith(receipt: string) {
+    fireEvent.change(screen.getByLabelText('Documento de la venta'), { target: { value: receipt } });
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: /Cobrar S\/ 100.00/ }));
+  }
+
+  test('a fiscal receipt carries the environment shown; an internal note carries none', async () => {
+    send.mockResolvedValue(reply(201, { quote: detail({ status: 'converted' }), sale: { order_id: 7, total: '100.00' } }));
+    const { unmount } = render(<QuoteConvertDialog quote={detail()} context={FISCAL} onClose={jest.fn()} onConverted={jest.fn()} />);
+    expect(screen.queryByText('Comprobante electrónico · BETA')).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Documento de la venta'), { target: { value: 'boleta' } });
+    expect(screen.getByText('Comprobante electrónico · BETA')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: /Cobrar S\/ 100.00/ }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(send.mock.calls[0][1].body)).toMatchObject({ receipt_type: 'boleta', expected_environment: 'beta' });
+    unmount();
+
+    send.mockClear();
+    render(<QuoteConvertDialog quote={detail()} context={FISCAL} onClose={jest.fn()} onConverted={jest.fn()} />);
+    chargeWith('sales_note');
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(send.mock.calls[0][1].body)).not.toHaveProperty('expected_environment');
+  });
+
+  test('a 409 environment_changed charges nothing, names the new environment and asks again with the SAME key', async () => {
+    send
+      .mockResolvedValueOnce(reply(409, { detail: 'Cambió el ambiente', code: 'environment_changed', environment: 'production' }))
+      .mockResolvedValueOnce(reply(201, { quote: detail({ status: 'converted' }), sale: { order_id: 8, total: '100.00' } }));
+    const onConverted = jest.fn();
+    render(<QuoteConvertDialog quote={detail()} context={FISCAL} onClose={jest.fn()} onConverted={onConverted} />);
+    chargeWith('boleta');
+    expect(await screen.findByText(/El ambiente de SUNAT cambió y no se cobró nada/)).toHaveTextContent(
+      'Comprobante electrónico · SUNAT');
+    expect(onConverted).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /Cobrar S\/ 100.00/ }));
+    await waitFor(() => expect(onConverted).toHaveBeenCalled());
+    const [first, second] = send.mock.calls;
+    expect(first[1].headers['Idempotency-Key']).toBe(second[1].headers['Idempotency-Key']);
+    expect(JSON.parse(first[1].body).expected_environment).toBe('beta');
+    expect(JSON.parse(second[1].body).expected_environment).toBe('production');
+  });
+});

@@ -104,6 +104,19 @@ class FiscalError(Exception):
     """Una venta que no puede convertirse en comprobante. Las vistas dan 400."""
 
 
+class FiscalEnvironmentChanged(FiscalError):
+    """
+    C3b: la serie que tocaría es de otro ambiente de SUNAT que el fijado al empezar el cobro (la consola cambió
+    entre medias, en cualquier sentido). No se reserva número ni se crea nada. La caja y la conversión de
+    cotizaciones lo responden 409 `environment_changed`; quien no lo distingue lo trata como `FiscalError` (400).
+    """
+
+    def __init__(self, expected: str, current: str):
+        super().__init__(
+            f'El ambiente de SUNAT cambió («{expected}» → «{current}»): no se emite. Vuelve a cargar la pantalla.')
+        self.expected, self.current = expected, current
+
+
 def keep_unreadable_zip(model, pk, result) -> bool:
     """
     Guarda el ZIP que SUNAT mandó y no se pudo abrir, con su hash. Nada más. (#179)
@@ -650,9 +663,7 @@ def get_or_create_fiscal_document(order: Order, *, expected_environment: str | N
     # C3: el ambiente que se mostró a quien vende. Si el modo cambió entre la
     # comprobación y la serie, no se reserva nada (revisión de #468).
     if expected_environment is not None and series.environment != expected_environment:
-        raise FiscalError(
-            f'El ambiente de SUNAT cambió («{expected_environment}» → «{series.environment}»): no se emite. '
-            f'Vuelve a cargar la pantalla.')
+        raise FiscalEnvironmentChanged(str(expected_environment)[:16], series.environment)
 
     # Antes de reservar el número: un cobro de pruebas no es una venta (H-11).
     _refuse_rehearsal_payment(order, series.environment)

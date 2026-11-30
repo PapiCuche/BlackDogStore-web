@@ -10,6 +10,9 @@
  * La clave de idempotencia se crea al abrir y se reutiliza en cada reintento: un doble clic o una respuesta
  * perdida nunca cobran dos veces.
  *
+ * C3b: con un comprobante fiscal se manda el ambiente de SUNAT que se muestra. Si el servidor emitiría en otro (la
+ * consola cambió), responde 409 sin cobrar nada; aquí se dice el ambiente nuevo y se cobra sólo si se vuelve a pulsar.
+ *
  * TRADE-IN-QUOTE-00: si la cotización trae un equipo ofrecido en parte de pago, aquí sólo se AVISA. La parte de pago
  * aún no se aplica (decisiones D1–D12 pendientes): la venta se cobra completa y la cotización conserva el bloque.
  */
@@ -17,6 +20,7 @@ import { useId, useMemo, useRef, useState } from "react";
 import { posUnitLookup } from "../../lib/internal-api";
 import {
   convertQuote,
+  environmentChangedOf,
   formatMoney,
   linesNeedingDevices,
   newQuoteKey,
@@ -28,6 +32,7 @@ import {
   type QuoteDetail,
 } from "../../lib/sales-quotes-api";
 import { internalButtonClass, internalInputClass, internalPrimaryButtonClass } from "../internal-ui";
+import { fiscalBadge } from "../../sales/pos/PosReceiptSelector";
 import { useModalBehaviour } from "../useModalBehaviour";
 
 type Device = { id: number; label: string; method: "scanner" | "manual" };
@@ -52,12 +57,17 @@ export function QuoteConvertDialog({
   const [codes, setCodes] = useState<Record<number, string>>({});
   const [methods, setMethods] = useState<Record<number, "scanner" | "manual">>({});
   const [priceChange, setPriceChange] = useState<PriceChanged | null>(null);
+  // C3b: the environment the server said it operates now, after a 409 `environment_changed`.
+  const [serverEnvironment, setServerEnvironment] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useModalBehaviour(panel, () => { if (!busy) onClose(); });
 
   const needing = useMemo(() => linesNeedingDevices(quote), [quote]);
   const receipts = context.receipt_options.filter((o) => o.enabled && o.branches.includes(quote.branch));
+  const chosen = receipts.find((o) => o.value === receipt);
+  const fiscal = chosen !== undefined && chosen.value !== "sales_note";
+  const shownEnvironment = fiscal ? (serverEnvironment ?? chosen?.environment ?? "") : "";
   const missing = needing.some((item) => (devices[item.id]?.length ?? 0) !== item.quantity);
   const cashShort = payment === "cash" && (!received || Number(received) < Number(priceChange?.current_total ?? quote.total));
   const blocked = !terms || missing || (payment === "cash" && !received) || busy;
@@ -103,12 +113,18 @@ export function QuoteConvertDialog({
         units,
         price_decision: decision,
         ...(decision === "current" && priceChange ? { expected_total: priceChange.current_total } : {}),
+        ...(shownEnvironment ? { expected_environment: shownEnvironment } : {}),
       }, key.current);
       onConverted(result);
     } catch (err) {
       const changed = priceChangedOf(err);
+      const environment = environmentChangedOf(err);
       if (changed) setPriceChange(changed);
-      else setError(err instanceof Error ? err.message : "No se pudo convertir en venta.");
+      else if (environment !== null) {
+        // Nothing was charged. The new environment is shown; the next click charges in it, knowingly.
+        setServerEnvironment(environment);
+        setError(`El ambiente de SUNAT cambió y no se cobró nada. El comprobante se emitiría ahora como «${fiscalBadge(environment)}». Revísalo y vuelve a cobrar si es correcto.`);
+      } else setError(err instanceof Error ? err.message : "No se pudo convertir en venta.");
     } finally {
       setBusy(false);
     }
@@ -231,6 +247,7 @@ export function QuoteConvertDialog({
                 <option value="">Sin documento ahora</option>
                 {receipts.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
               </select>
+              {fiscal ? <span className="mt-1 block text-xs text-muted">{fiscalBadge(shownEnvironment)}</span> : null}
             </label>
           ) : null}
           <label className="flex items-start gap-2 text-sm">

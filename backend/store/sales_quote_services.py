@@ -110,6 +110,19 @@ class QuotePriceChanged(QuoteError):
         self.can_keep_quoted = can_keep_quoted
 
 
+class QuoteEnvironmentChanged(QuoteConflict):
+    """
+    C3b: the SUNAT environment the converting screen showed is not the one the sale would be issued in now
+    (409 `environment_changed`, `environment` = the current one). Nothing was written; the view audits it.
+    """
+
+    code = 'environment_changed'
+
+    def __init__(self, exc: 'pos_services.PosEnvironmentChanged'):
+        super().__init__(str(exc), extra={'environment': exc.current})
+        self.pos_error = exc
+
+
 def _wrap_pos(exc: Exception) -> QuoteError:
     """A till refusal, in the quote's vocabulary (status and code kept)."""
     if isinstance(exc, pos_services.PosPermissionError):
@@ -1089,7 +1102,12 @@ def convert_quote(*, actor, company, quote, data, idempotency_key, request=None)
                 receipt_type=data.get('receipt_type'),
                 may_assign_seller=may_assign, may_apply_manual_discount=may_discount,
                 may_order_over_stock=has_capability(actor, company, CAP_ORDERS_MANAGE),
-                expected_total=expected, request=request,
+                expected_total=expected,
+                # C3b: the SUNAT environment the converting screen showed, with the till's semantics: another one
+                # now is a 409, and in production a conversion that does not say it issues nothing.
+                expected_environment=data.get('expected_environment'),
+                environment_required=True,
+                request=request,
             )
         except pos_services.PosPriceChanged as exc:
             raise QuotePriceChanged(
@@ -1105,6 +1123,8 @@ def convert_quote(*, actor, company, quote, data, idempotency_key, request=None)
                 'Hoy aplica una promoción automática a estas líneas y no se combina con el descuento manual de la '
                 'cotización: revisa la cotización sin el descuento (la promoción se aplica sola) y vuelve a '
                 'convertirla.', code='promotion_conflict') from None
+        except pos_services.PosEnvironmentChanged as exc:
+            raise QuoteEnvironmentChanged(exc) from None
         except pos_services.PosKeyReserved as exc:
             raise QuoteConflict(str(exc), code='key_reserved') from None
         except pos_services.PosIdempotencyConflict as exc:

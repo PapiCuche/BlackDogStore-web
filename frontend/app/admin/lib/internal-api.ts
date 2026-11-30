@@ -995,6 +995,20 @@ export class PosConflictError extends Error {
   }
 }
 
+/**
+ * C3b — 409 `environment_changed`: the server would issue the receipt in another SUNAT environment than the one
+ * this screen showed (the console was switched). Nothing was written, so the till forgets its in-flight mark
+ * like any other conflict; `environment` is the one the server operates now, to show before charging again.
+ */
+export class PosEnvironmentChangedError extends PosConflictError {
+  environment: string;
+  constructor(message: string, environment: string) {
+    super(message, null);
+    this.name = "PosEnvironmentChangedError";
+    this.environment = environment;
+  }
+}
+
 export async function fetchPosContext(companyId: number | null): Promise<PosContext> {
   const qs = companyId ? `?company=${encodeURIComponent(String(companyId))}` : "";
   const res = await fetchWithAuth(`${API_BASE}/admin/pos/context/${qs}`);
@@ -1111,6 +1125,9 @@ export async function posSale(
     if ((payload as { code?: string })?.code === "price_changed") {
       const changed = payload as { expected_total?: string; current_total?: string; preview?: PosPreview };
       throw new PosPriceChangedError(detail, changed.expected_total ?? "", changed.current_total ?? "", changed.preview ?? null);
+    }
+    if ((payload as { code?: string })?.code === "environment_changed") {
+      throw new PosEnvironmentChangedError(detail, String((payload as { environment?: unknown })?.environment ?? ""));
     }
     if ((payload as { code?: string })?.code === "insufficient_stock") {
       throw new PosStockError(

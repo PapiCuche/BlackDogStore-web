@@ -61,6 +61,7 @@
   "store.test_scan_intake.SameImeiRaceTest",
   "store.test_set_serialized_atomic.SetSerializedOwnsItsTransactionTest",
   "store.test_stock_units.ConcurrentSaleTest",
+  "store.test_sunat_c3b_env_guard.ASwitchCommittedByAnotherTransactionTest",
   "store.test_supplier_offer_reimport_race.ApplyAgainstPaymentTest",
   "store.test_supplier_offer_reimport_race.TwoIdenticalAppliesTest",
   "store.test_supplier_offer_reimport_race.TwoMessageDatesTest",

@@ -406,6 +406,9 @@ class V1PosSaleView(V1PosSurfaceMixin, APIView):
                 status=status.HTTP_409_CONFLICT,
             )
         except pos_services.PosEnvironmentChanged as exc:
+            # C3b: nothing was written (the sale rolled back); the refusal itself is audited.
+            pos_services.audit_environment_refusal(actor=request.user, company=company, exc=exc,
+                                                   endpoint='v1_pos_sale', request=request)
             return Response({'detail': str(exc), 'code': exc.code, 'environment': exc.current},
                             status=status.HTTP_409_CONFLICT)
         except pos_services.PosPermissionError as exc:

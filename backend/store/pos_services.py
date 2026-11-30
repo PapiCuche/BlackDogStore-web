@@ -114,6 +114,21 @@ class PosEnvironmentChanged(PosError):
         self.expected, self.current = expected, current
 
 
+def audit_environment_refusal(*, actor, company, exc: PosEnvironmentChanged, endpoint: str, request=None,
+                              target_type: str = '', target_id='') -> None:
+    """
+    C3b: a sale or a quote conversion refused because the SUNAT environment is not the one confirmed stays in
+    the company's audit trail. Called by the view, AFTER the sale's transaction has rolled back, so the entry
+    survives the refusal. Only environment names: no amount, no customer, no credential.
+    """
+    AdminAuditLog.log(
+        actor=actor, company=company, request=request, action='fiscal_issue_refused',
+        target_type=target_type or 'fiscal', target_id=target_id,
+        metadata={'reason': exc.code, 'endpoint': endpoint,
+                  'expected': str(exc.expected or '')[:16], 'current': str(exc.current or '')[:16]},
+    )
+
+
 class PosPermissionError(PosError):
     """
     The request is well-formed; this caller is not allowed to make it.
@@ -1499,6 +1514,9 @@ def create_pos_sale(
         priced['amount_received'], priced['change_amount'] = resolve_cash(
             payment_method, priced['total'], amount_received)
 
+    # C3b: the SUNAT environment this charge is pinned to, decided once below and the only one its document
+    # may be issued in. None for a sale without a fiscal receipt.
+    pinned_environment = None
     if receipt_type is not None:
         from .tenancy import has_capability
         if receipt_type not in ('sales_note', *Order.ReceiptType.values):
@@ -1526,7 +1544,13 @@ def create_pos_sale(
             # C3: the environment the cashier was shown. A difference is a 409 before
             # anything is written, like a price that changed.
             from . import fiscal_config
-            current = fiscal_config.resolve_environment(company)
+            try:
+                current = fiscal_config.resolve_environment(company)
+            except fiscal_config.FiscalConfigError as exc:
+                # C3b: production chosen and not usable for this company now (switched between the credential
+                # check and this line, or never usable). Fails closed with the reason, before anything is
+                # written; never a 500 and never BETA instead. The message names no secret by construction.
+                raise PosValidationError(str(exc)) from None
             if expected_environment not in (None, ''):
                 if expected_environment != current:
                     raise PosEnvironmentChanged(str(expected_environment)[:16], current)
@@ -1534,6 +1558,10 @@ def create_pos_sale(
                 # A till that does not say which environment it showed (an old tab, the
                 # mobile POS) never issues a REAL receipt by default (review of #468).
                 raise PosEnvironmentChanged('', current)
+            # C3b: PINNED. The document is issued in THIS environment or not at all: a console switched in
+            # either direction between here and the series (another transaction, committed meanwhile) meets a
+            # series of the other environment and the whole sale unwinds as `environment_changed`.
+            pinned_environment = current
 
     now = timezone.now()
     seller = priced['seller']
@@ -1655,10 +1683,11 @@ def create_pos_sale(
         except (SalesNoteError, SequenceError) as exc:
             raise PosValidationError(str(exc)) from exc
     elif receipt_type is not None:
-        from .fiscal_services import get_or_create_fiscal_document, FiscalError
+        from .fiscal_services import get_or_create_fiscal_document, FiscalEnvironmentChanged, FiscalError
         try:
-            document, _ = get_or_create_fiscal_document(
-                order, expected_environment=expected_environment or None)
+            document, _ = get_or_create_fiscal_document(order, expected_environment=pinned_environment)
+        except FiscalEnvironmentChanged as exc:
+            raise PosEnvironmentChanged(exc.expected, exc.current) from None
         except FiscalError as exc:
             raise PosValidationError(str(exc)) from exc
 

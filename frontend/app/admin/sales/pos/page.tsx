@@ -43,7 +43,7 @@ import { PosInFlightNotice, usePosInFlight } from "./PosInFlight";
 import { retryPrintJob } from "../../lib/printing-api";
 import { notifyStockChanged } from "../../../lib/stock-events";
 import Link from "next/link";
-import { PosReceiptSelector, isSelectable } from "./PosReceiptSelector";
+import { PosReceiptSelector, fiscalBadge, isSelectable } from "./PosReceiptSelector";
 import { PosSaleSteps } from "./PosSaleSteps";
 import { PosSoldUnits } from "./PosSoldUnits";
 import { PosReviewPanel } from "./PosReviewPanel";
@@ -67,6 +67,7 @@ import {
 } from "../../components/InternalControlGuard";
 import {
   PosConflictError,
+  PosEnvironmentChangedError,
   PosPriceChangedError,
   PosStockError,
   PosUnitError,
@@ -645,6 +646,20 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
         setFeedback({
           kind: "warn",
           text: `El precio cambió: el total era ${money(Number(err.expected))} y ahora es ${money(Number(err.current))}. Revisa el nuevo total y vuelve a cobrar.`,
+        });
+      } else if (err instanceof PosEnvironmentChangedError) {
+        // C3b: nothing was charged. The till shows the environment the server operates now and the cashier
+        // charges again, knowingly; the basket and its key stay.
+        const environment = err.environment;
+        setContext((current) => current && {
+          ...current,
+          receipt_options: current.receipt_options.map((option) =>
+            option.value === "sales_note" ? option : { ...option, environment }),
+        });
+        void fetchPosContext(companyId).then(setContext).catch(() => undefined);
+        setFeedback({
+          kind: "warn",
+          text: `El ambiente de SUNAT cambió y no se cobró nada. El comprobante se emitiría ahora como «${fiscalBadge(environment)}». Revísalo y vuelve a cobrar si es correcto.`,
         });
       } else if (err instanceof PosStockError) {
         const extra = err.elsewhere.length
