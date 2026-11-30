@@ -80,6 +80,7 @@ function EnvironmentCard({
   const [solPassword, setSolPassword] = useState("");
   const [certificate, setCertificate] = useState<File | null>(null);
   const [certificatePassword, setCertificatePassword] = useState("");
+  const [noCertificatePassword, setNoCertificatePassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -87,6 +88,7 @@ function EnvironmentCard({
   const canWrite = data.can_manage;
   const canDecide = data.can_manage && (!state.master_only || data.can_manage_production);
   const prefix = production ? "PRODUCCIÓN" : "BETA";
+  const companyId = data.company.id;
 
   const run = async (action: () => Promise<string | null>) => {
     setBusy(true);
@@ -104,11 +106,13 @@ function EnvironmentCard({
   };
 
   const save = () => run(async () => {
-    const secrets: Record<string, string> = {};
+    const secrets: Record<string, string | null> = {};
     if (solPassword) secrets.sol_password = solPassword;
-    if (certificatePassword) secrets.certificate_password = certificatePassword;
+    // `null` clears it: a new draft starts from the active version, password included.
+    if (noCertificatePassword) secrets.certificate_password = null;
+    else if (certificatePassword) secrets.certificate_password = certificatePassword;
     if (certificate) secrets.certificate_p12 = await asBase64(certificate);
-    await saveCredentialDraft(state.environment, {
+    await saveCredentialDraft(companyId, state.environment, {
       ...(solUser.trim() ? { sol_user: solUser.trim() } : {}),
       secrets,
       version: state.draft?.row_version ?? null,
@@ -116,11 +120,12 @@ function EnvironmentCard({
     setSolPassword("");
     setCertificatePassword("");
     setCertificate(null);
+    setNoCertificatePassword(false);
     setSolUser("");
     return "Borrador guardado. Compruébalo antes de activarlo.";
   });
 
-  const verify = () => run(async () => (await verifyCredentialDraft(state.environment)).message);
+  const verify = () => run(async () => (await verifyCredentialDraft(companyId, state.environment)).message);
 
   const activate = () => run(async () => {
     if (!state.draft) return null;
@@ -129,13 +134,13 @@ function EnvironmentCard({
       + `Escribe ${state.activation_word} para confirmarlo.`,
     );
     if (typed === null) return null;
-    await activateCredentialDraft(state.environment, state.draft.row_version, typed.trim());
+    await activateCredentialDraft(companyId, state.environment, state.draft.row_version, typed.trim());
     return "Credenciales activadas. La versión anterior, si había, quedó reemplazada y sin secretos.";
   });
 
   const discard = () => run(async () => {
     if (!state.draft) return null;
-    await discardCredentialDraft(state.environment, state.draft.row_version);
+    await discardCredentialDraft(companyId, state.environment, state.draft.row_version);
     return "Borrador descartado.";
   });
 
@@ -144,7 +149,7 @@ function EnvironmentCard({
       `Revocar deja a la empresa sin estas credenciales y borra sus secretos. Escribe ${state.revoke_word} para confirmarlo.`,
     );
     if (typed === null) return null;
-    await revokeCredential(state.environment, typed.trim());
+    await revokeCredential(companyId, state.environment, typed.trim());
     return "Credenciales revocadas.";
   });
 
@@ -213,8 +218,15 @@ function EnvironmentCard({
           <label className="text-xs text-muted">{`Contraseña del certificado (${prefix})`}
             <input
               className={internalInputClass} type="password" value={certificatePassword} autoComplete="new-password"
-              onChange={(e) => setCertificatePassword(e.target.value)}
+              disabled={noCertificatePassword} onChange={(e) => setCertificatePassword(e.target.value)}
             />
+          </label>
+          <label className="flex items-center gap-2 text-xs text-muted md:col-span-2">
+            <input
+              type="checkbox" checked={noCertificatePassword}
+              onChange={(e) => { setNoCertificatePassword(e.target.checked); setCertificatePassword(""); }}
+            />
+            {`El certificado no tiene contraseña (${prefix})`}
           </label>
           <div className="flex flex-wrap gap-2 md:col-span-2">
             <button type="submit" className={internalPrimaryButtonClass} disabled={busy}>Guardar borrador</button>
@@ -231,9 +243,11 @@ function EnvironmentCard({
                     {`Activar ${prefix}`}
                   </button>
                 ) : null}
-                <button type="button" className={internalButtonClass} disabled={busy} onClick={() => void discard()}>
-                  Descartar borrador
-                </button>
+                {canDecide ? (
+                  <button type="button" className={internalButtonClass} disabled={busy} onClick={() => void discard()}>
+                    Descartar borrador
+                  </button>
+                ) : null}
               </>
             ) : null}
             <button

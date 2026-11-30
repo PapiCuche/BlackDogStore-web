@@ -72,7 +72,8 @@ class Check:
 
 
 def _credentials_for_diagnosis(credentials: dict | None = None, company=None,
-                               target: str = FiscalEnvironment.BETA) -> tuple[dict | None, str, str]:
+                               target: str = FiscalEnvironment.BETA, *,
+                               console_only: bool = False) -> tuple[dict | None, str, str]:
     """
     `(credentials, origin, problem)`: the configured credentials, read the way issuing
     reads them but WITHOUT the on/off switch, so a switched-off installation can still
@@ -81,13 +82,15 @@ def _credentials_for_diagnosis(credentials: dict | None = None, company=None,
 
     G6: with `FISCAL_COMPANY_CREDENTIALS_ENABLED` on, the company's own active version of
     `target` first; without one, the installation's only for the company of their RUC.
+    `console_only`: the console asks about ITS OWN credentials (re-enabling or staying in
+    production), never about a company's.
     """
     from . import fiscal_config
 
     if credentials is not None:
         # The draft a MASTER is about to activate: judged before it runs.
         return credentials, 'borrador de la consola', ''
-    if company is not None and fiscal_config.company_credentials_enabled():
+    if company is not None and not console_only and fiscal_config.company_credentials_enabled():
         from . import fiscal_credentials
 
         own = fiscal_credentials.active_for(company, target)
@@ -167,7 +170,8 @@ def _issuer_problem_area(problem: str) -> str:
     return 'certificado'
 
 
-def _credentials_and_certificate(company, target: str, now, credentials: dict | None = None) -> list[Check]:
+def _credentials_and_certificate(company, target: str, now, credentials: dict | None = None, *,
+                                 console_only: bool = False) -> list[Check]:
     """
     The RUC, validity and RUC-in-subject rules are `fiscal_config.issuer_problems`, the
     same function that guards every signature (SUNAT-ISSUER-GATE): what this says NO-GO
@@ -181,7 +185,8 @@ def _credentials_and_certificate(company, target: str, now, credentials: dict | 
     )
     from .fiscal_config import _RUC_IN_TEXT, issuer_problems
 
-    credentials, origin, problem = _credentials_for_diagnosis(credentials, company, target)
+    credentials, origin, problem = _credentials_for_diagnosis(credentials, company, target,
+                                                              console_only=console_only)
     if credentials is None:
         return [Check(NO_GO, 'credenciales', f'{problem} (origen: {origin})')]
     checks = [Check(GO, 'credenciales', f'usuario y clave SOL configurados (origen: {origin})')]
@@ -405,18 +410,20 @@ def _sealing() -> list[Check]:
         'no hay APP_CONFIG_ENCRYPTION_KEY: la consola de integraciones no puede guardar credenciales cifradas'))]
 
 
-def run(company, *, target: str = FiscalEnvironment.BETA, now=None, credentials: dict | None = None) -> list[Check]:
+def run(company, *, target: str = FiscalEnvironment.BETA, now=None, credentials: dict | None = None,
+        console_only: bool = False) -> list[Check]:
     """
     Every check for `company` against `target`. Reads only.
 
     `credentials`: judge these instead of the configured ones (the console's draft, before
     it is activated). Never printed: only yes/no answers and public certificate metadata.
+    `console_only`: judge the console's active credentials even when the company has its own (G6).
     """
     now = now or timezone.now()
     return [
         *_switch(target),
         *_issuer(company),
-        *_credentials_and_certificate(company, target, now, credentials),
+        *_credentials_and_certificate(company, target, now, credentials, console_only=console_only),
         *_series(company, target),
         *_queue(company, target, now),
         *_consult(target),

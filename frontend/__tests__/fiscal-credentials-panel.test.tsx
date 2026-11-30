@@ -10,6 +10,8 @@ import { canAccessModule, INTERNAL_MODULES } from '@/app/admin/lib/internal-modu
  * disabled: nothing in this phase talks to SUNAT.
  */
 
+jest.mock('@/app/lib/auth', () => ({ fetchWithAuth: jest.fn() }));
+
 jest.mock('@/app/lib/fiscal-credentials', () => {
   const actual = jest.requireActual('@/app/lib/fiscal-credentials');
   return {
@@ -79,7 +81,7 @@ it('sends the typed secret once and then forgets it', async () => {
   expect(password).toHaveAttribute('type', 'password');
   await userEvent.type(password, SECRET);
   await userEvent.click(within(beta).getByRole('button', { name: 'Guardar borrador' }));
-  await waitFor(() => expect(mocked.saveCredentialDraft).toHaveBeenCalledWith('beta', {
+  await waitFor(() => expect(mocked.saveCredentialDraft).toHaveBeenCalledWith(9, 'beta', {
     sol_user: 'USUARIOB', secrets: { sol_password: SECRET }, version: null,
   }));
   await waitFor(() => expect(password).toHaveValue(''));
@@ -103,7 +105,7 @@ it('activates a verified draft with the word the server names', async () => {
   render(<FiscalCredentialsPanel />);
   const beta = await screen.findByRole('region', { name: 'Credenciales BETA' });
   await userEvent.click(within(beta).getByRole('button', { name: 'Activar BETA' }));
-  await waitFor(() => expect(mocked.activateCredentialDraft).toHaveBeenCalledWith('beta', 7, 'ACTIVAR'));
+  await waitFor(() => expect(mocked.activateCredentialDraft).toHaveBeenCalledWith(9, 'beta', 7, 'ACTIVAR'));
 });
 
 it('a company manager is not offered to activate or revoke PRODUCTION', async () => {
@@ -133,4 +135,24 @@ it('the menu entry opens only with one of the explicit capabilities', () => {
   expect(canAccessModule(entry, { ...ctx, capabilities: ['company.manage'] })).toBe(false);
   expect(canAccessModule(entry, { ...ctx, capabilities: ['sales.fiscal.credentials.view'] })).toBe(true);
   expect(canAccessModule(entry, { ...ctx, capabilities: [], isPlatformAdmin: true })).toBe(true);
+});
+
+it('can say the certificate has no password, which clears the one copied from the active version', async () => {
+  mocked.fetchFiscalCredentials.mockResolvedValue(state({ environments: [environment({ active: version() })] }));
+  mocked.saveCredentialDraft.mockResolvedValue(version({ status: 'draft' }));
+  render(<FiscalCredentialsPanel />);
+  const beta = await screen.findByRole('region', { name: 'Credenciales BETA' });
+  await userEvent.click(within(beta).getByLabelText('El certificado no tiene contraseña (BETA)'));
+  await userEvent.click(within(beta).getByRole('button', { name: 'Guardar borrador' }));
+  await waitFor(() => expect(mocked.saveCredentialDraft).toHaveBeenCalledWith(9, 'beta', {
+    secrets: { certificate_password: null }, version: null,
+  }));
+});
+
+it('every write names the company the screen shows, not whatever is selected later', async () => {
+  const real = jest.requireActual('@/app/lib/fiscal-credentials') as typeof api;
+  const auth = jest.requireMock('@/app/lib/auth') as { fetchWithAuth: jest.Mock };
+  auth.fetchWithAuth.mockResolvedValue({ status: 200, ok: true, json: async () => ({ ok: true }) });
+  await real.verifyCredentialDraft(9, 'beta');
+  expect(auth.fetchWithAuth.mock.calls[0][0]).toMatch(/\/admin\/fiscal-credentials\/beta\/verify\/\?company=9$/);
 });

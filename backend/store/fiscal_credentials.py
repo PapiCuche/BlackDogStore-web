@@ -51,6 +51,12 @@ NO_OWN_CREDENTIALS = (
     'Configuración › Credenciales SUNAT; las credenciales de la instalación sólo las usa la empresa de su RUC.'
 )
 
+#: Until G6-2, production is operated only by the issuer of the SUNAT console (ADR §4, P5).
+PRODUCTION_ONLY_ISSUER = (
+    'En esta fase PRODUCCIÓN sólo la opera la empresa emisora de la consola SUNAT de la instalación: unas '
+    'credenciales de producción de otra empresa no se podrían usar. Producción por empresa es la fase G6-2.'
+)
+
 FIELDS = (
     {'name': 'sol_user', 'label': 'Usuario SOL', 'secret': False, 'required': True,
      'help': 'El usuario secundario creado en SOL para la facturación electrónica.'},
@@ -338,8 +344,10 @@ def save_draft(company, environment, *, actor, sol_user=None, secrets=None, vers
     return draft
 
 
-def discard_draft(company, environment, *, actor, version, request=None) -> None:
+def discard_draft(company, environment, *, actor, version, platform_admin: bool, request=None) -> None:
+    """A PRODUCTION draft may be prepared by the company; discarding one is the master's, like activating it."""
     _check_environment(environment)
+    _master_only(environment, platform_admin)
     with transaction.atomic():
         Company.objects.select_for_update().get(pk=company.pk)
         draft = (FiscalCredential.objects.select_for_update()
@@ -442,7 +450,7 @@ def _master_only(environment, platform_admin):
 
 @transaction.atomic
 def _activate(company, environment, *, actor, version, confirm, platform_admin, request):
-    from .fiscal_config import PRODUCTION_SWITCH_OFF, production_enabled
+    from .fiscal_config import PRODUCTION_SWITCH_OFF, owns_installation_credentials, production_enabled
 
     _master_only(environment, platform_admin)
     company = Company.objects.select_for_update().get(pk=company.pk)
@@ -459,6 +467,10 @@ def _activate(company, environment, *, actor, version, confirm, platform_admin, 
         raise CredentialError({'confirm': f'Escribe {word} para confirmarlo.'})
     if environment == FiscalEnvironment.PRODUCTION and not production_enabled():
         raise CredentialError({'environment': PRODUCTION_SWITCH_OFF})
+    if environment == FiscalEnvironment.PRODUCTION and not owns_installation_credentials(company):
+        # Until G6-2 the console decides who operates production: its issuer and nobody else
+        # (`resolve_environment`). A production version for another company could never be used.
+        raise CredentialError({'environment': PRODUCTION_ONLY_ISSUER})
     problems = _local_problems(company, draft)
     if problems:
         # It passed when it was verified; something changed since (the RUC, the clock).
@@ -498,13 +510,32 @@ def _has_documents(company, environment) -> bool:
 
 
 def revoke(company, environment, *, actor, confirm, platform_admin: bool, request=None):
+    """Revoke the active version; every refusal is audited too. See `_revoke`."""
+    _check_environment(environment)
+    try:
+        return _revoke(company, environment, actor=actor, confirm=confirm, platform_admin=platform_admin,
+                       request=request)
+    except CredentialError as exc:
+        _audit('fiscal_credential_revoke_refused', company, actor, request, environment=environment,
+               detail='confirm' if 'confirm' in exc.errors else 'invalid')
+        raise
+    except Forbidden:
+        _audit('fiscal_credential_revoke_refused', company, actor, request, environment=environment,
+               detail='master_required')
+        raise
+    except Blocked:
+        _audit('fiscal_credential_revoke_refused', company, actor, request, environment=environment,
+               detail='production_documents')
+        raise
+
+
+def _revoke(company, environment, *, actor, confirm, platform_admin: bool, request=None):
     """
     The active version stops being used and loses its secrets. The company then issues with
     nothing of its own: the installation's credentials only if it is their RUC's company.
     PRODUCTION with documents issued is refused: they would be left with nobody to send,
     consult or void them.
     """
-    _check_environment(environment)
     _master_only(environment, platform_admin)
     if str(confirm or '').strip().upper() != REVOKE_WORD:
         raise CredentialError({'confirm': f'Escribe {REVOKE_WORD} para confirmarlo.'})
@@ -547,8 +578,10 @@ def describe_row(credential: FiscalCredential | None):
     if credential is None:
         return None
     secrets = {}
+    ended = credential.status in (RETIRED, REVOKED) or not credential.sealed_secrets
     for name in SECRET_FIELDS:
-        meta = credential.secret_meta.get(name)
+        # A retired or revoked version kept no secret: whatever its metadata said, nothing is there.
+        meta = None if ended else credential.secret_meta.get(name)
         secrets[name] = {'configured': True, **meta} if meta else {'configured': False}
     certificate = None
     if credential.certificate_fingerprint:

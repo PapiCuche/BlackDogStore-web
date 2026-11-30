@@ -590,3 +590,117 @@ class MigrationReverseGuardTest(SimpleTestCase):
         names = [getattr(op.reverse_code, '__name__', '') for op in operations[-3:]]
         self.assertEqual(names, ['refuse_reverse_with_fiscal_credentials', 'refuse_reverse_with_trade_in_tickets',
                                  'refuse_reverse_with_quote_tickets'])
+
+
+# -- review findings (independent review of the G6 diff) ------------------------------------
+
+def _production_version(company, *, sol_password, key_cert):
+    fiscal_credentials.save_draft(company, 'production', actor=None, sol_user='USUARIOP',
+                                  secrets={'sol_password': sol_password, 'certificate_p12': _p12(key_cert),
+                                           'certificate_password': P12_PASSWORD}, version=None)
+    assert fiscal_credentials.verify(company, 'production', actor=None)['ok']
+    draft = FiscalCredential.objects.get(company=company, environment='production', status='draft')
+    with override_settings(FISCAL_PRODUCTION_ENABLED=True):
+        return fiscal_credentials.activate(company, 'production', actor=None, version=draft.row_version,
+                                           confirm=f'PRODUCCION {company.tax_id}', platform_admin=True)
+
+
+@override_settings(**installation_settings(**SWITCH_ON))
+class TheDocumentsEnvironmentPicksTheVersionTest(_NoNetwork):
+    """Review #1: consulting a PRODUCTION document never carries the BETA SOL password."""
+
+    def test_sending_or_consulting_uses_the_version_of_the_documents_environment(self):
+        _active(self.a, sol_user='USUARIOA', sol_password=SOL_A, p12=P12_A)
+        _production_version(self.a, sol_password='clave-prod-A-NoEsReal', key_cert=CA_A)
+        self.assertEqual(resolve_credentials(self.a, signing=False)['sol_password'], SOL_A)
+        self.assertEqual(resolve_credentials(self.a, signing=False, environment='production')['sol_password'],
+                         'clave-prod-A-NoEsReal')
+
+    def test_a_beta_version_never_answers_for_production(self):
+        _active(self.b, sol_user='USUARIOB', sol_password=SOL_B, p12=P12_B)
+        with self.assertRaises(FiscalConfigError) as caught:
+            resolve_credentials(self.b, signing=False, environment='production')
+        self.assertIn('«production»', str(caught.exception))
+
+    def test_the_consult_provider_takes_the_production_version_while_the_server_runs_beta(self):
+        _active(self.a, sol_user='USUARIOA', sol_password=SOL_A, p12=P12_A)
+        _production_version(self.a, sol_password='clave-prod-A-NoEsReal', key_cert=CA_A)
+        with override_settings(FISCAL_CONSULT_ENABLED=True):
+            provider = fiscal_config.resolve_consult_provider(self.a, environment='production')
+        self.assertEqual(provider._password, 'clave-prod-A-NoEsReal')
+        self.assertEqual(provider._username, f'{RUC_A}USUARIOP')
+
+
+@override_settings(**installation_settings(**SWITCH_ON))
+class TheInstallationRucIsNotUpForGrabsTest(_NoNetwork):
+    """Review #2: with the switch on, nobody takes or drops the RUC of the installation's credentials."""
+
+    def test_another_company_cannot_take_the_installation_ruc(self):
+        self.assertTrue(fiscal_config.tax_id_change_problem(self.b, RUC_A))
+        self.assertTrue(fiscal_config.tax_id_change_problem(None, RUC_A))
+
+    def test_the_owner_cannot_drop_it(self):
+        self.assertTrue(fiscal_config.tax_id_change_problem(self.a, '20555555551'))
+
+    def test_any_other_ruc_change_is_not_this_rules_business(self):
+        self.assertEqual(fiscal_config.tax_id_change_problem(self.b, '20555555551'), '')
+
+    def test_with_the_switch_off_nothing_changes(self):
+        with override_settings(FISCAL_COMPANY_CREDENTIALS_ENABLED=False):
+            self.assertEqual(fiscal_config.tax_id_change_problem(self.b, RUC_A), '')
+
+
+@override_settings(**installation_settings(**SWITCH_ON))
+class ProductionStaysWithTheMasterAndTheIssuerTest(_NoNetwork):
+    """Review #4, #5."""
+
+    def test_production_for_a_company_that_is_not_the_console_issuer_is_refused(self):
+        fiscal_credentials.save_draft(self.b, 'production', actor=None, sol_user='USUARIOB',
+                                      secrets={'sol_password': SOL_B, 'certificate_p12': _p12(ca_issued_pem(RUC_B)),
+                                               'certificate_password': P12_PASSWORD}, version=None)
+        self.assertTrue(fiscal_credentials.verify(self.b, 'production', actor=None)['ok'])
+        draft = FiscalCredential.objects.get(company=self.b, status='draft')
+        with override_settings(FISCAL_PRODUCTION_ENABLED=True):
+            with self.assertRaises(fiscal_credentials.CredentialError) as caught:
+                fiscal_credentials.activate(self.b, 'production', actor=None, version=draft.row_version,
+                                            confirm=f'PRODUCCION {RUC_B}', platform_admin=True)
+        self.assertIn('G6-2', caught.exception.errors['environment'])
+
+    def test_only_the_master_discards_a_production_draft(self):
+        fiscal_credentials.save_draft(self.a, 'production', actor=None, sol_user='USUARIOA',
+                                      secrets={'sol_password': SOL_A}, version=None)
+        draft = FiscalCredential.objects.get(company=self.a, status='draft')
+        with self.assertRaises(fiscal_credentials.Forbidden):
+            fiscal_credentials.discard_draft(self.a, 'production', actor=None, version=draft.row_version,
+                                             platform_admin=False)
+        fiscal_credentials.discard_draft(self.a, 'production', actor=None, version=draft.row_version,
+                                         platform_admin=True)
+        self.assertFalse(FiscalCredential.objects.filter(company=self.a).exists())
+
+
+@override_settings(**installation_settings(**SWITCH_ON))
+class HistoryAndRefusalsTest(_NoNetwork):
+    """Review #7, #9, and #6 (the console judges its own credentials)."""
+
+    def test_a_retired_version_says_nothing_is_configured(self):
+        first = _active(self.b, sol_user='USUARIOB', sol_password=SOL_B, p12=P12_B)
+        _active(self.b, sol_user='USUARIOB', sol_password='otra-NoEsReal', p12=P12_B)
+        first.refresh_from_db()
+        described = fiscal_credentials.describe_row(first)
+        self.assertEqual({state['configured'] for state in described['secrets'].values()}, {False})
+
+    def test_a_refused_revocation_is_audited(self):
+        _active(self.b, sol_user='USUARIOB', sol_password=SOL_B, p12=P12_B)
+        with self.assertRaises(fiscal_credentials.CredentialError):
+            fiscal_credentials.revoke(self.b, 'beta', actor=None, confirm='no', platform_admin=False)
+        refused = AdminAuditLog.objects.get(action='fiscal_credential_revoke_refused')
+        self.assertEqual((refused.company, refused.metadata['detail']), (self.b, 'confirm'))
+
+    def test_the_console_preflight_ignores_the_companys_own_version(self):
+        from store import fiscal_preflight
+
+        _active(self.a, sol_user='USUARIOA', sol_password=SOL_A, p12=P12_A)
+        own = [c.detail for c in fiscal_preflight.run(self.a) if c.area == 'credenciales']
+        console = [c.detail for c in fiscal_preflight.run(self.a, console_only=True) if c.area == 'credenciales']
+        self.assertTrue(any('credenciales propias' in line for line in own))
+        self.assertFalse(any('credenciales propias' in line for line in console))

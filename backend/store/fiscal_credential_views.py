@@ -128,7 +128,8 @@ class FiscalCredentialDraftView(_Base):
         if error is not None:
             return error
         data = request.data if isinstance(request.data, dict) else {}
-        svc.discard_draft(company, environment, actor=request.user, version=self.version(data), request=request)
+        svc.discard_draft(company, environment, actor=request.user, version=self.version(data),
+                          platform_admin=is_platform_admin(request.user), request=request)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 

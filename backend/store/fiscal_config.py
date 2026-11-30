@@ -256,6 +256,14 @@ def tax_id_change_problem(company, new_tax_id) -> str:
     new = (new_tax_id or '').strip()
     if old == new:
         return ''
+    if company_credentials_enabled():
+        # G6: with per-company credentials on, the installation's credentials serve only the one
+        # active company with their RUC. Taking that RUC would hand them to another company (if
+        # the owner is inactive) or to nobody; giving it up would leave the owner without them.
+        installation = installation_credentials_ruc()
+        if installation and installation in (old, new):
+            return ('El RUC de las credenciales SUNAT de la instalación no se asigna ni se quita mientras las '
+                    'credenciales por empresa estén encendidas: cambiaría qué empresa puede usarlas.')
     active = _console_row()
     console_ruc = str(active.public.get('ruc') or '').strip() if active is not None else ''
     if not console_ruc or console_ruc not in (old, new):
@@ -320,7 +328,9 @@ def production_activation_problems(public: dict, secrets: dict | None = None, *,
             credentials = _credentials_from(public, secrets)
         except FiscalConfigError as exc:
             return [str(exc)]
-    checks = fiscal_preflight.run(company, target=FiscalEnvironment.PRODUCTION, credentials=credentials)
+    # The console asks about ITS credentials (the draft's, or its active row's), never a company's own (G6).
+    checks = fiscal_preflight.run(company, target=FiscalEnvironment.PRODUCTION, credentials=credentials,
+                                  console_only=True)
     skipped = {'cola', 'plazos'} if staying else set()
     stops = [check for check in checks if check.level == fiscal_preflight.NO_GO and check.area not in skipped]
     return [f'fiscal_preflight --company {company.slug} --target production está en NO-GO · '
@@ -457,7 +467,8 @@ def resolve_note_series(company, *, branch=None, note_type: str,
     )
 
 
-def resolve_credentials(company, *, signing: bool, issuer_tax_id: str | None = None) -> dict:
+def resolve_credentials(company, *, signing: bool, issuer_tax_id: str | None = None,
+                        environment: str | None = None) -> dict:
     """
     Las credenciales de esta empresa: las de la consola, o las del entorno.
 
@@ -470,6 +481,11 @@ def resolve_credentials(company, *, signing: bool, issuer_tax_id: str | None = N
     `issuer_tax_id` es el RUC contra el que se comparan las credenciales cuando se
     actúa sobre un documento existente (su `issuer_tax_id`); por defecto, el RUC
     de la empresa.
+
+    `environment` es el ambiente del documento sobre el que se actúa (enviar o
+    consultar), si existe; por defecto, el que opera el servidor. Sólo lo usan las
+    credenciales por empresa (G6): cada ambiente tiene su versión, y consultar un
+    comprobante de producción nunca lleva la Clave SOL de BETA.
 
     Si un MASTER activó SUNAT en Configuración › Integraciones, son ésas: cifradas
     en el almacén de secretos, nunca en una columna legible. Si no, las variables
@@ -501,7 +517,7 @@ def resolve_credentials(company, *, signing: bool, issuer_tax_id: str | None = N
             'La emisión electrónica no está habilitada en este servidor.'
         )
     if company_credentials_enabled():
-        return _checked(_company_credentials(company, active), company, signing=signing,
+        return _checked(_company_credentials(company, active, environment=environment), company, signing=signing,
                         issuer_tax_id=issuer_tax_id)
     return _checked(_installation_credentials(active), company, signing=signing, issuer_tax_id=issuer_tax_id)
 
@@ -532,16 +548,18 @@ def owns_installation_credentials(company) -> bool:
     return owner is not None and owner.pk == company.pk
 
 
-def _company_credentials(company, console) -> dict:
+def _company_credentials(company, console, *, environment: str | None = None) -> dict:
     """
-    G6: the company's own ACTIVE version for the environment the server decides; else the
-    installation's, only for the owner of their RUC; else a refusal that names no RUC.
+    G6: the company's own ACTIVE version for `environment` (the document's) or, without one,
+    for the environment the server decides; else the installation's, only for the owner of
+    their RUC; else a refusal that names no RUC.
     """
     from . import fiscal_credentials
 
     if company is None:
         raise FiscalConfigError('No hay empresa emisora: no se resuelven credenciales fiscales.')
-    environment = resolve_environment(company)
+    current = resolve_environment(company)
+    environment = environment or current
     own = fiscal_credentials.active_for(company, environment)
     if own is not None:
         return fiscal_credentials.open_for_issuing(own)
@@ -810,7 +828,7 @@ def resolve_provider(company, *, issuer_tax_id: str | None = None, environment: 
         )
 
     # Enviar no firma: lo que se envía ya está firmado (`signing=False`).
-    credentials = resolve_credentials(company, signing=False, issuer_tax_id=issuer_tax_id)
+    credentials = resolve_credentials(company, signing=False, issuer_tax_id=issuer_tax_id, environment=current)
     return SunatSoapProvider(
         endpoint=endpoint, ruc=credentials['ruc'],
         sol_user=credentials['sol_user'],
@@ -906,8 +924,9 @@ def resolve_consult_provider(company, *, environment: str, issuer_tax_id: str | 
             'El servidor opera SUNAT PRODUCCIÓN: no se consultan documentos de pruebas (BETA).'
         )
     endpoint = consult_endpoint(environment)
-    # Consultar no firma (`signing=False`); se compara con el RUC del documento.
-    credentials = resolve_credentials(company, signing=False, issuer_tax_id=issuer_tax_id)
+    # Consultar no firma (`signing=False`); se compara con el RUC del documento, y con
+    # credenciales por empresa (G6) se usan las del ambiente DEL DOCUMENTO.
+    credentials = resolve_credentials(company, signing=False, issuer_tax_id=issuer_tax_id, environment=environment)
     return SunatConsultProvider(
         endpoint=endpoint, ruc=credentials['ruc'],
         sol_user=credentials['sol_user'],

@@ -88,6 +88,15 @@ export class FiscalCredentialsError extends Error {
 
 const BASE = `${API_BASE}/admin/fiscal-credentials/`;
 
+/**
+ * Writes NAME the company the screen shows. Without it the request would take the company
+ * selected in the panel at the moment of the click, which another tab may have changed: the
+ * secret typed for one company would land in another.
+ */
+function forCompany(path: string, companyId: number): string {
+  return `${BASE}${path}?company=${encodeURIComponent(String(companyId))}`;
+}
+
 async function read<T>(res: Response, fallback: string): Promise<T> {
   if (res.status === 204) return undefined as T;
   const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
@@ -103,39 +112,47 @@ export async function fetchFiscalCredentials(): Promise<FiscalCredentialsState> 
   return read(await fetchWithAuth(BASE), "No se pudieron consultar las credenciales SUNAT.");
 }
 
-export async function saveCredentialDraft(environment: CredentialEnvironment, body: DraftBody): Promise<CredentialVersion> {
+export async function saveCredentialDraft(
+  companyId: number, environment: CredentialEnvironment, body: DraftBody,
+): Promise<CredentialVersion> {
   return read(
-    await fetchWithAuth(`${BASE}${environment}/draft/`, { method: "PUT", body: JSON.stringify(body) }),
+    await fetchWithAuth(forCompany(`${environment}/draft/`, companyId), { method: "PUT", body: JSON.stringify(body) }),
     "No se pudo guardar el borrador.",
   );
 }
 
-export async function discardCredentialDraft(environment: CredentialEnvironment, version: number): Promise<void> {
+export async function discardCredentialDraft(
+  companyId: number, environment: CredentialEnvironment, version: number,
+): Promise<void> {
   return read(
-    await fetchWithAuth(`${BASE}${environment}/draft/`, { method: "DELETE", body: JSON.stringify({ version }) }),
+    await fetchWithAuth(forCompany(`${environment}/draft/`, companyId), { method: "DELETE", body: JSON.stringify({ version }) }),
     "No se pudo descartar el borrador.",
   );
 }
 
-export async function verifyCredentialDraft(environment: CredentialEnvironment): Promise<VerifyOutcome> {
+export async function verifyCredentialDraft(companyId: number, environment: CredentialEnvironment): Promise<VerifyOutcome> {
   return read(
-    await fetchWithAuth(`${BASE}${environment}/verify/`, { method: "POST", body: "{}" }),
+    await fetchWithAuth(forCompany(`${environment}/verify/`, companyId), { method: "POST", body: "{}" }),
     "No se pudo comprobar el borrador.",
   );
 }
 
 export async function activateCredentialDraft(
-  environment: CredentialEnvironment, version: number, confirm: string,
+  companyId: number, environment: CredentialEnvironment, version: number, confirm: string,
 ): Promise<CredentialVersion> {
   return read(
-    await fetchWithAuth(`${BASE}${environment}/activate/`, { method: "POST", body: JSON.stringify({ version, confirm }) }),
+    await fetchWithAuth(
+      forCompany(`${environment}/activate/`, companyId), { method: "POST", body: JSON.stringify({ version, confirm }) },
+    ),
     "No se pudo activar.",
   );
 }
 
-export async function revokeCredential(environment: CredentialEnvironment, confirm: string): Promise<CredentialVersion> {
+export async function revokeCredential(
+  companyId: number, environment: CredentialEnvironment, confirm: string,
+): Promise<CredentialVersion> {
   return read(
-    await fetchWithAuth(`${BASE}${environment}/revoke/`, { method: "POST", body: JSON.stringify({ confirm }) }),
+    await fetchWithAuth(forCompany(`${environment}/revoke/`, companyId), { method: "POST", body: JSON.stringify({ confirm }) }),
     "No se pudo revocar.",
   );
 }
