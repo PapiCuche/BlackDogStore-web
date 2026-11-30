@@ -11,6 +11,8 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
 - Caja: un ambiente que no se puede decidir es un 400 con el motivo, no un 500; un cambio mientras se revisan las
   credenciales es 409.
 - «Emitir» sobre un pedido pagado: fija el ambiente tras revisar las credenciales; un cambio antes de la serie es 409.
+- «Emitir» (D1): la pantalla muestra empresa, RUC, ambiente, tipo y serie antes de «Preparar»; en PRODUCCIÓN pide
+  confirmar la emisión real y el servidor lo exige (`confirm_real_emission`); en BETA avisa que no tiene validez tributaria.
 - Conversión de cotizaciones: manda `expected_environment`, con las reglas de la caja; en producción, sin él, se niega.
 - Caja y diálogo de conversión: ante el 409 muestran el ambiente nuevo, también en el texto de cada opción, y cobran
   sólo si se vuelve a pulsar.
@@ -18,6 +20,8 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
 **Added**
 - Bitácora `fiscal_issue_refused` (motivo `environment_changed`) en cada negativa por ambiente, con la empresa.
 - `store/test_sunat_c3b_env_guard.py`, con una carrera real de dos conexiones en ambos sentidos.
+- `GET admin/orders/<id>/fiscal-document/context/`: lo que se emitiría, sin secretos.
+- Playwright `e2e/fiscal-env.spec.ts` (Chromium y WebKit) y el trabajo de CI `e2e-fiscal-env.yml` (D3), sin SUNAT.
 
 ## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 8: pruebas de punta a punta (#473, sin fusionar ni desplegar)
 

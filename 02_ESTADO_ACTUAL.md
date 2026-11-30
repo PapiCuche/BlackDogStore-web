@@ -14,7 +14,18 @@ confirmó quien cobra. No activa nada: `FISCAL_PRODUCTION_ENABLED` sigue apagado
 - Un ambiente que el servidor no puede decidir (producción elegida y no disponible) es una negativa clara (400), no un 500.
   Un cambio mientras se revisan las credenciales también es 409: el ambiente se lee antes y después.
 - «Emitir» sobre un pedido ya pagado (`POST admin/orders/<id>/fiscal-document/`) fija el ambiente igual: un cambio antes de
-  reservar la serie es 409 auditado. Esa pantalla todavía no muestra ni manda el ambiente (decisión pendiente).
+  reservar la serie es 409 auditado.
+- Decisión del propietario D1 (2026-11-30): antes de «Preparar» la pantalla muestra el emisor (razón social y nombre
+  comercial), RUC, ambiente, tipo, serie y si se puede emitir (`GET admin/orders/<id>/fiscal-document/context/`, sólo lectura, sin secretos, con
+  `sales.fiscal.issue` y dentro de la empresa). En BETA dice que no tiene validez tributaria; en PRODUCCIÓN exige marcar
+  la confirmación de emisión real. El servidor exige `expected_environment` y, en producción, `confirm_real_emission`
+  para un documento nuevo (409 `environment_changed` / `production_confirmation_required`, auditados); firmar o
+  reintentar uno existente no pide nada y devuelve el mismo documento, salvo que la pantalla diga otro ambiente que el
+  del documento ya creado (409). Sin ambiente, en BETA se sigue aceptando (pestaña antigua o app móvil) y se fija BETA;
+  en producción se niega (`environment_missing` en la bitácora).
+- Decisión D3: pruebas de navegador `frontend/e2e/fiscal-env.spec.ts` (Chromium y WebKit, 5 escenarios: caja,
+  cotizaciones y «Emitir» en los dos sentidos, otra empresa, correlativos y ningún envío) y trabajo de CI
+  `e2e-fiscal-env.yml` con base desechable y Django detrás de un proxy inexistente: nada puede llegar a SUNAT.
 - La conversión de cotizaciones manda `expected_environment` y sigue las reglas de la caja; en producción, una conversión
   con comprobante que no lo dice se niega.
 - Cada negativa por ambiente queda en la bitácora de la empresa (`fiscal_issue_refused`, motivo `environment_changed`),
@@ -24,7 +35,8 @@ confirmó quien cobra. No activa nada: `FISCAL_PRODUCTION_ENABLED` sigue apagado
 - Se mantiene: un reintento con la misma clave devuelve la venta ya hecha, sin otro documento; numeración propia por
   ambiente; otra empresa no recibe documento ni número de la consola ajena (con una sola Clave SOL, falla cerrado).
 - Pruebas: `store/test_sunat_c3b_env_guard.py` (31, con una carrera real de dos conexiones en PostgreSQL en ambos
-  sentidos, en la caja web y en la v1); frontend `pos-environment-changed.test.ts` y `sales-quotes.test.tsx`.
+  sentidos, en la caja web y en la v1) y `store/test_sunat_c3b_order_issue.py` (14); frontend
+  `pos-environment-changed.test.ts`, `sales-quotes.test.tsx` y `fiscal-document-panel.test.tsx`; Playwright arriba.
 - Queda para la siguiente parte de C3b: envío programado y Resumen Diario con alertas. Fuera: #467, G6 y `AddressTypeCode`.
 
 ## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 8 · PR #473 abierto, sin fusionar ni desplegar · sin migraciones
