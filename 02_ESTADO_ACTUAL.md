@@ -39,8 +39,6 @@ confirmó quien cobra. No activa nada: `FISCAL_PRODUCTION_ENABLED` sigue apagado
   `pos-environment-changed.test.ts`, `sales-quotes.test.tsx` y `fiscal-document-panel.test.tsx`; Playwright arriba.
 - Queda para la siguiente parte de C3b: envío programado y Resumen Diario con alertas. Fuera: #467, G6 y `AddressTypeCode`.
 
-## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 8 · PR #473 abierto, sin fusionar ni desplegar · sin migraciones
-
 ## 2026-11-30 — R17 candidata `d9500293` ENSAYADA en prod-02 · sin migraciones · NO desplegada (espera «GO despliegue d950029 prod-02»)
 
 - Autorización del propietario (2026-11-30): compilar y ensayar R17 sobre copias aisladas; no autoriza desplegar.

@@ -23,8 +23,6 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
 - `GET admin/orders/<id>/fiscal-document/context/`: lo que se emitiría, sin secretos.
 - Playwright `e2e/fiscal-env.spec.ts` (Chromium y WebKit) y el trabajo de CI `e2e-fiscal-env.yml` (D3), sin SUNAT.
 
-## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 8: pruebas de punta a punta (#473, sin fusionar ni desplegar)
-
 ## 2026-11-30 — Ops: R17 candidata `d9500293` ensayada (sin desplegar)
 
 **Ops**
