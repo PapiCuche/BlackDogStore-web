@@ -12582,6 +12582,101 @@ class IntegrationConfig(models.Model):
         return f'{self.provider}:{self.company_id or "platform"}:{self.slot}'
 
 
+class FiscalCredentialStatus(models.TextChoices):
+    DRAFT = 'draft', 'Borrador'
+    ACTIVE = 'active', 'Activa'
+    RETIRED = 'retired', 'Reemplazada'
+    REVOKED = 'revoked', 'Revocada'
+
+
+class FiscalCredential(models.Model):
+    """
+    G6 — ONE VERSION of a company's own SUNAT identity in one environment: the SOL user and
+    password and the signing certificate (docs/adr-g6-fiscal-credentials-per-company.md).
+
+    The rows of a company and environment ARE the rotation history: one draft being
+    prepared, at most one active, and the retired or revoked ones before it. A version that
+    stops being active LOSES ITS SECRETS in the same write (a check constraint refuses
+    anything else): the history keeps who, when and which certificate, never a key.
+
+    WHAT IS NOT HERE: a secret in the clear. `sealed_secrets` is what the secret store sealed
+    for THIS row (its context names the company and `seal_id`), `secret_meta` says only
+    that each secret exists, since when and by whom, and the `certificate_*` columns are the
+    certificate's public metadata.
+
+    Whether issuing uses these rows is decided by `fiscal_config.resolve_credentials`, behind
+    `FISCAL_COMPANY_CREDENTIALS_ENABLED` (off by default).
+    """
+
+    PROVIDER_SUNAT_SEE = 'sunat_see'
+    PROVIDER_CHOICES = [(PROVIDER_SUNAT_SEE, 'SUNAT · SEE del contribuyente')]
+    END_ROTATED = 'rotated'
+    END_REVOKED = 'revoked'
+
+    company = models.ForeignKey(Company, on_delete=models.PROTECT, related_name='fiscal_credentials')
+    environment = models.CharField(max_length=16, choices=FiscalEnvironment.choices, default=FiscalEnvironment.BETA)
+    provider = models.CharField(max_length=32, choices=PROVIDER_CHOICES, default=PROVIDER_SUNAT_SEE)
+    version = models.PositiveIntegerField()
+    status = models.CharField(max_length=12, choices=FiscalCredentialStatus.choices,
+                              default=FiscalCredentialStatus.DRAFT)
+    #: The company's RUC when the draft was made. Activating and every signature ask again.
+    ruc = models.CharField(max_length=11)
+    sol_user = models.CharField(max_length=64)
+    #: Binds the sealed text to this row: pasted into another, it opens and is refused.
+    seal_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    sealed_secrets = models.TextField(blank=True)
+    secret_meta = models.JSONField(default=dict, blank=True)
+    certificate_fingerprint = models.CharField(max_length=64, blank=True)
+    certificate_not_before = models.DateTimeField(null=True, blank=True)
+    certificate_not_after = models.DateTimeField(null=True, blank=True)
+    certificate_self_signed = models.BooleanField(null=True, blank=True)
+    certificate_ruc_in_subject = models.BooleanField(null=True, blank=True)
+    #: The last LOCAL verification (no network) passed on exactly this row_version.
+    validated = models.BooleanField(default=False)
+    last_verified_at = models.DateTimeField(null=True, blank=True)
+    last_verified_status = models.CharField(max_length=20, blank=True)
+    last_verified_message = models.CharField(max_length=300, blank=True)
+    #: Optimistic concurrency: every write names the row_version it read.
+    row_version = models.PositiveIntegerField(default=1)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name='+')
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name='+')
+    activated_at = models.DateTimeField(null=True, blank=True)
+    activated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                     related_name='+')
+    ended_at = models.DateTimeField(null=True, blank=True)
+    ended_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                 related_name='+')
+    end_reason = models.CharField(max_length=20, blank=True)
+
+    class Meta:
+        verbose_name = 'Credencial fiscal de empresa'
+        verbose_name_plural = 'Credenciales fiscales de empresa'
+        constraints = [
+            models.UniqueConstraint(fields=['company', 'environment', 'version'],
+                                    name='fiscal_credential_unique_version'),
+            models.UniqueConstraint(fields=['company', 'environment'], condition=models.Q(status='active'),
+                                    name='fiscal_credential_one_active'),
+            models.UniqueConstraint(fields=['company', 'environment'], condition=models.Q(status='draft'),
+                                    name='fiscal_credential_one_draft'),
+            models.CheckConstraint(condition=models.Q(status__in=['draft', 'active', 'retired', 'revoked']),
+                                   name='fiscal_credential_status_valid'),
+            models.CheckConstraint(condition=models.Q(environment__in=['beta', 'production']),
+                                   name='fiscal_credential_environment_valid'),
+            models.CheckConstraint(condition=models.Q(provider__in=['sunat_see']),
+                                   name='fiscal_credential_provider_valid'),
+            # A version that no longer runs keeps no secret.
+            models.CheckConstraint(condition=models.Q(status__in=['draft', 'active']) | models.Q(sealed_secrets=''),
+                                   name='fiscal_credential_ended_without_secrets'),
+        ]
+
+    def __str__(self):
+        return f'{self.company_id}:{self.environment}:v{self.version}:{self.status}'
+
+
 class MeasurementContext(models.Model):
     """
     ANALYTICS-MARKETING — what a buyer's browser ACCEPTED and how the measurement

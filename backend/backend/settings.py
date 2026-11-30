@@ -343,6 +343,13 @@ FISCAL_ENVIRONMENT = env('FISCAL_ENVIRONMENT', default='beta')
 # emisión se detiene (nunca vuelve a BETA en silencio).
 FISCAL_PRODUCTION_ENABLED = env.bool('FISCAL_PRODUCTION_ENABLED', default=False)
 
+# G6 — CREDENCIALES POR EMPRESA (docs/adr-g6-fiscal-credentials-per-company.md). Interruptor
+# de INSTALACIÓN, apagado por defecto. Apagado, se emite exactamente como antes: con las
+# credenciales de la instalación y sólo la empresa de su RUC. Encendido, cada empresa emite
+# con su versión activa, y las de la instalación quedan de respaldo SÓLO para la única
+# empresa activa con su RUC. Lo enciende el operador con su propio GO.
+FISCAL_COMPANY_CREDENTIALS_ENABLED = env.bool('FISCAL_COMPANY_CREDENTIALS_ENABLED', default=False)
+
 # Credenciales y certificado. NO viven en la base de datos: una columna existe
 # para llenarse, y un campo `sol_password` acaba en un serializer, un volcado o
 # una bitácora.

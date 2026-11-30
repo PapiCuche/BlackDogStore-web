@@ -487,6 +487,12 @@ def resolve_credentials(company, *, signing: bool, issuer_tax_id: str | None = N
 
     Devuelve las claves en crudo porque el proveedor las necesita; quien llame a
     esto no debe registrar el resultado.
+
+    G6 (docs/adr-g6-fiscal-credentials-per-company.md §4). Con
+    `FISCAL_COMPANY_CREDENTIALS_ENABLED` encendido, cada empresa usa SU versión activa
+    del ambiente que decide el servidor; las de la instalación quedan de respaldo SÓLO
+    para la única empresa activa con su RUC, y cualquier otra recibe una negativa.
+    Apagado (por defecto), todo sigue exactamente como arriba.
     """
     active = _console_row()
     enabled = active.enabled if active is not None else bool(getattr(settings, 'FISCAL_ENABLED', False))
@@ -494,8 +500,60 @@ def resolve_credentials(company, *, signing: bool, issuer_tax_id: str | None = N
         raise FiscalConfigError(
             'La emisión electrónica no está habilitada en este servidor.'
         )
+    if company_credentials_enabled():
+        return _checked(_company_credentials(company, active), company, signing=signing,
+                        issuer_tax_id=issuer_tax_id)
+    return _checked(_installation_credentials(active), company, signing=signing, issuer_tax_id=issuer_tax_id)
+
+
+def company_credentials_enabled() -> bool:
+    """G6: whether issuing reads each company's own credentials (`FISCAL_COMPANY_CREDENTIALS_ENABLED`)."""
+    from . import fiscal_credentials
+
+    return fiscal_credentials.switch_enabled()
+
+
+def installation_credentials_ruc() -> str:
+    """The RUC of the installation's credentials: the console's, else `FISCAL_SOL_RUC`. Never shown to a company."""
+    active = _console_row()
     if active is not None:
-        return _checked(_console_credentials(active), company, signing=signing, issuer_tax_id=issuer_tax_id)
+        return str(active.public.get('ruc') or '').strip()
+    return (getattr(settings, 'FISCAL_SOL_RUC', '') or '').strip()
+
+
+def owns_installation_credentials(company) -> bool:
+    """
+    Whether `company` is the one active company with the RUC of the installation's credentials:
+    the only company the compatibility fallback serves (G6). Two with that RUC: nobody.
+    """
+    if company is None or getattr(company, 'pk', None) is None:
+        return False
+    owner, _problem = production_issuer(installation_credentials_ruc())
+    return owner is not None and owner.pk == company.pk
+
+
+def _company_credentials(company, console) -> dict:
+    """
+    G6: the company's own ACTIVE version for the environment the server decides; else the
+    installation's, only for the owner of their RUC; else a refusal that names no RUC.
+    """
+    from . import fiscal_credentials
+
+    if company is None:
+        raise FiscalConfigError('No hay empresa emisora: no se resuelven credenciales fiscales.')
+    environment = resolve_environment(company)
+    own = fiscal_credentials.active_for(company, environment)
+    if own is not None:
+        return fiscal_credentials.open_for_issuing(own)
+    if not owns_installation_credentials(company):
+        raise FiscalConfigError(fiscal_credentials.NO_OWN_CREDENTIALS.format(environment=environment))
+    return _installation_credentials(console)
+
+
+def _installation_credentials(active) -> dict:
+    """The installation's credentials: the console's active row if there is one, else `FISCAL_*`."""
+    if active is not None:
+        return _console_credentials(active)
 
     ruc = (getattr(settings, 'FISCAL_SOL_RUC', '') or '').strip()
     user = (getattr(settings, 'FISCAL_SOL_USER', '') or '').strip()
@@ -507,11 +565,11 @@ def resolve_credentials(company, *, signing: bool, issuer_tax_id: str | None = N
 
     cert_pem, key_pem = _resolve_signing_material()
 
-    return _checked({
+    return {
         'ruc': ruc, 'sol_user': user, 'sol_password': password,
         'cert_pem': cert_pem,
         'key_pem': key_pem,
-    }, company, signing=signing, issuer_tax_id=issuer_tax_id)
+    }
 
 
 def _checked(credentials: dict, company, *, signing: bool, issuer_tax_id: str | None = None) -> dict:

@@ -69,6 +69,7 @@ KNOWN = {
     'GOOGLE_OAUTH_CLIENT_ID',
     'WHATSAPP_PROVIDER', 'WHATSAPP_GRAPH_API_VERSION', 'WHATSAPP_SEND_INLINE', 'MEASUREMENT_SEND_INLINE',
     'DJANGO_LOG_LEVEL', 'FISCAL_ENABLED', 'FISCAL_PRODUCTION_ENABLED', 'FISCAL_CONSULT_ENABLED', 'FISCAL_CONSULT_ENDPOINT',
+    'FISCAL_COMPANY_CREDENTIALS_ENABLED',
     'FISCAL_ENVIRONMENT', 'ADMIN_EXPORT_RATE',
 }
 
@@ -571,6 +572,13 @@ def check_optional(report, values):
                        'oficial del código. Quítalo')
     else:
         report.ok('SUNAT PRODUCCIÓN: no permitida en esta instalación (FISCAL_PRODUCTION_ENABLED apagado)')
+    # G6: credenciales por empresa. Encendido es una decisión con GO propio; apagado es lo de siempre.
+    if flag(values, 'FISCAL_COMPANY_CREDENTIALS_ENABLED'):
+        report.ok('SUNAT: cada empresa emite con sus propias credenciales (FISCAL_COMPANY_CREDENTIALS_ENABLED). Las de la '
+                  'instalación sólo de respaldo para la empresa de su RUC; comprueba fiscal_preflight por empresa')
+    else:
+        report.ok('SUNAT: credenciales de la instalación, sólo para la empresa de su RUC '
+                  '(FISCAL_COMPANY_CREDENTIALS_ENABLED apagado)')
     environment = values.get('FISCAL_ENVIRONMENT', '').strip()
     if environment and environment != 'beta':
         # Never the value: a mistyped secret pasted in the wrong line would end up in a log.

@@ -71,18 +71,35 @@ class Check:
     detail: str
 
 
-def _credentials_for_diagnosis(credentials: dict | None = None) -> tuple[dict | None, str, str]:
+def _credentials_for_diagnosis(credentials: dict | None = None, company=None,
+                               target: str = FiscalEnvironment.BETA) -> tuple[dict | None, str, str]:
     """
     `(credentials, origin, problem)`: the configured credentials, read the way issuing
     reads them but WITHOUT the on/off switch, so a switched-off installation can still
     be diagnosed. Nothing of them leaves this module except yes/no answers and the
     certificate's public metadata.
+
+    G6: with `FISCAL_COMPANY_CREDENTIALS_ENABLED` on, the company's own active version of
+    `target` first; without one, the installation's only for the company of their RUC.
     """
     from . import fiscal_config
 
     if credentials is not None:
         # The draft a MASTER is about to activate: judged before it runs.
         return credentials, 'borrador de la consola', ''
+    if company is not None and fiscal_config.company_credentials_enabled():
+        from . import fiscal_credentials
+
+        own = fiscal_credentials.active_for(company, target)
+        if own is not None:
+            origin = f'credenciales propias de la empresa (versión {own.version})'
+            try:
+                return fiscal_credentials.open_for_issuing(own), origin, ''
+            except FiscalConfigError as exc:
+                return None, origin, str(exc)
+        if not fiscal_config.owns_installation_credentials(company):
+            return (None, 'credenciales por empresa',
+                    fiscal_credentials.NO_OWN_CREDENTIALS.format(environment=target))
     active = fiscal_config._console_row()
     if active is not None:
         try:
@@ -164,7 +181,7 @@ def _credentials_and_certificate(company, target: str, now, credentials: dict | 
     )
     from .fiscal_config import _RUC_IN_TEXT, issuer_problems
 
-    credentials, origin, problem = _credentials_for_diagnosis(credentials)
+    credentials, origin, problem = _credentials_for_diagnosis(credentials, company, target)
     if credentials is None:
         return [Check(NO_GO, 'credenciales', f'{problem} (origen: {origin})')]
     checks = [Check(GO, 'credenciales', f'usuario y clave SOL configurados (origen: {origin})')]

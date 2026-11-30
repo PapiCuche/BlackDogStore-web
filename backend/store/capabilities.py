@@ -194,6 +194,16 @@ CAPABILITY_LIST: tuple[Capability, ...] = (
          'archivos.', STATUS_ACTIVE),
     _cap('sales.fiscal.issue', 'sales', 'Emitir comprobantes electrónicos',
          'Emitir y enviar facturas electrónicas a SUNAT.', STATUS_ACTIVE),
+    # G6 (docs/adr-g6-fiscal-credentials-per-company.md). The company's OWN SUNAT identity: its SOL
+    # user and password and its signing certificate. Explicit grants (below): no preset and no legacy
+    # role holds them, so at first only the platform master. PRODUCTION versions additionally need the
+    # master, whatever role holds these.
+    _cap('sales.fiscal.credentials.view', 'sales', 'Ver credenciales SUNAT',
+         'Ver si la empresa tiene credenciales SUNAT propias (usuario enmascarado, vigencia del '
+         'certificado e historial). Nunca muestra una clave.', STATUS_ACTIVE),
+    _cap('sales.fiscal.credentials.manage', 'sales', 'Gestionar credenciales SUNAT',
+         'Cargar, comprobar, activar, rotar y revocar la Clave SOL y el certificado de la empresa '
+         '(BETA). Cada cambio queda en la auditoría.', STATUS_ACTIVE),
     # PHASE C1 — ACTIVE, because the POS and analytics endpoints enforce these
     # directly, with no legacy-role bridge behind them.
     #
@@ -511,6 +521,10 @@ TRADE_IN_TARIFF_CODES: frozenset[str] = frozenset({
 TRADE_IN_ASSESSMENT_CODES: frozenset[str] = frozenset({'sales.tradein.view', 'sales.tradein.value',
                                                        'sales.tradein.approve', 'sales.tradein.approve_own'})
 
+#: G6: the company's own SUNAT identity. Explicit grants too.
+FISCAL_CREDENTIAL_CODES: frozenset[str] = frozenset({'sales.fiscal.credentials.view',
+                                                     'sales.fiscal.credentials.manage'})
+
 #: Assignable, but never handed out by a preset: somebody grants them on purpose
 #: from Roles (FINANCE-OBLIGATIONS-01, owner's P3, provisional). Neither the
 #: `Administrador` preset nor the pre-RBAC legacy admin/superadmin matrix
@@ -526,6 +540,8 @@ EXPLICIT_GRANT_CODES: frozenset[str] = frozenset({
     # TRADE-IN VALUATION PRO (docs/adr-trade-in-valuation.md §4): D7 — nobody gains trade-in authority by default.
     *TRADE_IN_TARIFF_CODES,
     *TRADE_IN_ASSESSMENT_CODES,
+    # G6 (docs/adr-g6-fiscal-credentials-per-company.md §5): whoever may sign in the company's name is chosen.
+    *FISCAL_CREDENTIAL_CODES,
 })
 #: What the `Administrador` preset of a new company holds.
 DEFAULT_ADMIN_CAPABILITY_CODES: frozenset[str] = ASSIGNABLE_CAPABILITY_CODES - EXPLICIT_GRANT_CODES
