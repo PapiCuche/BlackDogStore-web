@@ -43,7 +43,7 @@ import { PosInFlightNotice, usePosInFlight } from "./PosInFlight";
 import { retryPrintJob } from "../../lib/printing-api";
 import { notifyStockChanged } from "../../../lib/stock-events";
 import Link from "next/link";
-import { PosReceiptSelector, fiscalBadge, isSelectable } from "./PosReceiptSelector";
+import { PosReceiptSelector, fiscalBadge, isSelectable, withEnvironment } from "./PosReceiptSelector";
 import { PosSaleSteps } from "./PosSaleSteps";
 import { PosSoldUnits } from "./PosSoldUnits";
 import { PosReviewPanel } from "./PosReviewPanel";
@@ -650,13 +650,13 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
       } else if (err instanceof PosEnvironmentChangedError) {
         // C3b: nothing was charged. The till shows the environment the server operates now and the cashier
         // charges again, knowingly; the basket and its key stay.
+        // The server said which environment it operates now: options and labels follow it at once, without
+        // waiting for (or trusting) a reload that could fail or answer for another company.
         const environment = err.environment;
         setContext((current) => current && {
           ...current,
-          receipt_options: current.receipt_options.map((option) =>
-            option.value === "sales_note" ? option : { ...option, environment }),
+          receipt_options: current.receipt_options.map((option) => withEnvironment(option, environment)),
         });
-        void fetchPosContext(companyId).then(setContext).catch(() => undefined);
         setFeedback({
           kind: "warn",
           text: `El ambiente de SUNAT cambió y no se cobró nada. El comprobante se emitiría ahora como «${fiscalBadge(environment)}». Revísalo y vuelve a cobrar si es correcto.`,

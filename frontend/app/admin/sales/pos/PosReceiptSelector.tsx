@@ -27,6 +27,19 @@ export function fiscalBadge(environment?: string): string {
 }
 
 /**
+ * C3b — a fiscal option relabelled for the environment the server says it operates NOW (after a 409
+ * `environment_changed`), so nothing on screen keeps saying BETA when the next click issues in production. The
+ * label is rebuilt with the server's own pattern: «<noun> electrónica» in production, «… · BETA» in tests.
+ */
+export function withEnvironment<T extends { value: string; label: string; environment?: string }>(
+  option: T, environment: string,
+): T {
+  if (option.value === "sales_note") return option;
+  const noun = option.label.split(" · ")[0];
+  return { ...option, environment, label: environment === "production" ? noun : `${noun} · BETA` };
+}
+
+/**
  * ¿Se puede elegir ESTA opción para ESTA sucursal?
  *
  * Dos condiciones, y las dos las dicta el backend: la opción está habilitada en

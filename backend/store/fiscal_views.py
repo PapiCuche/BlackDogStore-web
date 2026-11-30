@@ -32,7 +32,7 @@ from .fiscal_config import (
     FiscalConfigError, resolve_consult_provider, resolve_credentials, resolve_provider,
 )
 from .fiscal_services import (
-    FiscalError, FiscalSubmissionInProgress, FiscalSubmissionUncertain,
+    FiscalEnvironmentChanged, FiscalError, FiscalSubmissionInProgress, FiscalSubmissionUncertain,
     get_or_create_fiscal_document, reconcile_fiscal_document, sign_fiscal_document,
     submission_uncertainty, submit_fiscal_document, original_fiscal_documents,
 )
@@ -301,8 +301,27 @@ class AdminOrderFiscalDocumentView(APIView):
         if refused:
             return refused
 
+        # C3b: the environment is PINNED here, after the credentials were vetted, and the document is issued
+        # in it or not at all: a console switched before the series is reserved is a 409, never a document in
+        # an environment nobody issued for.
+        # Looked up on the module, like `resolve_series` inside the fiscal service: the pin and the series
+        # are decided by the same resolver (a by-name import would freeze another one under a test patch).
+        from . import fiscal_config
+
         try:
-            document, created = get_or_create_fiscal_document(order)
+            pinned = fiscal_config.resolve_environment(company)
+        except FiscalConfigError as exc:
+            audit_refusal(request, company, action='fiscal_issue_refused', reason='issuing_unavailable',
+                          endpoint='order_fiscal_document', detail=str(exc), target_type='order', target_id=order.pk)
+            return Response({'detail': str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        try:
+            document, created = get_or_create_fiscal_document(order, expected_environment=pinned)
+        except FiscalEnvironmentChanged as exc:
+            audit_refusal(request, company, action='fiscal_issue_refused', reason='environment_changed',
+                          endpoint='order_fiscal_document', detail=f'{exc.expected} -> {exc.current}',
+                          target_type='order', target_id=order.pk)
+            return Response({'detail': str(exc), 'code': 'environment_changed', 'environment': exc.current},
+                            status=status.HTTP_409_CONFLICT)
         except FiscalError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 

@@ -32,7 +32,7 @@ import {
   type QuoteDetail,
 } from "../../lib/sales-quotes-api";
 import { internalButtonClass, internalInputClass, internalPrimaryButtonClass } from "../internal-ui";
-import { fiscalBadge } from "../../sales/pos/PosReceiptSelector";
+import { fiscalBadge, withEnvironment } from "../../sales/pos/PosReceiptSelector";
 import { useModalBehaviour } from "../useModalBehaviour";
 
 type Device = { id: number; label: string; method: "scanner" | "manual" };
@@ -64,7 +64,10 @@ export function QuoteConvertDialog({
   useModalBehaviour(panel, () => { if (!busy) onClose(); });
 
   const needing = useMemo(() => linesNeedingDevices(quote), [quote]);
-  const receipts = context.receipt_options.filter((o) => o.enabled && o.branches.includes(quote.branch));
+  // C3b: after a 409 `environment_changed` the options say the environment the server operates now.
+  const receipts = context.receipt_options
+    .filter((o) => o.enabled && o.branches.includes(quote.branch))
+    .map((o) => (serverEnvironment === null ? o : withEnvironment(o, serverEnvironment)));
   const chosen = receipts.find((o) => o.value === receipt);
   const fiscal = chosen !== undefined && chosen.value !== "sales_note";
   const shownEnvironment = fiscal ? (serverEnvironment ?? chosen?.environment ?? "") : "";

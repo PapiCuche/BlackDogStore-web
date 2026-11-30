@@ -264,6 +264,9 @@ describe('C3b — the conversion issues in the SUNAT environment the dialog show
     expect(await screen.findByText(/El ambiente de SUNAT cambió y no se cobró nada/)).toHaveTextContent(
       'Comprobante electrónico · SUNAT');
     expect(onConverted).not.toHaveBeenCalled();
+    // Nothing on screen keeps saying BETA: the option is relabelled for the environment the server operates.
+    expect(screen.getByRole('option', { name: 'Boleta electrónica' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'Boleta electrónica · BETA' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Cobrar S\/ 100.00/ }));
     await waitFor(() => expect(onConverted).toHaveBeenCalled());
     const [first, second] = send.mock.calls;

@@ -1533,6 +1533,20 @@ def create_pos_sale(
             if new_documents_paused():
                 # C3: antes de crear la venta, como el interruptor.
                 raise PosValidationError(PAUSED)
+            from . import fiscal_config
+
+            def environment_now():
+                try:
+                    return fiscal_config.resolve_environment(company)
+                except fiscal_config.FiscalConfigError as exc:
+                    # C3b: production chosen and not usable for this company now. Fails closed with the
+                    # reason, before anything is written; never a 500 and never BETA instead. The message
+                    # names no secret by construction.
+                    raise PosValidationError(str(exc)) from None
+
+            # C3b: the environment on both sides of the credential check. The issuer checks run for the
+            # environment that is then pinned; a switch while they ran is the same 409 as any other.
+            before_credentials = environment_now()
             # FISCAL-PROD-02 (revisión de #176): también las credenciales y el par
             # de firma, ANTES de crear la venta y su correlativo. Con la emisión
             # encendida pero sin poder firmar, la caja gastaba un número que nadie
@@ -1543,14 +1557,9 @@ def create_pos_sale(
                 raise PosValidationError(str(exc)) from None
             # C3: the environment the cashier was shown. A difference is a 409 before
             # anything is written, like a price that changed.
-            from . import fiscal_config
-            try:
-                current = fiscal_config.resolve_environment(company)
-            except fiscal_config.FiscalConfigError as exc:
-                # C3b: production chosen and not usable for this company now (switched between the credential
-                # check and this line, or never usable). Fails closed with the reason, before anything is
-                # written; never a 500 and never BETA instead. The message names no secret by construction.
-                raise PosValidationError(str(exc)) from None
+            current = environment_now()
+            if current != before_credentials:
+                raise PosEnvironmentChanged(before_credentials, current)
             if expected_environment not in (None, ''):
                 if expected_environment != current:
                     raise PosEnvironmentChanged(str(expected_environment)[:16], current)

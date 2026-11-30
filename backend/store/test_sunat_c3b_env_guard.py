@@ -105,7 +105,8 @@ class TheTillIssuesInTheEnvironmentItPinnedTest(Ip1PosBase):
         self.assertFalse(Order.objects.filter(company=self.company).exists())
         self.assertFalse(FiscalDocument.objects.exists())
         self.assertEqual(self.stock(), before)
-        self.assertEqual(FiscalSeries.objects.get(pk=self.production_boleta.pk).next_number, 1)
+        # Neither environment's numbering moved: BETA's F001/B001 nor production's B900.
+        self.assertEqual(set(FiscalSeries.objects.values_list('next_number', flat=True)), {1})
 
     def test_a_series_of_another_environment_after_the_check_is_a_409_even_when_the_screen_said_nothing(self):
         before = self.stock()
@@ -131,6 +132,21 @@ class TheTillIssuesInTheEnvironmentItPinnedTest(Ip1PosBase):
             response = self.sell(expected_environment='beta')
         self.assertEqual(response.status_code, 400, response.data)
         self.assertIn('SUNAT PRODUCCIÓN no está disponible', response.data['detail'])
+        self.assert_nothing_written(before)
+
+    def test_a_switch_while_the_credentials_are_checked_is_a_409(self):
+        """The issuer checks ran for one environment; the sale would be pinned to another: refused."""
+        before = self.stock()
+        answers = iter([FiscalEnvironment.BETA, FiscalEnvironment.PRODUCTION])
+        beta_boleta = FiscalSeries.objects.get(company=self.company, series='B001')
+        # The series stays BETA, so only the check around the credentials can tell the switch.
+        with mock.patch('store.fiscal_config.resolve_credentials', return_value={}), \
+                mock.patch('store.fiscal_config.resolve_series', return_value=beta_boleta), \
+                mock.patch('store.fiscal_config.resolve_environment',
+                           side_effect=lambda *a, **k: next(answers, FiscalEnvironment.PRODUCTION)):
+            response = self.sell(expected_environment='beta')
+        self.assertEqual(response.status_code, 409, response.data)
+        self.assertEqual((response.data['code'], response.data['environment']), ('environment_changed', 'production'))
         self.assert_nothing_written(before)
 
     def test_a_retry_after_the_environment_changed_answers_the_same_sale_and_issues_nothing_new(self):
@@ -328,6 +344,38 @@ class TheConsoleSwitchesMidSaleTest(QuoteBase):
         self.assertEqual((entry.target_type, entry.target_id), ('sales_quote', str(quote['id'])))
         self.assertEqual(SalesQuote.objects.get(pk=quote['id']).status, SalesQuote.STATUS_APPROVED)
 
+    def web_sell(self, expected, key='c3b-web-000001'):
+        """The web till (`/api/admin/pos/sales/`), the one the panel's cash desk calls."""
+        return self.client.post('/api/admin/pos/sales/', self.sale_body(
+            receipt_type='boleta', expected_environment=expected, idempotency_key=key), format='json')
+
+    def test_web_till_beta_to_production(self):
+        self.start_in(FiscalEnvironment.BETA)
+        before = (self.counts(), self.numbers())
+        with _switching_series(FiscalEnvironment.PRODUCTION):
+            response = self.web_sell('beta')
+        self.assert_refused_and_audited(response, current='production', endpoint='pos_sale', before=before)
+
+    def test_web_till_production_to_beta(self):
+        self.start_in(FiscalEnvironment.PRODUCTION)
+        before = (self.counts(), self.numbers())
+        with _switching_series(FiscalEnvironment.BETA):
+            response = self.web_sell('production')
+        self.assert_refused_and_audited(response, current='beta', endpoint='pos_sale', before=before)
+
+    def test_web_till_mismatch_on_arrival_is_a_409_and_audited(self):
+        self.start_in(FiscalEnvironment.BETA)
+        before = (self.counts(), self.numbers())
+        entry = self.assert_refused_and_audited(self.web_sell('production'), current='beta', endpoint='pos_sale',
+                                                before=before)
+        self.assertEqual(entry.metadata['expected'], 'production')
+
+    def test_web_till_in_the_environment_shown_sells(self):
+        self.start_in(FiscalEnvironment.PRODUCTION)
+        response = self.web_sell('production')
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertEqual(FiscalDocument.objects.get().environment, FiscalEnvironment.PRODUCTION)
+
     def test_a_mismatch_on_arrival_is_audited_too(self):
         self.start_in(FiscalEnvironment.PRODUCTION)
         response = self.sell('beta')
@@ -349,8 +397,12 @@ class TheConsoleSwitchesMidSaleTest(QuoteBase):
 class AnotherCompanysConsoleNeverIssuesHereTest(Ip1PosBase):
     """
     Company A operates PRODUCTION. Company B (its own RUC, its own BETA series) never receives a
-    document, a number or an environment from A's console: with one Clave SOL per installation (G6)
-    B fails closed, with a clear answer, and can still record its internal sales note.
+    document, a number or an environment from A's console.
+
+    NOT a C3b isolation test in the strict sense: with one Clave SOL per installation (G6, still open)
+    B is refused by the issuer check (`resolve_credentials`) before any C3b code runs, in whatever
+    environment A operates. What it pins is that this refusal stays closed and clean (400, no secret,
+    nothing of A or B written) and that B's internal sales note keeps working.
     """
 
     def setUp(self):
@@ -454,3 +506,57 @@ class ASwitchCommittedByAnotherTransactionTest(TransactionTestCase):
 
     def test_production_to_beta(self):
         self.race(FiscalEnvironment.PRODUCTION, FiscalEnvironment.BETA)
+
+# ---------------------------------------------------------------------------
+# «Emitir» on an existing paid order (web checkout): the same pin
+# ---------------------------------------------------------------------------
+
+from store.test_sunat_production import _Base as _ProductionBase  # noqa: E402
+
+
+@override_settings(**READY)
+class IssuingAnExistingOrderIsPinnedTooTest(_ProductionBase):
+    """
+    `POST /api/admin/orders/<pk>/fiscal-document/` pins the environment after vetting the credentials;
+    a console switched before the series is reserved is a 409 that writes nothing, in both directions.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.production = self.production_series()
+
+    def issue(self, order):
+        return self.cashier.post(f'/api/admin/orders/{order.pk}/fiscal-document/')
+
+    def assert_refused(self, response, current):
+        self.assertEqual(response.status_code, 409, response.data)
+        self.assertEqual((response.data['code'], response.data['environment']), ('environment_changed', current))
+        self.assertFalse(FiscalDocument.objects.exists())
+        self.assertEqual(sorted(FiscalSeries.objects.values_list('environment', 'next_number')),
+                         [('beta', 500), ('production', 1)])
+        entry = AdminAuditLog.objects.get(action='fiscal_issue_refused', company=self.company)
+        self.assertEqual((entry.metadata['reason'], entry.metadata['endpoint']),
+                         ('environment_changed', 'order_fiscal_document'))
+        _no_secret_in(self, json.dumps(entry.metadata), str(response.data))
+
+    def test_beta_to_production(self):
+        self.go_live('beta')
+        order = self.order()
+        with _switching_series(FiscalEnvironment.PRODUCTION):
+            self.assert_refused(self.issue(order), 'production')
+
+    def test_production_to_beta(self):
+        self.go_live('production')
+        order = self.order()
+        with _switching_series(FiscalEnvironment.BETA):
+            self.assert_refused(self.issue(order), 'beta')
+
+    def test_without_a_switch_it_issues_in_the_pinned_environment_once(self):
+        self.go_live('production')
+        order = self.order()
+        first = self.issue(order)
+        self.assertEqual(first.status_code, 201, first.data)
+        again = self.issue(order)
+        self.assertIn(again.status_code, (200, 201), again.data)
+        self.assertEqual(again.data['id'], first.data['id'])
+        self.assertEqual(FiscalDocument.objects.get().environment, FiscalEnvironment.PRODUCTION)
