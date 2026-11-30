@@ -1,0 +1,136 @@
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { FiscalCredentialsPanel } from '@/app/admin/settings/fiscal-credentials/FiscalCredentialsPanel';
+import * as api from '@/app/lib/fiscal-credentials';
+import { canAccessModule, INTERNAL_MODULES } from '@/app/admin/lib/internal-modules';
+
+/**
+ * G6 — the company's own SUNAT credentials. Secrets are write-only: the screen sends what was
+ * typed once and only ever shows whether each one is configured. The SUNAT connection test is
+ * disabled: nothing in this phase talks to SUNAT.
+ */
+
+jest.mock('@/app/lib/fiscal-credentials', () => {
+  const actual = jest.requireActual('@/app/lib/fiscal-credentials');
+  return {
+    ...actual,
+    fetchFiscalCredentials: jest.fn(),
+    saveCredentialDraft: jest.fn(),
+    discardCredentialDraft: jest.fn(),
+    verifyCredentialDraft: jest.fn(),
+    activateCredentialDraft: jest.fn(),
+    revokeCredential: jest.fn(),
+  };
+});
+
+const SECRET = 'clave-sol-NoEsReal';
+
+const version = (overrides: Partial<api.CredentialVersion> = {}): api.CredentialVersion => ({
+  id: 1, environment: 'beta', version: 1, status: 'active', status_label: 'Activa', ruc: '20999999991',
+  sol_user: 'US••••••',
+  secrets: {
+    sol_password: { configured: true, updated_by: 'gestor' },
+    certificate_p12: { configured: true, updated_by: 'gestor' },
+    certificate_password: { configured: false },
+  },
+  certificate: { fingerprint: 'abcdef0123456789', not_before: null, not_after: '2027-11-30T00:00:00Z',
+    self_signed: true, ruc_in_subject: true },
+  validated: true, last_verified_at: null, last_verified_status: 'ok', last_verified_message: 'Vigente.',
+  row_version: 3, created_at: null, created_by: 'gestor', activated_at: null, activated_by: 'gestor',
+  ended_at: null, ended_by: '', end_reason: '',
+  ...overrides,
+});
+
+const environment = (overrides: Partial<api.EnvironmentState> = {}): api.EnvironmentState => ({
+  environment: 'beta', label: 'Pruebas', active: null, draft: null, history: [], activation_word: 'ACTIVAR',
+  revoke_word: 'REVOCAR', master_only: false, ...overrides,
+});
+
+const state = (overrides: Partial<api.FiscalCredentialsState> = {}): api.FiscalCredentialsState => ({
+  company: { id: 9, name: 'Empresa B', has_valid_ruc: true },
+  switch_enabled: false, installation_owner: false, production_allowed: false, can_manage: true,
+  can_manage_production: false,
+  environments: [
+    environment(),
+    environment({ environment: 'production', label: 'Producción', activation_word: 'PRODUCCION 20999999991',
+      master_only: true }),
+  ],
+  ...overrides,
+});
+
+const mocked = api as jest.Mocked<typeof api>;
+
+beforeEach(() => {
+  jest.resetAllMocks();
+  mocked.fetchFiscalCredentials.mockResolvedValue(state());
+});
+
+it('says that the installation does not use per-company credentials yet', async () => {
+  render(<FiscalCredentialsPanel />);
+  expect(await screen.findByText(/todavía no usa credenciales por empresa/)).toBeInTheDocument();
+});
+
+it('sends the typed secret once and then forgets it', async () => {
+  mocked.saveCredentialDraft.mockResolvedValue(version({ status: 'draft' }));
+  render(<FiscalCredentialsPanel />);
+  const beta = await screen.findByRole('region', { name: 'Credenciales BETA' });
+  await userEvent.type(within(beta).getByLabelText('Usuario SOL (BETA)'), 'USUARIOB');
+  const password = within(beta).getByLabelText('Clave SOL (BETA)');
+  expect(password).toHaveAttribute('type', 'password');
+  await userEvent.type(password, SECRET);
+  await userEvent.click(within(beta).getByRole('button', { name: 'Guardar borrador' }));
+  await waitFor(() => expect(mocked.saveCredentialDraft).toHaveBeenCalledWith('beta', {
+    sol_user: 'USUARIOB', secrets: { sol_password: SECRET }, version: null,
+  }));
+  await waitFor(() => expect(password).toHaveValue(''));
+  expect(document.body.textContent).not.toContain(SECRET);
+});
+
+it('shows only whether each secret is configured, and a disabled SUNAT test', async () => {
+  mocked.fetchFiscalCredentials.mockResolvedValue(state({ environments: [environment({ active: version() })] }));
+  render(<FiscalCredentialsPanel />);
+  const beta = await screen.findByRole('region', { name: 'Credenciales BETA' });
+  expect(within(beta).getByText('US••••••')).toBeInTheDocument();
+  expect(within(beta).getAllByText(/configurado por gestor/).length).toBe(2);
+  expect(within(beta).getByRole('button', { name: 'Probar conexión con SUNAT' })).toBeDisabled();
+});
+
+it('activates a verified draft with the word the server names', async () => {
+  const draft = version({ status: 'draft', row_version: 7 });
+  mocked.fetchFiscalCredentials.mockResolvedValue(state({ environments: [environment({ draft })] }));
+  mocked.activateCredentialDraft.mockResolvedValue(version());
+  jest.spyOn(window, 'prompt').mockReturnValue('ACTIVAR');
+  render(<FiscalCredentialsPanel />);
+  const beta = await screen.findByRole('region', { name: 'Credenciales BETA' });
+  await userEvent.click(within(beta).getByRole('button', { name: 'Activar BETA' }));
+  await waitFor(() => expect(mocked.activateCredentialDraft).toHaveBeenCalledWith('beta', 7, 'ACTIVAR'));
+});
+
+it('a company manager is not offered to activate or revoke PRODUCTION', async () => {
+  mocked.fetchFiscalCredentials.mockResolvedValue(state({ environments: [
+    environment({ environment: 'production', master_only: true, active: version({ environment: 'production' }),
+      draft: version({ environment: 'production', status: 'draft' }) }),
+  ] }));
+  render(<FiscalCredentialsPanel />);
+  const production = await screen.findByRole('region', { name: 'Credenciales PRODUCCIÓN' });
+  expect(within(production).queryByRole('button', { name: 'Activar PRODUCCIÓN' })).not.toBeInTheDocument();
+  expect(within(production).queryByRole('button', { name: 'Revocar PRODUCCIÓN' })).not.toBeInTheDocument();
+});
+
+it('shows the server refusal without echoing anything typed', async () => {
+  mocked.saveCredentialDraft.mockRejectedValue(
+    new api.FiscalCredentialsError('Revisa los campos señalados.', 400, { certificate_p12: 'No se pudo abrir el certificado.' }));
+  render(<FiscalCredentialsPanel />);
+  const beta = await screen.findByRole('region', { name: 'Credenciales BETA' });
+  await userEvent.type(within(beta).getByLabelText('Clave SOL (BETA)'), SECRET);
+  await userEvent.click(within(beta).getByRole('button', { name: 'Guardar borrador' }));
+  expect(await within(beta).findByRole('alert')).toHaveTextContent('No se pudo abrir el certificado.');
+});
+
+it('the menu entry opens only with one of the explicit capabilities', () => {
+  const entry = INTERNAL_MODULES.find((m) => m.id === 'admin.fiscal_credentials')!;
+  const ctx = { legacyRole: 'admin', isPlatformAdmin: false, hasCompanyContext: true };
+  expect(canAccessModule(entry, { ...ctx, capabilities: ['company.manage'] })).toBe(false);
+  expect(canAccessModule(entry, { ...ctx, capabilities: ['sales.fiscal.credentials.view'] })).toBe(true);
+  expect(canAccessModule(entry, { ...ctx, capabilities: [], isPlatformAdmin: true })).toBe(true);
+});

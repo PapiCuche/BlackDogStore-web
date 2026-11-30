@@ -912,6 +912,17 @@ export const INTERNAL_MODULES: InternalModule[] = [
     platformAdminOnly: true,
     status: "implemented",
   },
+  {
+    id: "admin.fiscal_credentials",
+    group: "administration",
+    label: "Credenciales SUNAT",
+    description: "La Clave SOL y el certificado propios de la empresa, con su historial.",
+    href: "/admin/settings/fiscal-credentials",
+    // G6. Concesión explícita (`sales.fiscal.credentials.*`): ningún rol la trae por defecto,
+    // así que al inicio sólo la ve el master. El servidor decide cada petición.
+    anyCapabilities: ["sales.fiscal.credentials.view", "sales.fiscal.credentials.manage"],
+    status: "implemented",
+  },
 ];
 
 // ---------------------------------------------------------------------------
