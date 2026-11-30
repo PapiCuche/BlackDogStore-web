@@ -12,17 +12,20 @@ confirmó quien cobra. No activa nada: `FISCAL_PRODUCTION_ENABLED` sigue apagado
   `environment_changed` y no escribe nada: ni venta, ni número, ni stock. Antes, sin `expected_environment`, el
   documento salía en el ambiente de la serie que tocara.
 - Un ambiente que el servidor no puede decidir (producción elegida y no disponible) es una negativa clara (400), no un 500.
+  Un cambio mientras se revisan las credenciales también es 409: el ambiente se lee antes y después.
+- «Emitir» sobre un pedido ya pagado (`POST admin/orders/<id>/fiscal-document/`) fija el ambiente igual: un cambio antes de
+  reservar la serie es 409 auditado. Esa pantalla todavía no muestra ni manda el ambiente (decisión pendiente).
 - La conversión de cotizaciones manda `expected_environment` y sigue las reglas de la caja; en producción, una conversión
   con comprobante que no lo dice se niega.
 - Cada negativa por ambiente queda en la bitácora de la empresa (`fiscal_issue_refused`, motivo `environment_changed`),
   sin secretos.
-- La caja y el diálogo de conversión muestran el ambiente nuevo y cobran sólo si se vuelve a pulsar, con la misma clave.
+- La caja y el diálogo de conversión muestran el ambiente nuevo (también en el texto de cada opción) y cobran sólo si se
+  vuelve a pulsar, con la misma clave.
 - Se mantiene: un reintento con la misma clave devuelve la venta ya hecha, sin otro documento; numeración propia por
   ambiente; otra empresa no recibe documento ni número de la consola ajena (con una sola Clave SOL, falla cerrado).
-- Pruebas: `store/test_sunat_c3b_env_guard.py` (23, con una carrera real de dos conexiones en PostgreSQL en ambos
-  sentidos); frontend `pos-environment-changed.test.ts` y `sales-quotes.test.tsx`.
-- Queda para la siguiente parte de C3b: envío programado y Resumen Diario con alertas. Fuera: «Emitir» desde el detalle
-  de un pedido ya pagado (no manda ambiente), #467, G6 y `AddressTypeCode`.
+- Pruebas: `store/test_sunat_c3b_env_guard.py` (31, con una carrera real de dos conexiones en PostgreSQL en ambos
+  sentidos, en la caja web y en la v1); frontend `pos-environment-changed.test.ts` y `sales-quotes.test.tsx`.
+- Queda para la siguiente parte de C3b: envío programado y Resumen Diario con alertas. Fuera: #467, G6 y `AddressTypeCode`.
 
 ## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 8 · PR #473 abierto, sin fusionar ni desplegar · sin migraciones
 

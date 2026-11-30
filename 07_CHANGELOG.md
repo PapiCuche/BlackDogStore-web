@@ -8,9 +8,12 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
 **Changed**
 - Caja: el ambiente de SUNAT se fija al empezar el cobro y el comprobante sólo sale en ése. Un cambio de la consola en
   cualquier sentido antes del documento responde 409 `environment_changed` sin escribir nada.
-- Caja: un ambiente que no se puede decidir es un 400 con el motivo, no un 500.
+- Caja: un ambiente que no se puede decidir es un 400 con el motivo, no un 500; un cambio mientras se revisan las
+  credenciales es 409.
+- «Emitir» sobre un pedido pagado: fija el ambiente tras revisar las credenciales; un cambio antes de la serie es 409.
 - Conversión de cotizaciones: manda `expected_environment`, con las reglas de la caja; en producción, sin él, se niega.
-- Caja y diálogo de conversión: ante el 409 muestran el ambiente nuevo y cobran sólo si se vuelve a pulsar.
+- Caja y diálogo de conversión: ante el 409 muestran el ambiente nuevo, también en el texto de cada opción, y cobran
+  sólo si se vuelve a pulsar.
 
 **Added**
 - Bitácora `fiscal_issue_refused` (motivo `environment_changed`) en cada negativa por ambiente, con la empresa.
