@@ -621,8 +621,13 @@ class FiscalSecurityReviewTest(_Base):
             currency='PEN', taxable_amount=Decimal('100.00'), tax_amount=Decimal('18.00'),
             total=Decimal('118.00'), tax_rate=Decimal('0.18'), status=FiscalDocumentStatus.GENERATED)
         self.go_live('production')
-        # «Emitir» finds the BETA document of this sale: it is not signed in production.
+        # «Emitir» finds the BETA document of this sale: it is not signed in production. A screen that shows
+        # production is told the document is of another environment (C3b D1, 409); a bare «Firmar» meets the
+        # signing guard (400). Neither signs.
         response = self.cashier.post(f'/api/admin/orders/{order.pk}/fiscal-document/', self.shown(), format='json')
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT, response.data)
+        self.assertEqual((response.data['code'], response.data['environment']), ('environment_changed', 'beta'))
+        response = self.cashier.post(f'/api/admin/orders/{order.pk}/fiscal-document/')
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.data)
         self.assertIn('no se firma en otro ambiente', response.data['detail'])
         beta.refresh_from_db()
