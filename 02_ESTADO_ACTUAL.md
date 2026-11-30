@@ -3,6 +3,27 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-11-30 — SUNAT C3b, primera parte: guardas de ambiente · PR abierto, sin fusionar ni desplegar · sin migraciones
+
+Una venta de caja o una conversión de cotización no emite nunca un comprobante en un ambiente de SUNAT distinto del que
+confirmó quien cobra. No activa nada: `FISCAL_PRODUCTION_ENABLED` sigue apagado y la consola sigue en BETA.
+- La caja **fija** el ambiente al empezar el cobro y el comprobante sale en ése o no sale. Un cambio de la consola en
+  cualquier sentido (BETA→PRODUCCIÓN o PRODUCCIÓN→BETA) entre la confirmación y el documento responde 409
+  `environment_changed` y no escribe nada: ni venta, ni número, ni stock. Antes, sin `expected_environment`, el
+  documento salía en el ambiente de la serie que tocara.
+- Un ambiente que el servidor no puede decidir (producción elegida y no disponible) es una negativa clara (400), no un 500.
+- La conversión de cotizaciones manda `expected_environment` y sigue las reglas de la caja; en producción, una conversión
+  con comprobante que no lo dice se niega.
+- Cada negativa por ambiente queda en la bitácora de la empresa (`fiscal_issue_refused`, motivo `environment_changed`),
+  sin secretos.
+- La caja y el diálogo de conversión muestran el ambiente nuevo y cobran sólo si se vuelve a pulsar, con la misma clave.
+- Se mantiene: un reintento con la misma clave devuelve la venta ya hecha, sin otro documento; numeración propia por
+  ambiente; otra empresa no recibe documento ni número de la consola ajena (con una sola Clave SOL, falla cerrado).
+- Pruebas: `store/test_sunat_c3b_env_guard.py` (23, con una carrera real de dos conexiones en PostgreSQL en ambos
+  sentidos); frontend `pos-environment-changed.test.ts` y `sales-quotes.test.tsx`.
+- Queda para la siguiente parte de C3b: envío programado y Resumen Diario con alertas. Fuera: «Emitir» desde el detalle
+  de un pedido ya pagado (no manda ambiente), #467, G6 y `AddressTypeCode`.
+
 ## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 8 · PR #473 abierto, sin fusionar ni desplegar · sin migraciones
 
 Pruebas de punta a punta de la parte de pago (`frontend/e2e/trade-in.spec.ts`, Playwright, sin simulaciones). La

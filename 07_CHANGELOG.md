@@ -3,6 +3,19 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-11-30 — SUNAT C3b, primera parte: guardas de ambiente en caja y cotizaciones (sin fusionar ni desplegar)
+
+**Changed**
+- Caja: el ambiente de SUNAT se fija al empezar el cobro y el comprobante sólo sale en ése. Un cambio de la consola en
+  cualquier sentido antes del documento responde 409 `environment_changed` sin escribir nada.
+- Caja: un ambiente que no se puede decidir es un 400 con el motivo, no un 500.
+- Conversión de cotizaciones: manda `expected_environment`, con las reglas de la caja; en producción, sin él, se niega.
+- Caja y diálogo de conversión: ante el 409 muestran el ambiente nuevo y cobran sólo si se vuelve a pulsar.
+
+**Added**
+- Bitácora `fiscal_issue_refused` (motivo `environment_changed`) en cada negativa por ambiente, con la empresa.
+- `store/test_sunat_c3b_env_guard.py`, con una carrera real de dos conexiones en ambos sentidos.
+
 ## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 8: pruebas de punta a punta (#473, sin fusionar ni desplegar)
 
 **Added**
