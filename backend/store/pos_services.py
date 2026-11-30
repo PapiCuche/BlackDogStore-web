@@ -1562,7 +1562,8 @@ def create_pos_sale(
                 raise PosEnvironmentChanged(before_credentials, current)
             if expected_environment not in (None, ''):
                 if expected_environment != current:
-                    raise PosEnvironmentChanged(str(expected_environment)[:16], current)
+                    from .fiscal_services import environment_word
+                    raise PosEnvironmentChanged(environment_word(expected_environment), current)
             elif environment_required and current == fiscal_config.FiscalEnvironment.PRODUCTION:
                 # A till that does not say which environment it showed (an old tab, the
                 # mobile POS) never issues a REAL receipt by default (review of #468).

@@ -260,13 +260,19 @@ def document_payload(document: FiscalDocument) -> dict:
     }
 
 
-def _environment_refused(request, company, order, expected, current):
-    """C3b: 409 `environment_changed`, audited with the company. Only environment names: no secret."""
-    audit_refusal(request, company, action='fiscal_issue_refused', reason='environment_changed',
-                  endpoint='order_fiscal_document', detail=f'{expected or "-"} -> {current}',
+def _environment_refused(request, company, order, expected, current, *, reason='environment_changed'):
+    """
+    C3b: 409 `environment_changed`, audited with the company. Only environment names, whitelisted (a client-supplied
+    value is never echoed): no secret. `reason` tells the audit apart a missing environment from a different one.
+    """
+    from .fiscal_services import environment_word
+
+    shown = environment_word(expected) if expected else ''
+    audit_refusal(request, company, action='fiscal_issue_refused', reason=reason,
+                  endpoint='order_fiscal_document', detail=f'{shown or "-"} -> {current}',
                   target_type='order', target_id=order.pk)
     return Response({
-        'detail': (f'El ambiente de SUNAT no es el que se mostró (se mostró «{expected or "ninguno"}» y ahora es '
+        'detail': (f'El ambiente de SUNAT no es el que se mostró (se mostró «{shown or "ninguno"}» y es '
                    f'«{current}»). No se emitió nada: revisa el ambiente y vuelve a emitir.'),
         'code': 'environment_changed', 'environment': current,
     }, status=status.HTTP_409_CONFLICT)
@@ -352,15 +358,22 @@ class AdminOrderFiscalDocumentView(APIView):
         # PRODUCTION, only with the explicit confirmation of a real emission. An existing one (signing it, a
         # retry) keeps its identity and asks nothing: it already has its environment and its number.
         data = request.data if isinstance(request.data, dict) else {}
-        creating = not original_fiscal_documents(order).exclude(status=FiscalDocumentStatus.REJECTED).exists()
-        if creating:
-            expected = data.get('expected_environment')
+        expected = data.get('expected_environment')
+        existing = (original_fiscal_documents(order).exclude(status=FiscalDocumentStatus.REJECTED)
+                    .order_by('-pk').first())
+        if existing is not None and expected not in (None, '') and expected != existing.environment:
+            # The screen showed one environment and the sale already has a document of another (created meanwhile
+            # by somebody else): it is not signed under this person's click (review 2 of #476).
+            return _environment_refused(request, company, order, expected, existing.environment)
+        if existing is None:
             if expected in (None, ''):
+                # In BETA an old tab or the mobile app may still not say it: the server pins BETA and re-checks it
+                # against the series, so it never becomes production. In PRODUCTION it is refused: never «whatever
+                # the server operates» for a real receipt (no silent upgrade).
                 if pinned == FiscalEnvironment.PRODUCTION:
-                    # Never «whatever the server operates» for a real receipt (no silent upgrade).
-                    return _environment_refused(request, company, order, '', pinned)
+                    return _environment_refused(request, company, order, '', pinned, reason='environment_missing')
             elif expected != pinned:
-                return _environment_refused(request, company, order, str(expected)[:16], pinned)
+                return _environment_refused(request, company, order, expected, pinned)
             if pinned == FiscalEnvironment.PRODUCTION and data.get('confirm_real_emission') is not True:
                 audit_refusal(request, company, action='fiscal_issue_refused', reason='production_not_confirmed',
                               endpoint='order_fiscal_document', target_type='order', target_id=order.pk)

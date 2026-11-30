@@ -159,11 +159,21 @@ jobs:
       # receipts exist) and deactivates the first pass's companies.
       - name: Run the fiscal environment spec (Chromium)
         working-directory: frontend
+        # The seed's `manage.py shell` runs the console's services too: the same dead proxy, local calls exempt.
+        env:
+          HTTPS_PROXY: "http://127.0.0.1:9"
+          HTTP_PROXY: "http://127.0.0.1:9"
+          NO_PROXY: "localhost,127.0.0.1"
         run: npx playwright test e2e/fiscal-env.spec.ts --reporter=list --trace=retain-on-failure --output=test-results/chromium
 
       - name: Run the fiscal environment spec (WebKit)
         if: ${{ !cancelled() }}
         working-directory: frontend
+        # The seed's `manage.py shell` runs the console's services too: the same dead proxy, local calls exempt.
+        env:
+          HTTPS_PROXY: "http://127.0.0.1:9"
+          HTTP_PROXY: "http://127.0.0.1:9"
+          NO_PROXY: "localhost,127.0.0.1"
         run: npx playwright test e2e/fiscal-env.spec.ts --reporter=list --trace=retain-on-failure --browser=webkit --output=test-results/webkit
 
       - name: Server logs

@@ -67,7 +67,8 @@ export async function fetchFiscalDocument(
  * emitir ahora. Sólo lectura: no reserva número ni devuelve secretos. El servidor vuelve a decidir al emitir.
  */
 export type FiscalIssueContext = {
-  company: { name: string; tax_id: string };
+  /** `legal_name`: la razón social, el emisor ante SUNAT; `name`, el nombre comercial. */
+  company: { name: string; legal_name: string; tax_id: string };
   /** `beta` · `production` · `production_unavailable` · vacío. */
   environment: string;
   environment_label: string;

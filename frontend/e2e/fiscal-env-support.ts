@@ -156,7 +156,12 @@ with transaction.atomic():
     order_a = paid_web_order(a, branch_a, product_a)
     order_b = paid_web_order(b, branch_b, product_b)
 
-# The installation's SUNAT console, ACTIVE in BETA, through the console's own services.
+# The installation's SUNAT console, ACTIVE in BETA, through the console's own services. A previous run may have left
+# it in PRODUCCIÓN (its afterAll did not run): the switch back is what the spec's own switches write, so that the
+# console's guard («no se vuelve a BETA con comprobantes de producción») is not what greets the next run.
+if active is not None and active.public.get('environment') != 'beta':
+    active.public = {**active.public, 'environment': 'beta'}
+    active.save(update_fields=['public'])
 master = User.objects.create_superuser(data['prefix'] + '_master', '', password)
 provider = registry.get('sunat')
 current = service.row('sunat', None, 'draft')

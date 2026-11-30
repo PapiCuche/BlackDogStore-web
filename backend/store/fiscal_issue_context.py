@@ -28,7 +28,9 @@ LABEL = {
 
 
 def issue_context(company, order) -> dict:
-    from .fiscal_services import RECEIPT_TYPE_TO_DOCUMENT_TYPE, original_fiscal_documents
+    from .fiscal_services import (
+        RECEIPT_TYPE_TO_DOCUMENT_TYPE, FiscalError, _refuse_rehearsal_payment, original_fiscal_documents,
+    )
     from .models import FiscalDocumentType
 
     problems: list[str] = []
@@ -61,14 +63,22 @@ def issue_context(company, order) -> dict:
         except fiscal_config.FiscalConfigError as exc:
             problems.append(str(exc))
         try:
-            fiscal_config.resolve_credentials(company, signing=True)   # the result is never kept nor returned
+            if fiscal_config.fiscal_enabled():                         # «disabled» is said once, above
+                fiscal_config.resolve_credentials(company, signing=True)   # never kept nor returned
         except fiscal_config.FiscalConfigError as exc:
             problems.append(str(exc))
+        try:
+            _refuse_rehearsal_payment(order, environment)            # H-11: a test payment is no real sale
+        except FiscalError as exc:
+            problems.append(str(exc))
+    problems = list(dict.fromkeys(problems))                         # the same reason once
 
     existing = original_fiscal_documents(order).exclude(
         status=FiscalDocumentStatus.REJECTED).order_by('-pk').first()
     return {
-        'company': {'name': company.name, 'tax_id': company.tax_id or ''},
+        # The issuer before SUNAT is the legal name (razón social); the trade name helps recognise it.
+        'company': {'name': company.name, 'legal_name': company.legal_name or company.name,
+                    'tax_id': company.tax_id or ''},
         'environment': environment,
         'environment_label': LABEL.get(environment, ''),
         'environment_notice': NOTICE.get(environment, ''),

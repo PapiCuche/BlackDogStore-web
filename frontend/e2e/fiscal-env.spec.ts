@@ -169,11 +169,22 @@ test.describe("SUNAT C3b · el ambiente confirmado", () => {
       expect(estadoFiscal().quotes[String(s.quote.id)], "la cotización no se tocó").toBe("approved");
       await expect(dialog.getByText(s.now, { exact: true })).toBeVisible();
 
+      const sent = page.waitForRequest((r) => r.method() === "POST" && /\/convert\/?$/.test(new URL(r.url()).pathname));
       await dialog.getByRole("button", { name: new RegExp(`Cobrar S/ ${PRICE}`) }).click();
       await expect(dialog).toBeHidden({ timeout: 40_000 });
       const after = estadoFiscal();
       expect(after.quotes[String(s.quote.id)]).toBe("converted");
       expect(after.documents.at(-1)?.environment).toBe(s.switchTo);
+
+      // The same conversion again with the same key (a lost answer), whatever the console says now: the same sale.
+      const request = await sent;
+      expect(ambiente(s.start)).toBe(s.start);
+      const retry = await call<{ sale: { order_id: number } }>(api("cashier"), "POST",
+        `/admin/sales/quotes/${s.quote.id}/convert/`, request.postDataJSON(),
+        { "Idempotency-Key": (await request.allHeaders())["idempotency-key"] });
+      expect(retry.status).toBe(200);
+      expect(retry.body.sale.order_id).toBe(after.documents.at(-1)?.order);
+      expect(estadoFiscal().documents).toEqual(after.documents);
     }
     await page.close();
   });
@@ -189,6 +200,7 @@ test.describe("SUNAT C3b · el ambiente confirmado", () => {
     expect(ambiente("production")).toBe("production");
     await page.goto(`/admin/orders/${seed.a.order}`, { waitUntil: "domcontentloaded" });
     await expect(panel).toBeVisible({ timeout: 90_000 });
+    await expect(panel).toContainText(`${COMPANY_A.toUpperCase()} SAC`);    // the legal name, the issuer
     await expect(panel).toContainText(COMPANY_A);
     await expect(panel).toContainText(seed.rucA);
     await expect(panel).toContainText("PRODUCCIÓN");
@@ -198,6 +210,7 @@ test.describe("SUNAT C3b · el ambiente confirmado", () => {
     await panel.getByRole("checkbox", { name: /Confirmo la emisión REAL ante SUNAT/ }).check();
     await expect(prepare).toBeEnabled();
     const numbers = estadoFiscal().numbers;
+    const refusals = estadoFiscal().refusals;
     expect(ambiente("beta")).toBe("beta");
     await prepare.click();
     await expect(page.getByText(/El ambiente de SUNAT cambió y no se emitió nada: ahora es BETA/)).toBeVisible({ timeout: 30_000 });
@@ -213,6 +226,7 @@ test.describe("SUNAT C3b · el ambiente confirmado", () => {
     await expect(prepare, "la emisión real se vuelve a confirmar").toBeDisabled();
     expect(order()).toEqual(intact);
     expect(estadoFiscal().numbers).toEqual(numbers);
+    expect(estadoFiscal().refusals, "las dos negativas quedan en la bitácora de A").toBe(refusals + 2);
 
     // Confirmed in the environment shown: one real document.
     await panel.getByRole("checkbox", { name: /Confirmo la emisión REAL ante SUNAT/ }).check();
@@ -250,14 +264,20 @@ test.describe("SUNAT C3b · el ambiente confirmado", () => {
     await expect(panel).not.toContainText(seed.rucA);
     await expect(panel).toContainText(seed.rucB);
     await expect(panel.locator("li").first()).toBeVisible();
-    // Nor through the API, in either environment, and no sale is left behind.
-    for (const expected of ["beta", "production"]) {
-      const sale = await call(api("other"), "POST", `/admin/pos/sales/?company=${seed.b.company}`, {
-        branch: seed.b.branch, items: [{ product: seed.b.product, quantity: 1 }], payment_method: "cash",
-        amount_received: "100.00", idempotency_key: `qafe-b-${expected}-${Date.now()}`, terms_confirmed: true,
-        receipt_type: "boleta", expected_environment: expected,
-      });
-      expect(sale.status, JSON.stringify(sale.body)).toBe(400);
+    // Nor through the API, whatever A's console operates and whatever B says it saw; no sale is left behind.
+    for (const mode of ["beta", "production"] as const) {
+      expect(ambiente(mode)).toBe(mode);
+      const context = await call<{ can_issue: boolean }>(api("other"), "GET", `/admin/orders/${seed.b.order}/fiscal-document/context/`);
+      expect(context.status).toBe(200);
+      expect(context.body.can_issue, `B no emite con la consola de A en ${mode}`).toBe(false);
+      for (const expected of ["beta", "production"]) {
+        const sale = await call(api("other"), "POST", `/admin/pos/sales/?company=${seed.b.company}`, {
+          branch: seed.b.branch, items: [{ product: seed.b.product, quantity: 1 }], payment_method: "cash",
+          amount_received: "100.00", idempotency_key: `qafe-b-${mode}-${expected}-${Date.now()}`, terms_confirmed: true,
+          receipt_type: "boleta", expected_environment: expected,
+        });
+        expect(sale.status, JSON.stringify(sale.body)).toBe(400);
+      }
     }
     const after = estadoFiscal();
     expect(after.otherOrders).toBe(0);

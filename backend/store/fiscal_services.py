@@ -56,7 +56,7 @@ from .fiscal.data import (
 from .fiscal.provider import ProviderOutcome, ProviderResult
 from .models import (
     FISCAL_NOTE_TYPES, FISCAL_ORIGINAL_TYPES, DiscountSource,
-    FiscalDocument, FiscalDocumentStatus, FiscalDocumentType, FiscalSeries,
+    FiscalDocument, FiscalDocumentStatus, FiscalDocumentType, FiscalEnvironment, FiscalSeries,
     FiscalSubmissionAttempt, Order,
 )
 
@@ -102,6 +102,11 @@ UNCERTAIN_ATTEMPT_RESULTS = frozenset({
 
 class FiscalError(Exception):
     """Una venta que no puede convertirse en comprobante. Las vistas dan 400."""
+
+
+def environment_word(value) -> str:
+    """A client-supplied environment, as it may be echoed or audited: one of the known names, or «?»."""
+    return value if value in (FiscalEnvironment.BETA, FiscalEnvironment.PRODUCTION) else '?'
 
 
 class FiscalEnvironmentChanged(FiscalError):
@@ -663,7 +668,7 @@ def get_or_create_fiscal_document(order: Order, *, expected_environment: str | N
     # C3: el ambiente que se mostró a quien vende. Si el modo cambió entre la
     # comprobación y la serie, no se reserva nada (revisión de #468).
     if expected_environment is not None and series.environment != expected_environment:
-        raise FiscalEnvironmentChanged(str(expected_environment)[:16], series.environment)
+        raise FiscalEnvironmentChanged(environment_word(expected_environment), series.environment)
 
     # Antes de reservar el número: un cobro de pruebas no es una venta (H-11).
     _refuse_rehearsal_payment(order, series.environment)

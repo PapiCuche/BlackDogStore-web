@@ -59,7 +59,7 @@ it.each(['factura', 'boleta'] as const)('offers preparing a %s when there is non
 describe('SUNAT C3b · D1 — «Preparar» shows what it would issue and confirms a real emission', () => {
   function context(environment: 'beta' | 'production', extra: Record<string, unknown> = {}) {
     return {
-      company: { name: 'Empresa Emisora SAC', tax_id: '20100066603' },
+      company: { name: 'Emisora', legal_name: 'Empresa Emisora SAC', tax_id: '20100066603' },
       environment,
       environment_label: environment === 'production' ? 'PRODUCCIÓN' : 'BETA',
       environment_notice: environment === 'production'
@@ -138,4 +138,27 @@ describe('SUNAT C3b · D1 — «Preparar» shows what it would issue and confirm
     expect(screen.getByRole('button', { name: 'Preparar factura' })).toBeDisabled();
     expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
   });
+});
+
+it('a document prepared meanwhile by somebody else is shown instead of a dead button', async () => {
+  let documentAsks = 0;
+  jest.mocked(fetchWithAuth).mockImplementation(async (url: RequestInfo | URL) => {
+    const path = String(url);
+    if (path.endsWith('/fiscal-document/context/')) {
+      return { ok: true, status: 200, json: async () => ({
+        company: { name: 'Emisora', legal_name: 'Empresa Emisora SAC', tax_id: '20100066603' }, environment: 'production',
+        environment_label: 'PRODUCCIÓN', environment_notice: '', document_type: '01', document_label: 'Factura electrónica',
+        series: 'F001', can_issue: false, requires_confirmation: true, problems: [],
+        document: { id: 9, identifier: 'F001-4', environment: 'production' } }) } as Response;
+    }
+    documentAsks += 1;
+    return documentAsks === 1
+      ? { ok: false, status: 404, json: async () => ({ detail: 'Sin comprobante.' }) } as Response
+      : { ok: true, status: 200, json: async () => ({ id: 9, identifier: 'F001-4', status: 'signed', status_label: 'Firmado',
+          environment_label: 'PRODUCCIÓN', currency: 'PEN', total: '118.00', has_xml: true, can_submit: false,
+          can_retry: false, can_download_pdf: false }) } as Response;
+  });
+  render(<FiscalDocumentPanel orderId={1} isPaid receiptType="factura" canIssue />);
+  expect(await screen.findByText('F001-4')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Preparar factura' })).not.toBeInTheDocument();
 });

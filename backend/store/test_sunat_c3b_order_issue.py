@@ -51,7 +51,8 @@ class TheScreenIsToldWhatAnEmissionWouldBeTest(_IssueBase):
         response = self.context(order)
         self.assertEqual(response.status_code, 200, response.content)
         body = response.json()
-        self.assertEqual(body['company'], {'name': 'Empresa Producción', 'tax_id': '20100066603'})
+        self.assertEqual(body['company'], {'name': 'Empresa Producción', 'legal_name': 'EMPRESA PROD SAC',
+                                           'tax_id': '20100066603'})
         self.assertEqual((body['environment'], body['document_type'], body['document_label'], body['series']),
                          ('beta', '01', 'Factura electrónica', 'F001'))
         self.assertTrue(body['can_issue'])
@@ -194,3 +195,74 @@ class IssuingConfirmsTheEnvironmentTest(_IssueBase):
         self.issue(order, expected_environment='beta')
         order.refresh_from_db()
         self.assertEqual((order.status, order.paid, order.total, order.items.count()), before)
+
+
+class SecondReviewTest(_IssueBase):
+    """Review 2 of #476: an existing document of another environment, the legal name, branches, echoes, H-11."""
+
+    def test_a_document_of_another_environment_created_meanwhile_is_not_signed_under_this_click(self):
+        self.production_series()
+        self.go_live('production')
+        order = self.order()
+        first = self.issue(order, expected_environment='production', confirm_real_emission=True)
+        self.assertEqual(first.status_code, 201, first.data)
+        stale = self.issue(order, expected_environment='beta')        # a screen that still showed BETA
+        self.assertEqual(stale.status_code, 409, stale.data)
+        self.assertEqual((stale.data['code'], stale.data['environment']), ('environment_changed', 'production'))
+        self.assertEqual(FiscalDocument.objects.count(), 1)
+
+    def test_the_issuer_is_shown_with_its_legal_name(self):
+        self.go_live('beta')
+        body = self.context(self.order()).json()
+        self.assertEqual(body['company']['legal_name'], 'EMPRESA PROD SAC')
+
+    def test_a_user_of_another_branch_does_not_see_the_context(self):
+        from rest_framework.test import APIClient
+        from store.tests import _saas_branch
+
+        self.go_live('beta')
+        order = self.order()
+        elsewhere = _saas_branch(self.company, 'Otra sucursal')
+        user, _ = _p2d_member(self.company, 'otra_sucursal', ['company.view', 'sales.fiscal.view',
+                                                                'sales.fiscal.issue'], branches=[elsewhere])
+        client = APIClient()
+        client.force_authenticate(user)
+        self.assertEqual(self.context(order, client).status_code, 404)
+
+    def test_a_client_value_is_never_echoed_nor_audited(self):
+        self.production_series()
+        self.go_live('production')
+        response = self.issue(self.order(), expected_environment='<script>x</script>', confirm_real_emission=True)
+        self.assertEqual(response.status_code, 409, response.data)
+        self.assertNotIn('script', response.data['detail'])
+        self.assertNotIn('script', json.dumps([r.metadata for r in self.refusals()]))
+
+    def test_a_missing_environment_in_production_is_audited_as_missing(self):
+        self.production_series()
+        self.go_live('production')
+        self.issue(self.order(), confirm_real_emission=True)
+        self.assertEqual([r.metadata['reason'] for r in self.refusals()], ['environment_missing'])
+
+    def test_the_context_says_a_test_payment_is_not_issued_in_production_and_names_no_secret(self):
+        from django.utils import timezone
+
+        from store.models import PaymentTransaction
+
+        self.production_series()
+        self.go_live('production')
+        order = self.order()
+        PaymentTransaction.objects.create(
+            order=order, provider='izipay', transaction_id='TX-test', order_number=f'ORD-{order.pk}',
+            amount=order.total, currency='PEN', environment='test',
+            status=PaymentTransaction.Status.AUTHORIZED, confirmed_at=timezone.now())
+        response = self.context(order)
+        body = response.json()
+        self.assertFalse(body['can_issue'])
+        self.assertTrue(any('prueba' in p for p in body['problems']), body['problems'])
+        _no_secret(self, response.content.decode())
+
+    def test_with_issuing_off_the_reason_is_said_once(self):
+        with override_settings(FISCAL_ENABLED=False):
+            body = self.context(self.order()).json()
+        self.assertEqual(len(body['problems']), len(set(body['problems'])))
+        self.assertEqual(sum('habilitada' in p for p in body['problems']), 1, body['problems'])

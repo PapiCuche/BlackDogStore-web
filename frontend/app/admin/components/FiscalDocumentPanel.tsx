@@ -73,6 +73,12 @@ export function FiscalDocumentPanel({ orderId, isPaid, receiptType, canIssue = f
     void (async () => {
       try {
         const found = await fetchFiscalIssueContext(orderId);
+        if (cancelled) return;
+        if (found.document) {
+          // Somebody else prepared it meanwhile: show THAT document (it keeps its environment), not a dead button.
+          const existing = await fetchFiscalDocument(orderId);
+          if (!cancelled && existing) { setDocument(existing); return; }
+        }
         if (!cancelled) { setIssueContext(found); setContextError(null); }
       } catch (err) {
         if (!cancelled) {
@@ -101,8 +107,10 @@ export function FiscalDocumentPanel({ orderId, isPaid, receiptType, canIssue = f
       }));
     } catch (err) {
       if (err instanceof FiscalIssueRefused) {
-        // Nothing was issued. What the server operates now is read again and confirmed again.
+        // Nothing was issued. What the server operates now is read again and confirmed again; the stale context
+        // leaves the screen at once, so a quick second click cannot send it again.
         setConfirmed(false);
+        setIssueContext(null);
         setContextTick((tick) => tick + 1);
         setError(err.code === "environment_changed"
           ? `El ambiente de SUNAT cambió y no se emitió nada: ahora es ${err.environment === "production" ? "PRODUCCIÓN" : "BETA"}. Revisa los datos y vuelve a confirmar.`
@@ -258,8 +266,12 @@ export function FiscalDocumentPanel({ orderId, isPaid, receiptType, canIssue = f
                 ? "border-warning-border bg-warning-surface" : "border-bd-border bg-surface-2"}`}>
               <dl className="grid gap-x-6 gap-y-2 sm:grid-cols-2">
                 <div>
-                  <dt className="text-[11px] font-semibold uppercase tracking-widest text-muted">Empresa emisora</dt>
-                  <dd className="mt-0.5 text-sm text-foreground">{issueContext.company.name}</dd>
+                  <dt className="text-[11px] font-semibold uppercase tracking-widest text-muted">Emisor (razón social)</dt>
+                  <dd className="mt-0.5 text-sm text-foreground">
+                    {issueContext.company.legal_name}
+                    {issueContext.company.name && issueContext.company.name !== issueContext.company.legal_name
+                      ? <span className="block text-xs text-muted">{issueContext.company.name}</span> : null}
+                  </dd>
                 </div>
                 <div>
                   <dt className="text-[11px] font-semibold uppercase tracking-widest text-muted">RUC</dt>
@@ -292,7 +304,7 @@ export function FiscalDocumentPanel({ orderId, isPaid, receiptType, canIssue = f
                     onChange={(event) => setConfirmed(event.target.checked)} />
                   <span>
                     Confirmo la emisión REAL ante SUNAT (producción) de esta {issueContext.document_label.toLowerCase() || "venta"}
-                    {" "}con el RUC {issueContext.company.tax_id}. No se puede deshacer.
+                    {" "}a nombre de {issueContext.company.legal_name}, RUC {issueContext.company.tax_id}. No se puede deshacer.
                   </span>
                 </label>
               ) : null}
