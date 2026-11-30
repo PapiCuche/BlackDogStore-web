@@ -8,6 +8,11 @@ manual procedure with its own GO). With `FISCAL_COMPANY_CREDENTIALS_ENABLED` off
 NUMBERED 0201, NOT 0200: #467 (G5, `SUBMISSION_UNKNOWN`) takes 0200. Whichever of the two merges second re-points
 its dependency to the other, so the graph keeps a single leaf.
 
+FRESH-INSTALL REPAIR (data), the one 0157, 0163 and 0194 do: 0061 builds the seeded `Administrador` from the LIVE
+catalogue, so on a fresh install it already holds `sales.fiscal.credentials.view` / `.manage` (explicit grants) when this
+node runs. No role of a real database can hold them before this node (the codes did not exist), so `strip` only undoes
+that live read, and only on a database nobody works in yet (no `Membership`). Its reverse is a no-op.
+
 CODE-ONLY ROLLBACK: the previous release ignores the table. With the switch on and companies issuing with their own
 versions, going back leaves those companies unable to issue (refused by the RUC check), never issuing with somebody
 else's identity.
@@ -22,6 +27,31 @@ import django.db.models.deletion
 import uuid
 from django.conf import settings
 from django.db import migrations, models
+
+#: The explicit grants this node introduces (FROZEN: `capabilities.FISCAL_CREDENTIAL_CODES` today).
+CODES = frozenset({'sales.fiscal.credentials.view', 'sales.fiscal.credentials.manage'})
+#: The preset 0061 rebuilds from the live catalogue (FROZEN, as in 0061).
+ADMIN_SLUG = 'administrador'
+
+
+def strip(apps, schema_editor):
+    """A fresh install's seeded Administrador loses the two codes 0061 gave it by reading the live catalogue."""
+    CompanyRole = apps.get_model('store', 'CompanyRole')
+    Membership = apps.get_model('store', 'Membership')
+
+    if Membership.objects.exists():
+        # Somebody works in this database: whoever holds a code was given it on purpose.
+        return
+    stripped = 0
+    for role in CompanyRole.objects.filter(slug=ADMIN_SLUG).iterator():
+        held = frozenset(role.capabilities or [])
+        if not held & CODES:
+            continue
+        role.capabilities = sorted(held - CODES)
+        role.save(update_fields=['capabilities', 'updated_at'])
+        stripped += 1
+    if stripped:
+        print(f'\n  G6 — {stripped} rol(es) de instalación nueva sin las credenciales SUNAT por empresa')
 
 
 def refuse_reverse_with_fiscal_credentials(apps, schema_editor):
@@ -106,6 +136,7 @@ class Migration(migrations.Migration):
                 'constraints': [models.UniqueConstraint(fields=('company', 'environment', 'version'), name='fiscal_credential_unique_version'), models.UniqueConstraint(condition=models.Q(('status', 'active')), fields=('company', 'environment'), name='fiscal_credential_one_active'), models.UniqueConstraint(condition=models.Q(('status', 'draft')), fields=('company', 'environment'), name='fiscal_credential_one_draft'), models.CheckConstraint(condition=models.Q(('status__in', ['draft', 'active', 'retired', 'revoked'])), name='fiscal_credential_status_valid'), models.CheckConstraint(condition=models.Q(('environment__in', ['beta', 'production'])), name='fiscal_credential_environment_valid'), models.CheckConstraint(condition=models.Q(('provider__in', ['sunat_see'])), name='fiscal_credential_provider_valid'), models.CheckConstraint(condition=models.Q(('status__in', ['draft', 'active']), ('sealed_secrets', ''), _connector='OR'), name='fiscal_credential_ended_without_secrets')],
             },
         ),
+        migrations.RunPython(strip, migrations.RunPython.noop),
         # On reverse these run first, in this order: quote tickets, trade-in tickets, then the credentials.
         migrations.RunPython(migrations.RunPython.noop, refuse_reverse_with_fiscal_credentials),
         migrations.RunPython(migrations.RunPython.noop, refuse_reverse_with_trade_in_tickets),
