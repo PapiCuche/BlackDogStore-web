@@ -40,7 +40,7 @@ Consecuencia: en una instalación con varias empresas **sólo emite la empresa d
 | A6 | **Respuestas inciertas** (envío sin respuesta) tras rotar o revocar | La conciliación (`getStatusCdr`) usa la SOL vigente del mismo RUC. Revocar una credencial de PRODUCCIÓN se niega mientras la empresa tenga comprobantes de producción (como «Revocar» en la consola). |
 | A7 | Escalada: un administrador de empresa se concede el permiso | Capacidades de **concesión explícita** (`EXPLICIT_GRANT_CODES`): ningún preset ni rol heredado las tiene; nadie delega lo que no tiene, así que al inicio sólo el MASTER. PRODUCCIÓN exige además ser MASTER. |
 | A8 | Activar credenciales de producción por error | Texto `PRODUCCION <RUC>`, `FISCAL_PRODUCTION_ENABLED` encendido, certificado no autofirmado y con el RUC en el sujeto, y la verificación local aprobada. Usarlas sigue gobernado por `resolve_environment` (consola en producción, consulta encendida, emisor único). |
-| A9 | Un tenant copia el RUC de otro en su ficha | El respaldo exige **una sola** empresa activa con ese RUC: con dos, ninguna lo recibe (falla cerrado). La creación de credenciales propias toma el RUC de la ficha de la empresa, y sin la Clave SOL y el certificado reales de ese RUC no hay nada que firmar. Riesgo residual (denegación de servicio a la dueña del RUC copiando su RUC) **ya existe hoy** en producción; queda como pregunta P6. |
+| A9 | Un tenant copia el RUC de otro en su ficha | El respaldo exige **una sola** empresa activa con ese RUC: con dos, ninguna lo recibe (falla cerrado). Con el interruptor encendido, **nadie asigna ni quita el RUC de las credenciales de la instalación** (`tax_id_change_problem`, en la ficha y al crear empresas): si la dueña estuviera inactiva, otra no puede quedarse con el respaldo tomando su RUC. Las credenciales propias toman el RUC de la ficha, y sin la Clave SOL y el certificado reales de ese RUC no hay nada que firmar. Riesgo residual con el interruptor apagado (denegación de servicio copiando el RUC) **ya existe hoy**; pregunta P6. |
 | A10 | Mensajes de error que revelan datos | Las negativas no nombran RUC ajenos, usuarios SOL ni valores; dicen qué falta y dónde se configura. |
 | A11 | Pérdida de `APP_CONFIG_ENCRYPTION_KEY` | Igual que hoy: las credenciales se vuelven a escribir. `reseal_integration_secrets` vuelve a sellar también las credenciales por empresa tras rotar la clave raíz. |
 
@@ -94,8 +94,13 @@ preparar, verificar y activar en el panel, pero **no se usan para emitir**; el p
 5. Siempre `_checked`: par de firma legible y que casa, `issuer_problems` (RUC, vigencia, y en producción RUC en el
    sujeto y no autofirmado).
 
+**Ambiente del documento.** Enviar o consultar un comprobante existente usa la versión del ambiente **del documento**
+(`resolve_credentials(..., environment=)`, desde `resolve_provider` y `resolve_consult_provider`): consultar un
+comprobante de producción nunca lleva la Clave SOL de BETA.
+
 `fiscal_preflight` sigue la misma resolución y dice el origen («credenciales propias, versión N» o «de la
-instalación») sin imprimir valores.
+instalación») sin imprimir valores. Cuando la **consola** pregunta por sus propias credenciales (reencender o
+seguir en producción), el preflight las juzga a ellas (`console_only`), nunca a la versión propia de la empresa.
 
 Limitación hasta encender el interruptor (requisito del propietario): **ninguna otra empresa emite con la identidad
 fiscal de Black Dog Store**. Se conserva por `issuer_problems` (apagado) y por el respaldo atado al RUC (encendido).
@@ -111,7 +116,10 @@ fiscal de Black Dog Store**. Se conserva por `issuer_problems` (apagado) y por e
 |---|---|---|
 | `sales.fiscal.credentials.view` | ver el estado enmascarado y el historial de su empresa | explícita |
 | `sales.fiscal.credentials.manage` | guardar y descartar borradores, verificar, activar (rotar) y revocar en BETA | explícita |
-| MASTER (además) | activar o revocar credenciales de **PRODUCCIÓN** | — |
+| MASTER (además) | activar, revocar o descartar el borrador de credenciales de **PRODUCCIÓN** | — |
+
+En G6-1 sólo se activan credenciales de PRODUCCIÓN para la **empresa emisora de la consola** (la dueña del RUC de la
+instalación): para cualquier otra no se podrían usar, porque `resolve_environment` sólo le da producción a ésa.
 
 La empresa se resuelve en el servidor; sin la capacidad en esa empresa, 403. Sin legado: ningún rol anterior a RBAC
 la recibe.
@@ -119,7 +127,7 @@ la recibe.
 ## 6. Auditoría (`AdminAuditLog`, siempre con `company`, `target_type='fiscal_credential'`)
 
 `fiscal_credential_draft_saved` (campos y secretos cambiados, por nombre) · `fiscal_credential_draft_discarded` ·
-`fiscal_credential_verified` (resultado) · `fiscal_credential_activated` (ambiente, versión, versión anterior, huella
+`fiscal_credential_verified` (resultado) · `fiscal_credential_revoke_refused` · `fiscal_credential_activated` (ambiente, versión, versión anterior, huella
 parcial y vencimiento del certificado) · `fiscal_credential_rotated` (de versión N a M) · `fiscal_credential_revoked`
 · `fiscal_credential_activation_refused` (motivo, sin valores) · `fiscal_credential_imported` (procedimiento de
 migración, §7). Las negativas al emitir siguen en `fiscal_issue_refused`/`fiscal_submit_refused`.
@@ -173,3 +181,14 @@ Nada se migra solo. El comando `fiscal_credentials_from_installation` es el úni
 - **P6.** ¿Se impide que dos empresas activas tengan el mismo RUC (validación en la ficha)? Hoy es posible y deja sin
   emisor de producción a ambas.
 - **P7.** Modalidad PSE/OSE: ¿alguna empresa la necesitará? El campo `provider` la deja prevista, sin implementarla.
+
+## 10. Revisión independiente (2026-11-30)
+
+Una revisión independiente del diff (seguridad y fallos silenciosos) no encontró P0 ni P1. Se corrigieron en el
+mismo PR: la consulta de CDR usa la versión del ambiente del documento (P2); el RUC de la instalación no se asigna
+ni se quita con el interruptor encendido (P2); el panel nombra la empresa que muestra en cada escritura, para que
+otra pestaña no cambie el destino de una clave (P2); descartar un borrador de producción es del MASTER; producción
+sólo para la emisora de la consola; el preflight de la consola juzga sus propias credenciales; el historial no dice
+«configurado» de una versión sin secretos; el panel puede indicar un certificado sin contraseña; y las negativas a
+revocar se auditan. Queda anotado: `reseal_integration_secrets` no escribe bitácora (operación de servidor, sin
+empresa), y la numeración 0201 depende de qué se fusione antes (§8).
