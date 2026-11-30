@@ -21,7 +21,25 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
 - `tax_id_change_problem`: con el interruptor encendido, el RUC de la instalación no se asigna ni se quita.
 - `reseal_integration_secrets` vuelve a sellar también las credenciales por empresa.
 
-## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 8: pruebas de punta a punta (#473, sin fusionar ni desplegar)
+## 2026-11-30 — Ops: R17 candidata `d9500293` ensayada (sin desplegar)
+
+**Ops**
+- Kit `backups/release-r17/`: imágenes `rc-d950029` compiladas y fijadas; ensayo `R17_REHEARSAL_DONE fails=0`;
+  `PREFLIGHT OK` y `ROLLBACK PREFLIGHT OK`. Sin migraciones. Espera «GO despliegue d950029 prod-02».
+
+## 2026-11-30 — Ops: vista previa de stock real para R16
+
+**Ops**
+- Kit `backups/stockreal-preview-r16/` ensayado con archivos sintéticos: `VALIDATE_DONE mismatches=0`, producción sin
+  cambios. No registra stock.
+
+## 2026-11-30 — SUNAT C3b · guarda del ambiente fiscal (#476, abierto)
+
+**Changed**
+- Caja, conversión de cotizaciones y «Emitir» fijan el ambiente SUNAT al empezar y responden 409
+  `environment_changed` ante un cambio BETA↔PRODUCCIÓN a mitad de la operación, sin escribir nada; rechazo auditado.
+
+## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 8: pruebas de punta a punta (#473, en `master`, sin desplegar)
 
 **Added**
 - `frontend/e2e/trade-in.spec.ts` y `trade-in-support.ts`, con siete escenarios: recorrido completo con impresión
@@ -30,7 +48,7 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
 - `.github/workflows/e2e-trade-in.yml`: el primer trabajo de CI que corre Playwright, en Chromium y WebKit, sobre
   PostgreSQL desechable y Next en modo producción.
 
-## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 7: evaluación guiada y cotizaciones de recepción (#472, sin fusionar ni desplegar)
+## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 7: evaluación guiada y cotizaciones de recepción (#472, en `master`, sin desplegar)
 
 **Added**
 - `/admin/trade-in/assessments/new`: evaluación guiada en cinco pasos (identificación, procedencia y seguridad, checklist
@@ -42,7 +60,7 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
 - API: `GET admin/trade-in/assessments/context/`, `GET admin/trade-in/tariff/choices/` (sin precios), `actions.quote` y
   `quote` en la evaluación, `public_url` y estado efectivo de las revisiones en la cotización.
 
-## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 5c: enlace público por QR (#471, sin fusionar ni desplegar)
+## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 5c: enlace público por QR (#471, en `master`, sin desplegar)
 
 **Added**
 - `GET /api/trade-in/status/<token>/`: estado y vigencia de una revisión emitida por el token de su QR (clave derivada

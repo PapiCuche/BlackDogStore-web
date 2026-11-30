@@ -23,7 +23,42 @@ copió ninguna credencial real.
   un BORRADOR para la empresa dueña del RUC. `reseal_integration_secrets` también vuelve a sellar estas credenciales.
 - Release propia (no R17), con su SHA, kit y ensayo. Preguntas P1–P7 del ADR pendientes del propietario.
 
-## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 8 · PR #473 abierto, sin fusionar ni desplegar · sin migraciones
+## 2026-11-30 — R17 candidata `d9500293` ENSAYADA en prod-02 · sin migraciones · NO desplegada (espera «GO despliegue d950029 prod-02»)
+
+- Autorización del propietario (2026-11-30): compilar y ensayar R17 sobre copias aisladas; no autoriza desplegar.
+- Contenido: parte de pago fases 5c, 6, 7 y 8 (#469, #471–#474). R16..R17 = 69 archivos; ninguna migración, nada en
+  `deploy/`, compose ni archivos de compilación. Esquema sigue en `0199_trade_in_quote_print`.
+- Imágenes `rc-d950029` (backend `8093e588…`, frontend `4f8b0c13…`), compiladas bajo el candado sin tocar `latest` ni
+  `release-fc8a938`; ids fijados con `pin_r17.sh --from-docker`. Kit `backups/release-r17/` con MANIFEST verificado.
+- Ensayo 13:11–13:42 (Lima): `R17_REHEARSAL_DONE fails=0`. Plan de migración vacío con los dos códigos; 568 pruebas
+  focales en la imagen OK; sondas R14–R17; simulación de stock 19/19; vuelta atrás sólo de código a R16 sobre la misma
+  copia; datos escritos por R17 leídos e impresos por R16; copia de identidad igual al principio y al final (154
+  tablas, 3745 filas); Kardex sin cadenas rotas.
+- Preflights de sólo lectura: `PREFLIGHT OK` (plan vacío, `makemigrations --check` sin cambios) y
+  `ROLLBACK PREFLIGHT OK` (destino `release-fc8a938`).
+- Producción sin cambios: R16 `fc8a9384`, mismas imágenes, candado libre.
+
+## 2026-11-30 — Vista previa de stock real adaptada a R16 · ensayada con archivos sintéticos · sin registrar stock
+
+- Kit `backups/stockreal-preview-r16/` (acepta sólo R16 `fc8a9384`). Nuevas comprobaciones: EID rechazado como serie,
+  coincidencia con comprobaciones de parte de pago abiertas, sucursal de otra empresa, duplicados dentro de un archivo,
+  variantes «Sólo stock interno», cadenas de Kardex antes y después, enmascarado de identificadores.
+- `validate_r16_synth.sh` en prod-02 (2026-11-30 13:04–13:06): `VALIDATE_DONE mismatches=0` en 9 corridas (6 rechazos
+  antes de cualquier backup, inventario inicial limpio, todos los errores sembrados detectados, inventario existente);
+  producción sin cambios en cada corrida.
+- Para cargar stock real siguen haciendo falta los archivos del propietario, la aprobación del informe y
+  «GO carga stock real prod-02». Si se despliega R17, el kit hay que readaptarlo.
+
+## 2026-11-30 — SUNAT C3b (primera parte) · guarda del ambiente fiscal · PR #476 abierto, sin fusionar · fuera de R17
+
+- Caja (web y v1), conversión de cotizaciones y «Emitir» de un pedido pagado fijan el ambiente al empezar; un cambio
+  BETA↔PRODUCCIÓN a mitad de la operación responde 409 `environment_changed`, deshace todo (sin pedido, número ni
+  stock) y queda auditado (`fiscal_issue_refused`). Probado con dos conexiones reales en PostgreSQL.
+- Sin migraciones; interruptores de producción siguen apagados. No se fusiona mientras R17 esté pendiente; irá en R18
+  (decisiones D4/D5 del propietario, 2026-11-30), después de las pruebas de navegador (D3) y de la confirmación del
+  ambiente en «Emitir» (D1).
+
+## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 8 · en `master` (#473), sin desplegar (candidata R17) · sin migraciones
 
 Pruebas de punta a punta de la parte de pago (`frontend/e2e/trade-in.spec.ts`, Playwright, sin simulaciones). La
 siembra crea dos empresas nuevas, usuarios con capacidades explícitas e IMEI de prueba (prefijo «00» de la GSMA, Luhn
@@ -40,7 +75,7 @@ de la suite sigue siendo manual (AGENTS.md §6). No se encontró ningún defecto
 build de producción, WebKit informa como error de la página las precargas de Next que cancela una navegación; la
 prueba deja fuera sólo ese mensaje exacto.
 
-## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 7 · PR #472 abierto, sin fusionar ni desplegar · sin migraciones
+## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 7 · en `master` (#472), sin desplegar (candidata R17) · sin migraciones
 
 Evaluación guiada y cotizaciones de recepción en el panel (`docs/adr-trade-in-valuation.md` §8, puntos 4–5).
 `/admin/trade-in/assessments/new` (`sales.tradein.value`) en cinco pasos para móvil: identificación (selector de equipos
@@ -55,7 +90,7 @@ precios, `actions.quote`, `quote`, `public_url` y revisiones con estado efectivo
 al ADR: sin campo de procedencia, notas por respuesta ni fotos (el backend de la fase 4 no los tiene; las fotos con
 identificadores esperan D6) y sin enlazar una cotización de venta como destino. No recibe, compra, paga ni acredita.
 
-## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 5c · PR #471 abierto, sin fusionar ni desplegar · sin migraciones
+## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 5c · en `master` (#471), sin desplegar (candidata R17) · sin migraciones
 
 Enlace público de la cotización de recepción (`docs/adr-trade-in-valuation.md` §9): `GET /api/trade-in/status/<token>/`
 sin sesión y página `/cotizacion-equipo/<token>`. El token sale de `public_uid` (5a) con una clave derivada propia y no
@@ -79,7 +114,7 @@ Verificación posterior `R16POST_DONE fails=0`. Nadie tiene capacidades de parte
 comprobantes de producción; el diagnóstico de producción da NO-GO por el interruptor, la consulta de CDR y la falta
 de serie de factura de producción. Detalle en `docs/NEXT_ACTION.md`.
 
-## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 6 · en `master` (#469, `2766bb2b`), sin desplegar (no entra en R16) · sin migraciones
+## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 6 · en `master` (#469, `2766bb2b`), sin desplegar (candidata R17) · sin migraciones
 
 Pantallas del panel «Parte de pago» (`docs/adr-trade-in-valuation.md` §8, puntos 1–3): tarifario
 (`/admin/trade-in/tariff`: búsqueda y filtros, insignias, ficha con historial, proponer, aprobar, rechazar, retirar,
