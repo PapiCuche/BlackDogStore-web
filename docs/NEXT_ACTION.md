@@ -1,4 +1,4 @@
-# NEXT ACTION — 2026-11-29 (tarde)
+# NEXT ACTION — 2026-11-30
 
 ## PRODUCCIÓN (prod-02) — R16 `fc8a9384` desde 2026-11-29 09:11 (Lima), esquema `0199_trade_in_quote_print`; sana
 Imágenes `release-fc8a938` (backend `4f43cc6d…`, frontend `fa156dfe…`). Vuelta atrás de código preparada hacia R15
@@ -6,6 +6,23 @@ Imágenes `release-fc8a938` (backend `4f43cc6d…`, frontend `fa156dfe…`). Vue
 lanzado desacoplado como dice `RUNBOOK-r16-prod02.md`. R15 funciona sobre el esquema 0199 (ensayado). La vuelta atrás
 de esquema (`rollback_r16_schema.sh`) borra los datos de parte de pago y necesita su propio GO
 («GO vuelta atrás esquema 0199 prod-02»).
+
+## R17 `d9500293` — LISTA PARA DESPLEGAR · espera «GO despliegue d950029 prod-02» (no concedido)
+Candidata `d9500293b051f07ff84b5a478de9903b01ab07bf` (parte de pago fases 5c, 6, 7 y 8; #469, #471–#474). Sin
+migraciones (esquema sigue en 0199), sin cambios en `deploy/`, compose ni archivos de compilación; 69 archivos.
+Autorización del propietario del 2026-11-30 para compilar y ensayar (no para desplegar). Kit `backups/release-r17/`,
+`RUNBOOK-r17-prod02.md`.
+
+| Paso | Hora (Lima, 2026-11-30) | Resultado |
+|---|---|---|
+| Compilación `rc-d950029` | 13:08–13:10 | Bajo el candado; backend `sha256:8093e588…`, frontend `sha256:4f8b0c13…`; etiquetas de producción sin tocar. Ids fijados con `pin_r17.sh --from-docker` (69 archivos, diff de `deploy/` vacío) |
+| Ensayo | 13:11–13:42 | `R17_REHEARSAL_DONE fails=0`: plan de migración vacío con los dos códigos; 568 pruebas focales en la imagen OK; sondas R14–R17; simulación de stock 19/19; vuelta atrás de código a R16 en la misma copia; copia de identidad igual antes y después |
+| Preflights (sólo lectura) | 13:44–13:45 | `PREFLIGHT OK` y `ROLLBACK PREFLIGHT OK` (destino `release-fc8a938`) |
+
+Despliegue: lo lanza la sesión principal con `/tmp/d_deploy_r17.sh` desacoplado, en las ventanas :54–:58 o :09–:13
+(nunca :30–:50 ni 03:10–03:59). Vuelta atrás: sólo de código, `rollback_r17_code.sh` hacia R16 (los QR impresos de
+parte de pago responderían 404 con R16; hoy hay 0 emitidos). Después, R17POST (`r17post_driver.sh`). El despliegue no
+concede capacidades de parte de pago ni instala el cron `expire_trade_in_quotes`: cada cosa con su propio GO.
 
 ## R16 DESPLEGADA (2026-11-29) — «GO despliegue fc8a938 prod-02»
 Ejecutor: Claude (sesión principal), bajo `backups/ops/prod_lock.sh`. El GO, con ese texto y ese SHA, llegó por escrito antes del ensayo, condicionado
@@ -57,13 +74,14 @@ agente revisor distinto del autor; sin uso todavía):
 
 Nada de esto se hace sin su GO. No se crean ventas ficticias ni comprobantes de prueba en producción.
 
-## STOCK REAL — BLOQUEADO hasta adaptar y reensayar el kit con R16 · luego archivos, aprobación y «GO carga stock real prod-02»
-Kit `backups/stockreal-preview-r15/` (acepta sólo R15: hay que adaptarlo a R16 antes de usarlo). Carpetas privadas
-`backups/stock-real-inbox/` e `backups/stock-real-inbox-existente/`, vacías. Guía `docs/carga-stock-real.md` §0.
+## STOCK REAL — kit R16 ENSAYADO · faltan los archivos del propietario, la aprobación del informe y «GO carga stock real prod-02»
+Kit `backups/stockreal-preview-r16/` (acepta sólo R16 `fc8a9384`), ensayado el 2026-11-30 con archivos sintéticos:
+`VALIDATE_DONE mismatches=0`, producción sin cambios. Carpetas privadas `backups/stock-real-inbox/` e
+`backups/stock-real-inbox-existente/`, vacías. Guía `docs/carga-stock-real.md` §0 y `README-stockreal-preview.md` del
+kit. Si R17 se despliega antes de la carga, hay que readaptar el kit a R17 y reensayarlo.
 
 ## EN DESARROLLO (nada desplegado)
-- **Parte de pago fases 5c–8** (todo en `master` `a69b0436`, sin migraciones nuevas sobre 0199; irá en la próxima
-  release R17 con su propio kit, ensayo y GO para su SHA exacto):
+- **Parte de pago fases 5c–8** (en `master`, candidata R17 `d9500293` ensayada; ver arriba):
   - Fase 6 (#469 `2766bb2b`): pantallas de tarifario, reglas y configuración.
   - Fase 5c (#471): página pública del QR (`/cotizacion-equipo/[token]`), sin importes, equipo, IMEI ni cliente.
   - Fase 7 (#472 `7c86a5db`): evaluación guiada en 5 pasos (`/admin/trade-in/assessments/new`) y cotizaciones de
@@ -72,12 +90,14 @@ Kit `backups/stockreal-preview-r15/` (acepta sólo R15: hay que adaptarlo a R16 
     de CI nuevo `e2e-trade-in.yml` (6 min en la ejecución de #473; corre en PR y en push a `master`
     que tocan `backend/**` o `frontend/app/**`).
   - Decisiones V1–V7 (ADR §13) y D1–D12 abiertas; sin ellas no hay liquidación real.
-- **SUNAT C3b:** envío programado de facturas y Resumen Diario con alertas; conversión de cotizaciones con
-  `expected_environment`; guarda de `resolve_environment` en la caja; #467 (G5, renumerar a 0200); G6 (credenciales
+- **SUNAT C3b, primera parte (#476, abierto, CI verde, revisado; se fusiona después de desplegar R17, irá en R18):**
+  caja, conversión de cotizaciones y «Emitir» fijan el ambiente; un cambio BETA↔PRODUCCIÓN a mitad responde 409 sin
+  escribir nada y queda auditado. Sin migraciones.
+- **SUNAT C3b, siguientes:** envío programado de facturas y Resumen Diario con alertas; #467 (G5, renumerar a 0200); G6 (credenciales
   por empresa); `AddressTypeCode` (migración); releer las reglas de validación de SUNAT (xlsx del 26.08.2026, descargado a mano).
 - **Cron horario `expire_trade_in_quotes`:** necesita su propio GO (`docs/despliegue-produccion.md` §6.1.3f).
 
-## PREGUNTAS ABIERTAS PARA EL PROPIETARIO (ninguna bloquea R16)
+## PREGUNTAS ABIERTAS PARA EL PROPIETARIO (ninguna bloquea R17)
 - Escaneo: D-SCAN-2 (si el escaneo registra como entrada de compra) y la prueba en iPad o Android de que el teclado no
   aparece al escanear. D-SCAN-1, D-SCAN-3 y D-SCAN-4 están decididos (2026-11-27, `docs/adr-scan-to-stock.md` §5).
 - Selector: valores fijados por el texto de la lista, colores marcados a mano, piezas que nombran otro modelo, límite
@@ -94,6 +114,9 @@ Kit `backups/stockreal-preview-r15/` (acepta sólo R15: hay que adaptarlo a R16 
   definitivo en el servidor?; (3) el campo «procedencia» del ADR §3.4 no existe (necesita migración); (4) notas y fotos
   por respuesta sin endpoint (fotos con identificadores esperan D6); (5) parte de pago contra una cotización de venta:
   el servidor la acepta, la pantalla sólo ofrece elegir un producto.
+- SUNAT C3b (#476): si la pantalla «Emitir» de un pedido ya pagado debe mostrar y pedir confirmar el ambiente (hoy el
+  servidor lo fija, la pantalla no lo muestra); con una sola Clave SOL por instalación, otra empresa no puede emitir
+  mientras una opera en producción (rechazo limpio; se resuelve con G6).
 - Parte de pago, fase 8: mantener o quitar el trabajo de CI `e2e-trade-in.yml`; una ejecución manual deja en esa base
   dos empresas de prueba desactivadas con sus cotizaciones (la base protege las emitidas). Sin verificar: el flujo de
   evaluación y cotizaciones entre 360 y 768 px (la página pública se revisó a 320, 390, 768 y 1280 px en #471) e
