@@ -21,7 +21,7 @@ Autorización del propietario del 2026-11-30 para compilar y ensayar (no para de
 
 Despliegue: lo lanza la sesión principal con `/tmp/d_deploy_r17.sh` desacoplado, en las ventanas :54–:58 o :09–:13
 (nunca :30–:50 ni 03:10–03:59). Vuelta atrás: sólo de código, `rollback_r17_code.sh` hacia R16 (los QR impresos de
-parte de pago responderían 404 con R16; hoy hay 0 emitidos). Después, R17POST (`r17post_driver.sh`). El despliegue no
+parte de pago responderían 404 con R16; `rollback_r17_code.sh --preflight` contó 0 emitidas el 2026-11-30 13:45). Después, R17POST (`r17post_driver.sh`). El despliegue no
 concede capacidades de parte de pago ni instala el cron `expire_trade_in_quotes`: cada cosa con su propio GO.
 
 ## R16 DESPLEGADA (2026-11-29) — «GO despliegue fc8a938 prod-02»
@@ -90,12 +90,30 @@ kit. Si R17 se despliega antes de la carga, hay que readaptar el kit a R17 y ree
     de CI nuevo `e2e-trade-in.yml` (6 min en la ejecución de #473; corre en PR y en push a `master`
     que tocan `backend/**` o `frontend/app/**`).
   - Decisiones V1–V7 (ADR §13) y D1–D12 abiertas; sin ellas no hay liquidación real.
-- **SUNAT C3b, primera parte (#476, abierto, CI verde, revisado; se fusiona después de desplegar R17, irá en R18):**
+- **SUNAT C3b, primera parte (#476, abierto, CI verde, revisado; no se fusiona mientras R17 esté pendiente, irá en
+  R18 — decisiones D4/D5 del propietario, 2026-11-30):**
   caja, conversión de cotizaciones y «Emitir» fijan el ambiente; un cambio BETA↔PRODUCCIÓN a mitad responde 409 sin
   escribir nada y queda auditado. Sin migraciones.
-- **SUNAT C3b, siguientes:** envío programado de facturas y Resumen Diario con alertas; #467 (G5, renumerar a 0200); G6 (credenciales
+- **SUNAT C3b, siguientes:** envío programado de facturas y Resumen Diario con alertas; #467 (G5; su migración necesita un número nuevo después de 0199, a coordinar con G6; #476 no la toca); G6 (credenciales
   por empresa); `AddressTypeCode` (migración); releer las reglas de validación de SUNAT (xlsx del 26.08.2026, descargado a mano).
 - **Cron horario `expire_trade_in_quotes`:** necesita su propio GO (`docs/despliegue-produccion.md` §6.1.3f).
+
+## DECISIONES FISCALES DEL PROPIETARIO (2026-11-30) — C3b y plan R18
+- **D1:** «Emitir» sobre un pedido pagado muestra empresa, RUC, ambiente, tipo de documento, serie y estado de
+  habilitación, y exige confirmar el ambiente; en PRODUCCIÓN, confirmación expresa de emisión real; en BETA, aviso de
+  que no tiene validez tributaria. El servidor vuelve a verificar dentro de la operación (409 de C3b); nunca un cambio
+  silencioso de ambiente. En curso sobre #476.
+- **D2:** G6 (identidad y credenciales fiscales por empresa) es prioridad de R18: SOL, certificado, proveedor y series
+  por empresa, secretos cifrados, permisos, auditoría, rotación, errores sin datos sensibles. Sin migrar credenciales
+  reales automáticamente; el mecanismo actual se conserva hasta verificar la migración. Si necesita migraciones, van en
+  una release propia con su kit. Mientras tanto, ninguna otra empresa emite con la identidad de Black Dog Store. En
+  curso: ADR + implementación en una rama aparte.
+- **D3:** antes de fusionar C3b, pruebas de navegador (Chromium y WebKit): caja, conversión de cotización y «Emitir»
+  con cambio de ambiente en los dos sentidos, 409 comprensible, reversión de la venta nueva, venta pagada intacta, sin
+  correlativos duplicados, reintentos con la misma identidad fiscal, aislamiento entre empresas.
+- **D4:** R17 congelada en `d9500293`; #476 no se fusiona mientras R17 esté pendiente.
+- **D5:** después de R17: C3b y G6 en la candidata R18 con revisión, CI, ensayo, preflight y vuelta atrás; SUNAT
+  producción sigue sin activar.
 
 ## PREGUNTAS ABIERTAS PARA EL PROPIETARIO (ninguna bloquea R17)
 - Escaneo: D-SCAN-2 (si el escaneo registra como entrada de compra) y la prueba en iPad o Android de que el teclado no
@@ -114,9 +132,6 @@ kit. Si R17 se despliega antes de la carga, hay que readaptar el kit a R17 y ree
   definitivo en el servidor?; (3) el campo «procedencia» del ADR §3.4 no existe (necesita migración); (4) notas y fotos
   por respuesta sin endpoint (fotos con identificadores esperan D6); (5) parte de pago contra una cotización de venta:
   el servidor la acepta, la pantalla sólo ofrece elegir un producto.
-- SUNAT C3b (#476): si la pantalla «Emitir» de un pedido ya pagado debe mostrar y pedir confirmar el ambiente (hoy el
-  servidor lo fija, la pantalla no lo muestra); con una sola Clave SOL por instalación, otra empresa no puede emitir
-  mientras una opera en producción (rechazo limpio; se resuelve con G6).
 - Parte de pago, fase 8: mantener o quitar el trabajo de CI `e2e-trade-in.yml`; una ejecución manual deja en esa base
   dos empresas de prueba desactivadas con sus cotizaciones (la base protege las emitidas). Sin verificar: el flujo de
   evaluación y cotizaciones entre 360 y 768 px (la página pública se revisó a 320, 390, 768 y 1280 px en #471) e

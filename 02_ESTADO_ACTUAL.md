@@ -34,7 +34,9 @@ documentación real, sin reemplazar su historial.
 - Caja (web y v1), conversión de cotizaciones y «Emitir» de un pedido pagado fijan el ambiente al empezar; un cambio
   BETA↔PRODUCCIÓN a mitad de la operación responde 409 `environment_changed`, deshace todo (sin pedido, número ni
   stock) y queda auditado (`fiscal_issue_refused`). Probado con dos conexiones reales en PostgreSQL.
-- Sin migraciones; interruptores de producción siguen apagados. Se fusiona después del despliegue de R17 (irá en R18).
+- Sin migraciones; interruptores de producción siguen apagados. No se fusiona mientras R17 esté pendiente; irá en R18
+  (decisiones D4/D5 del propietario, 2026-11-30), después de las pruebas de navegador (D3) y de la confirmación del
+  ambiente en «Emitir» (D1).
 
 ## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 8 · en `master` (#473), sin desplegar (candidata R17) · sin migraciones
 
