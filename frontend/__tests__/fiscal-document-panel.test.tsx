@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { FiscalDocumentPanel } from '@/app/admin/components/FiscalDocumentPanel';
 import { fetchWithAuth } from '@/app/lib/auth';
 jest.mock('@/app/lib/auth', () => ({ fetchWithAuth: jest.fn() }));
@@ -57,9 +57,6 @@ it.each(['factura', 'boleta'] as const)('offers preparing a %s when there is non
 });
 
 describe('SUNAT C3b · D1 — «Preparar» shows what it would issue and confirms a real emission', () => {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { fireEvent, waitFor } = require('@testing-library/react') as typeof import('@testing-library/react');
-
   function context(environment: 'beta' | 'production', extra: Record<string, unknown> = {}) {
     return {
       company: { name: 'Empresa Emisora SAC', tax_id: '20100066603' },
