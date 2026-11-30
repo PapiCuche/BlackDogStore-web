@@ -525,8 +525,8 @@ class IssuingAnExistingOrderIsPinnedTooTest(_ProductionBase):
         super().setUp()
         self.production = self.production_series()
 
-    def issue(self, order):
-        return self.cashier.post(f'/api/admin/orders/{order.pk}/fiscal-document/')
+    def issue(self, order, **body):
+        return self.cashier.post(f'/api/admin/orders/{order.pk}/fiscal-document/', body, format='json')
 
     def assert_refused(self, response, current):
         self.assertEqual(response.status_code, 409, response.data)
@@ -543,18 +543,19 @@ class IssuingAnExistingOrderIsPinnedTooTest(_ProductionBase):
         self.go_live('beta')
         order = self.order()
         with _switching_series(FiscalEnvironment.PRODUCTION):
-            self.assert_refused(self.issue(order), 'production')
+            self.assert_refused(self.issue(order, expected_environment='beta'), 'production')
 
     def test_production_to_beta(self):
         self.go_live('production')
         order = self.order()
         with _switching_series(FiscalEnvironment.BETA):
-            self.assert_refused(self.issue(order), 'beta')
+            self.assert_refused(self.issue(order, expected_environment='production', confirm_real_emission=True),
+                                'beta')
 
     def test_without_a_switch_it_issues_in_the_pinned_environment_once(self):
         self.go_live('production')
         order = self.order()
-        first = self.issue(order)
+        first = self.issue(order, expected_environment='production', confirm_real_emission=True)
         self.assertEqual(first.status_code, 201, first.data)
         again = self.issue(order)
         self.assertIn(again.status_code, (200, 201), again.data)

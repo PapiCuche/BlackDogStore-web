@@ -38,7 +38,7 @@ from .fiscal_services import (
 )
 from .inventory_views import _company_context
 from .models import (
-    AdminAuditLog, FISCAL_NOTE_TYPES, FiscalDocument, FiscalDocumentStatus, FiscalDocumentType,
+    AdminAuditLog, FISCAL_NOTE_TYPES, FiscalDocument, FiscalDocumentStatus, FiscalDocumentType, FiscalEnvironment,
 )
 from .tenancy import visible_orders
 from .throttles import FiscalIssueThrottle, FiscalReadThrottle
@@ -260,6 +260,40 @@ def document_payload(document: FiscalDocument) -> dict:
     }
 
 
+def _environment_refused(request, company, order, expected, current):
+    """C3b: 409 `environment_changed`, audited with the company. Only environment names: no secret."""
+    audit_refusal(request, company, action='fiscal_issue_refused', reason='environment_changed',
+                  endpoint='order_fiscal_document', detail=f'{expected or "-"} -> {current}',
+                  target_type='order', target_id=order.pk)
+    return Response({
+        'detail': (f'El ambiente de SUNAT no es el que se mostró (se mostró «{expected or "ninguno"}» y ahora es '
+                   f'«{current}»). No se emitió nada: revisa el ambiente y vuelve a emitir.'),
+        'code': 'environment_changed', 'environment': current,
+    }, status=status.HTTP_409_CONFLICT)
+
+
+class AdminOrderFiscalIssueContextView(APIView):
+    """
+    GET /api/admin/orders/{pk}/fiscal-document/context/ — what «Emitir» would be, BEFORE it is done (D1).
+
+    Company and RUC, SUNAT environment, document type, series and whether it can be issued now. Read only: no
+    number reserved, no secret. Only for whoever may issue, inside their company and branches (`_fiscal_order`).
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_throttles(self):
+        return [FiscalReadThrottle()]
+
+    def get(self, request, pk):
+        company, order, error = _fiscal_order(request, pk, CAP_FISCAL_ISSUE)
+        if error:
+            return error
+        from .fiscal_issue_context import issue_context
+
+        return Response(issue_context(company, order))
+
+
 class AdminOrderFiscalDocumentView(APIView):
     """
     GET  /api/admin/orders/{pk}/fiscal-document/ — el comprobante de esta venta.
@@ -314,14 +348,31 @@ class AdminOrderFiscalDocumentView(APIView):
             audit_refusal(request, company, action='fiscal_issue_refused', reason='issuing_unavailable',
                           endpoint='order_fiscal_document', detail=str(exc), target_type='order', target_id=order.pk)
             return Response({'detail': str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        # D1 (owner, 2026-11-30): a NEW document is issued only in the environment the screen showed and, in
+        # PRODUCTION, only with the explicit confirmation of a real emission. An existing one (signing it, a
+        # retry) keeps its identity and asks nothing: it already has its environment and its number.
+        data = request.data if isinstance(request.data, dict) else {}
+        creating = not original_fiscal_documents(order).exclude(status=FiscalDocumentStatus.REJECTED).exists()
+        if creating:
+            expected = data.get('expected_environment')
+            if expected in (None, ''):
+                if pinned == FiscalEnvironment.PRODUCTION:
+                    # Never «whatever the server operates» for a real receipt (no silent upgrade).
+                    return _environment_refused(request, company, order, '', pinned)
+            elif expected != pinned:
+                return _environment_refused(request, company, order, str(expected)[:16], pinned)
+            if pinned == FiscalEnvironment.PRODUCTION and data.get('confirm_real_emission') is not True:
+                audit_refusal(request, company, action='fiscal_issue_refused', reason='production_not_confirmed',
+                              endpoint='order_fiscal_document', target_type='order', target_id=order.pk)
+                return Response({
+                    'detail': ('Este comprobante sería REAL ante SUNAT (producción). Confirma expresamente la '
+                               'emisión real antes de emitir.'),
+                    'code': 'production_confirmation_required', 'environment': pinned,
+                }, status=status.HTTP_409_CONFLICT)
         try:
             document, created = get_or_create_fiscal_document(order, expected_environment=pinned)
         except FiscalEnvironmentChanged as exc:
-            audit_refusal(request, company, action='fiscal_issue_refused', reason='environment_changed',
-                          endpoint='order_fiscal_document', detail=f'{exc.expected} -> {exc.current}',
-                          target_type='order', target_id=order.pk)
-            return Response({'detail': str(exc), 'code': 'environment_changed', 'environment': exc.current},
-                            status=status.HTTP_409_CONFLICT)
+            return _environment_refused(request, company, order, exc.expected, exc.current)
         except FiscalError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 

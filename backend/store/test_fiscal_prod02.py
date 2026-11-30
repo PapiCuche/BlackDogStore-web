@@ -259,7 +259,8 @@ class TestPaymentNeverGetsAProductionDocumentTest(_Base):
         key, cert = ca_issued_pem(RUC)
         with override_settings(**{**ON, 'FISCAL_CERT_PEM': cert.decode(), 'FISCAL_KEY_PEM': key.decode()}), \
                 self.production():
-            response = self.client_for().post(f'/api/admin/orders/{order.pk}/fiscal-document/')
+            response = self.client_for().post(f'/api/admin/orders/{order.pk}/fiscal-document/', {
+                'expected_environment': 'production', 'confirm_real_emission': True}, format='json')
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.data)
         self.assertIn('pruebas', response.data['detail'])
         self.assertEqual(self.production_numbers(), 1)

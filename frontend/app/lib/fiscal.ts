@@ -62,12 +62,69 @@ export async function fetchFiscalDocument(
   return res.json();
 }
 
-/** Emite y firma. NO habla con SUNAT: eso es `submitFiscalDocument`. */
-export async function issueFiscalDocument(orderId: number): Promise<FiscalDocument> {
+/**
+ * SUNAT C3b · D1 — lo que sería «Preparar» ANTES de hacerlo: empresa y RUC, ambiente, tipo, serie y si se puede
+ * emitir ahora. Sólo lectura: no reserva número ni devuelve secretos. El servidor vuelve a decidir al emitir.
+ */
+export type FiscalIssueContext = {
+  company: { name: string; tax_id: string };
+  /** `beta` · `production` · `production_unavailable` · vacío. */
+  environment: string;
+  environment_label: string;
+  environment_notice: string;
+  document_type: string;
+  document_label: string;
+  series: string | null;
+  can_issue: boolean;
+  /** En PRODUCCIÓN: la emisión real se confirma expresamente. */
+  requires_confirmation: boolean;
+  problems: string[];
+  document: { id: number; identifier: string; environment: string } | null;
+};
+
+export async function fetchFiscalIssueContext(orderId: number): Promise<FiscalIssueContext> {
+  const res = await fetchWithAuth(`${API_BASE}/admin/orders/${orderId}/fiscal-document/context/`);
+  if (!res.ok) throw new Error(await readDetail(res, "No se pudo consultar qué se emitiría."));
+  return res.json();
+}
+
+/**
+ * Un 409 al preparar: `environment_changed` (el ambiente no es el que se mostró) o
+ * `production_confirmation_required`. No se emitió nada; `environment` es el que opera el servidor ahora.
+ */
+export class FiscalIssueRefused extends Error {
+  code: string;
+  environment: string;
+  constructor(message: string, code: string, environment: string) {
+    super(message);
+    this.name = "FiscalIssueRefused";
+    this.code = code;
+    this.environment = environment;
+  }
+}
+
+/**
+ * Prepara (numera) y firma. NO habla con SUNAT: eso es `submitFiscalDocument`.
+ *
+ * `confirm`: para un documento NUEVO, el ambiente que se mostró y, en producción, la confirmación expresa de la
+ * emisión real. Para firmar uno que ya existe no hace falta: conserva su ambiente y su número.
+ */
+export async function issueFiscalDocument(
+  orderId: number,
+  confirm?: { expected_environment: string; confirm_real_emission?: boolean },
+): Promise<FiscalDocument> {
   const res = await fetchWithAuth(
     `${API_BASE}/admin/orders/${orderId}/fiscal-document/`,
-    { method: "POST" },
+    confirm ? { method: "POST", body: JSON.stringify(confirm) } : { method: "POST" },
   );
+  if (res.status === 409) {
+    const body = await res.json().catch(() => null) as { detail?: unknown; code?: unknown; environment?: unknown } | null;
+    if (body && typeof body.code === "string") {
+      throw new FiscalIssueRefused(
+        typeof body.detail === "string" ? body.detail : "No se emitió nada.", body.code, String(body.environment ?? ""));
+    }
+    throw new Error(typeof body?.detail === "string" ? body.detail : "No se pudo emitir la factura.");
+  }
   if (!res.ok) throw new Error(await readDetail(res, "No se pudo emitir la factura."));
   return res.json();
 }
