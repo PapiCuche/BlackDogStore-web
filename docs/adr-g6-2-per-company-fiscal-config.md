@@ -4,13 +4,20 @@ Estado: **PROPUESTA DE DISEÑO. Nada implementado.** Este documento no trae cód
 configuración. **No forma parte de la candidata R18** (congelada; C3b #476 y G6-1 #478): entrar en ella exigiría una
 revisión, una estimación y un ensayo nuevos.
 
-Fecha: 2026-11-30. Decisiones del propietario del 2026-11-30 (G6-2, P2, P6, P7 y C3b). Continúa
-[adr-g6-fiscal-credentials-per-company.md](adr-g6-fiscal-credentials-per-company.md) (G6-1, PR #478) y la brecha G6
-de [sunat-estado-2026-11.md](sunat-estado-2026-11.md) (§4 y fila 7 de §6).
+Fecha: 2026-11-30. Continúa [adr-g6-fiscal-credentials-per-company.md](adr-g6-fiscal-credentials-per-company.md)
+(G6-1, PR #478) y la brecha G6 de [sunat-estado-2026-11.md](sunat-estado-2026-11.md) (§4 y fila 7 de §6).
 
-Límites de este trabajo: se leyó código y documentación en modo de sólo lectura (`master` `e69802f6`, rama de #478
-en `cadb029b`, rama de #476 en `551258d0`). No se tocó producción, no se llamó a SUNAT, no se usó ninguna credencial
-real y no se activó nada. Todo lo que sigue es diseño: donde dice «se hace», léase «se propone hacer».
+**Fuente de las decisiones.** Las decisiones G6-2, P1, P2, P6, P7 y C3b citadas aquí vienen del texto del propietario
+del 2026-11-30 «DECISIONES DEFINITIVAS G6 + C3b». A la fecha de este ADR todavía no están en el repositorio: la
+sesión principal las registrará en `docs/NEXT_ACTION.md` (hoy recoge sólo D1–D5).
+
+Límites de este trabajo:
+- Se leyó en modo de sólo lectura:
+  - `master` `e69802f6`;
+  - la rama de #478 en `cadb029b` y la de #476 en `551258d0`;
+  - el trabajo sin publicar de esas dos ramas, donde se dice expresamente.
+- No se tocó producción, no se llamó a SUNAT, no se usó ninguna credencial real y no se activó nada.
+- Todo lo que sigue es diseño: donde dice «se hace», léase «se propone hacer».
 
 ---
 
@@ -18,70 +25,97 @@ real y no se activó nada. Todo lo que sigue es diseño: donde dice «se hace»,
 
 - Cada empresa tiene un **perfil fiscal** propio (`CompanyFiscalProfile`): encendido, ambiente BETA o PRODUCCIÓN y
   pausa, con su historial, su diagnóstico y sus series.
-- **Las dos capas deben estar encendidas** para emitir: la capa global de la instalación (consola SUNAT,
-  `FISCAL_PRODUCTION_ENABLED`, `FISCAL_CONSULT_ENABLED` y un interruptor nuevo, `FISCAL_COMPANY_PROFILES_ENABLED`)
-  y la capa de la empresa (su perfil). Lo global sólo puede **restar**: nunca enciende a una empresa.
-- Las acciones de PRODUCCIÓN (pasar a producción, y activar, revocar o descartar credenciales de producción) se
-  pueden **delegar** a administradores fiscales de la empresa, pero sólo con **aprobación reforzada**: dos personas
-  distintas, texto escrito y bitácora. El MASTER sigue pudiendo todo.
-- Toda emisión nueva lleva su ambiente explícito y **se vuelve a comprobar bajo bloqueo** dentro de la transacción
-  que reserva el correlativo (C3b: 409 `environment_changed`).
-- Sigue el RUC único entre empresas emisoras (P6) y un solo proveedor real, SUNAT SEE del contribuyente (P7).
-- Apagado por defecto. Hacen falta GO separados para cada paso (§15).
+- **Las dos capas deben estar encendidas** para emitir:
+  - la capa global de la instalación (encendido y pausa de la consola, `FISCAL_PRODUCTION_ENABLED`,
+    `FISCAL_CONSULT_ENABLED` y el interruptor nuevo `FISCAL_COMPANY_PROFILES_ENABLED`), que **no depende de ningún
+    RUC**;
+  - la capa de la empresa (su perfil).
+
+  Lo global sólo puede **restar**: nunca enciende a una empresa.
+- **Delegación de las acciones de PRODUCCIÓN** (pasar a producción; activar, revocar o descartar credenciales de
+  producción). Se pueden delegar a administradores fiscales de la empresa, con aprobación reforzada:
+  - dos personas distintas y texto escrito;
+  - ninguna «aprobación propia»;
+  - capacidades que **sólo el MASTER concede**.
+
+  La tabla de §8.3 dice, acción por acción, cuándo el MASTER puede actuar solo.
+- **Ambiente explícito y re-comprobado.** Toda emisión nueva lleva su ambiente explícito, en BETA y en PRODUCCIÓN. Se
+  vuelve a comprobar bajo bloqueo dentro de la transacción que reserva el correlativo (C3b: 409 `environment_missing`
+  y `environment_changed`).
+- **Reglas que se conservan:**
+  - el RUC único entre empresas emisoras (P6), con la misma primitiva que trae #478;
+  - un solo proveedor real: SUNAT SEE del contribuyente (P7).
+- Todo nace apagado. Cada paso necesita su propio GO (§15).
 
 ## 1. Contexto
 
 ### 1.1 Lo que hay en `master` (`e69802f6`)
 
 - **Encendido, pausa y ambiente son de la instalación.** Los decide la consola SUNAT (`IntegrationConfig`, proveedor
-  `sunat`, sin empresa): `enabled`, `paused` y `public.environment`. `fiscal_config.fiscal_enabled()`,
-  `new_documents_paused()` e `intended_environment()` leen esa fila.
-- **Producción** sólo con `FISCAL_PRODUCTION_ENABLED` (servidor), la consola en modo producción (texto
-  `PRODUCCION <RUC>`, preflight en GO), `FISCAL_CONSULT_ENABLED` y **una sola** empresa activa con el RUC de la
-  Clave SOL (`resolve_environment`, `production_issuer`). Falla cerrado: nunca vuelve a BETA en silencio.
-- **Pausa**: no nace ningún comprobante nuevo (factura, boleta, nota); lo emitido se sigue firmando, enviando,
-  consultando y conciliando; RC y RA siguen. **Desactivar** corta también los envíos (emergencia).
-- **Series**: ya son por empresa, sucursal y ambiente (`FiscalSeries`, única por empresa, tipo, serie y ambiente;
-  `resolve_series` sin desempates). Panel sólo del MASTER (`fiscal_series_views.py`, `IsPlatformAdmin`).
-- **Diagnóstico**: `fiscal_preflight --company <slug> [--target]` (sin red, sin secretos) y
-  `fiscal_production_state --json` (booleanos y conteos de la instalación).
+  `sunat`, sin empresa) con tres campos: `enabled`, `paused` y `public.environment`. Los leen
+  `fiscal_config.fiscal_enabled()`, `new_documents_paused()` e `intended_environment()`.
+- **Producción** exige todo esto:
+  - `FISCAL_PRODUCTION_ENABLED` en el servidor;
+  - la consola en modo producción (texto `PRODUCCION <RUC>`, preflight de **la empresa dueña de ese RUC** en GO);
+  - `FISCAL_CONSULT_ENABLED`;
+  - **una sola** empresa activa con el RUC de la Clave SOL (`resolve_environment`, `production_issuer`).
+
+  Falla cerrado: nunca vuelve a BETA en silencio.
+- **Un documento sólo se envía al ambiente que opera el servidor.** `resolve_provider` se niega si el ambiente del
+  documento no es el actual (`fiscal_config.py:738-743`).
+- **Pausa.** No nace ningún comprobante nuevo (factura, boleta, nota). Lo emitido se sigue firmando, enviando,
+  consultando y conciliando, y los RC y las RA siguen. **Desactivar** corta también los envíos (emergencia).
+- **Series.** Ya son por empresa, sucursal y ambiente (`FiscalSeries`). El panel es sólo del MASTER
+  (`fiscal_series_views.py`, `IsPlatformAdmin`).
+- **Diagnóstico.**
+  - `fiscal_preflight --company <slug> [--target]`: sin red y sin secretos.
+  - `fiscal_production_state --json`: booleanos y conteos de la instalación.
 
 ### 1.2 Lo que añade G6-1 (#478, abierto, sin fusionar)
 
-- `FiscalCredential`: versiones de la identidad SUNAT de una empresa por ambiente, selladas, con rotación y
-  revocación; migración `0201_fiscal_credential`.
-- `FISCAL_COMPANY_CREDENTIALS_ENABLED` (apagado): encendido, cada empresa usa su versión activa; las de la
-  instalación sólo para la única empresa activa con su RUC.
-- Capacidades `sales.fiscal.credentials.view` y `.manage`, de concesión explícita. **PRODUCCIÓN: sólo el MASTER**, y
-  sólo para la empresa emisora de la consola (`PRODUCTION_ONLY_ISSUER`).
-- Deja para G6-2 (ADR G6-1 §4): encendido, pausa y ambiente por empresa, y producción para otra empresa.
+- `FiscalCredential`: versiones selladas de la identidad SUNAT de una empresa en cada ambiente, con rotación y
+  revocación. Migración `0201_fiscal_credential`.
+- `FISCAL_COMPANY_CREDENTIALS_ENABLED`, apagado por defecto. Encendido, cada empresa usa su versión activa; las de la
+  instalación quedan sólo para la única empresa activa con su RUC.
+- Capacidades `sales.fiscal.credentials.view` y `.manage`, de concesión explícita.
+- **PRODUCCIÓN es sólo del MASTER**, y sólo para la empresa dueña de la consola (`PRODUCTION_ONLY_ISSUER`).
+- **En curso en la rama, sin publicar a la fecha** (P1 y P6, decisiones del 2026-11-30):
+  - `MASTER_GRANT_ONLY_CODES`: `tenancy.can_delegate_capabilities` niega a cualquiera que no sea el MASTER poner esas
+    capacidades en un rol, asignarlo o reactivarlo;
+  - P6: `fiscal_credentials.claim_ruc_problem`, con el bloqueo consultivo `_lock_ruc`, `ruc_taken`, el mensaje
+    `RUC_UNAVAILABLE` y el índice `fiscal_credential_one_active_per_ruc`.
+- Deja para G6-2 (ADR de G6-1, §4): encendido, pausa y ambiente por empresa, y producción para otra empresa.
 
 ### 1.3 Lo que añade C3b (#476, abierto, sin fusionar)
 
-- Caja, conversión de cotizaciones y «Emitir» **fijan** el ambiente al empezar; si la serie resultante es de otro
-  ambiente, `FiscalEnvironmentChanged` → **409 `environment_changed`**, sin escribir nada, auditado
-  (`fiscal_issue_refused`).
-- `GET admin/orders/<id>/fiscal-document/context/` muestra emisor, ambiente, serie y problemas antes de emitir; en
-  PRODUCCIÓN exige `confirm_real_emission`.
-- La huella de idempotencia de la caja **no** incluye el ambiente: un reintento con la misma clave devuelve lo hecho.
+- **Ambiente fijado.** La caja, la conversión de cotizaciones y «Emitir» **fijan** el ambiente al empezar. Si cambia,
+  responden 409 `environment_changed` sin escribir nada, y lo auditan (`fiscal_issue_refused`).
+- **Contexto de sólo lectura.** `GET admin/orders/<id>/fiscal-document/context/` muestra el emisor, el ambiente, la
+  serie y los problemas. No pide nada.
+- **Confirmación de emisión real.** La pide el **POST** de emisión: en PRODUCCIÓN exige `confirm_real_emission: true`
+  y, si falta, responde 409 `production_confirmation_required` (`fiscal_views.py:377-386` de la rama).
+- **Idempotencia.** La huella de la caja **no** incluye el ambiente: un reintento con la misma clave devuelve lo ya
+  hecho.
+- **En curso en la rama, sin publicar** (decisión definitiva del 2026-11-30):
+  - un ambiente que falta se niega **también en BETA** con 409 `environment_missing`;
+  - el POS móvil (v1), que no lo manda, sigue con su nota de venta interna, pero no obtiene comprobantes electrónicos
+    (`test_sunat_c3b_explicit_env.py`).
 
-### 1.4 Observaciones de la lectura que condicionan este diseño
+### 1.4 Observaciones de la lectura
 
-Son hechos del código leído, no defectos confirmados; se piden en la revisión de cada PR:
+Estas observaciones se hicieron sobre `cadb029b` y `551258d0`, más el trabajo sin publicar. **Hay que volver a
+verificarlas cuando se fusionen #476 y #478.**
 
-1. **Ventana entre la comprobación y el bloqueo.** En la rama de #476, `get_or_create_fiscal_document` compara
-   `series.environment` con el ambiente fijado **antes** de `transaction.atomic()`; la fila de la serie se bloquea
-   después (`_reserve`). Hoy la ventana es pequeña y el ambiente vive en una sola fila de la consola. Con un ambiente
-   por empresa, G6-2 vuelve a comprobarlo **dentro** de la transacción, bajo el bloqueo del perfil (§6).
-2. **Ambiente de las comprobaciones del emisor.** En la rama de #478, `_checked` evalúa `issuer_problems` con
-   `resolve_environment(company)` (el ambiente actual), aunque las credenciales se elijan por el ambiente **del
-   documento**. Con un ambiente por empresa que cambia, enviar un documento de un ambiente mientras la empresa opera
-   otro tiene que juzgarse por el del documento. G6-2 lo exige y lo prueba (§14).
-3. **P6.** La decisión del propietario dice que G6-1 añade el RUC único entre empresas emisoras. En `cadb029b` todavía
-   no está en el código (hoy se tolera y se falla cerrado: dos empresas con el RUC → ninguna emite). G6-2 la
-   necesita; si G6-1 se fusiona sin ella, la añade G6-2 (§3.4).
+1. **Ventana entre la comprobación y el bloqueo** (#476). En `551258d0`, la serie se comparaba con el ambiente fijado
+   **antes** de `transaction.atomic()`. El trabajo en curso lo vuelve a comprobar después de `_reserve`
+   (`_environment_still`). G6-2 parte de esa corrección y añade el bloqueo del perfil (§6).
+2. **Ambiente de las comprobaciones del emisor** (#478). En `cadb029b`, `_checked` juzgaba al emisor por el ambiente
+   actual. El trabajo en curso le pasa `environment=`. G6-2 lo da por necesario y lo prueba (§14).
+3. **P6.** Lo trae #478 (trabajo en curso). G6-2 **reutiliza** su primitiva y su definición de empresa emisora: una
+   empresa activa con ese RUC en su ficha, o cualquier empresa con una credencial activa de ese RUC. G6-2 no crea un
+   índice propio (§3.1).
 4. **No existe reautenticación** (pedir la contraseña otra vez) en el repositorio. La aprobación reforzada no puede
-   contar con ella sin trabajo nuevo (pregunta Q5).
+   contar con ella sin trabajo nuevo (Q5).
 
 ## 2. Decisión
 
@@ -100,99 +134,117 @@ Son hechos del código leído, no defectos confirmados; se piden en la revisión
 | Interruptor GLOBAL además del individual (los dos encendidos) | §5 |
 | ADR y pruebas multiempresa propias | este documento, §14 |
 | Fuera de R18 sin nueva revisión, estimación y ensayo | §15 |
+| P1: las capacidades fiscales las concede sólo el MASTER (`MASTER_GRANT_ONLY_CODES`, #478) | §9 |
 | P2: delegar activar/revocar/descartar credenciales de PRODUCCIÓN con aprobación reforzada | §8 |
-| P6: RUC único entre empresas emisoras activas | §3.4, §5.3 |
+| P6: RUC único entre empresas emisoras activas | §3.1, §5.3 |
 | P7: SUNAT directo; PSE/OSE en el futuro; abstracción de proveedor; sin adaptadores falsos | §3.1, §17 |
-| C3b: ambiente explícito en toda emisión nueva; 409 `environment_changed` | §6.2 |
+| C3b: ambiente explícito en toda emisión nueva; 409 `environment_missing` / `environment_changed` | §6.2 |
 | GO separados: despliegue, migración de secretos, interruptor G6, activación de producción, interruptor de producción, emisión real | §15.3 |
 
 Descartado:
-- **Reutilizar la consola con `SCOPE_COMPANY`** para el estado de cada empresa: mezcla estado y secretos, no guarda
-  historial, y sus guardas suponen una sola fila de plataforma (mismo motivo que en G6-1 §3).
-- **Columnas sueltas en `Company`**: el estado fiscal necesita bloqueo propio, historial e idempotencia, y `Company`
-  se bloquea por motivos ajenos (credenciales de G6-1, ficha).
-- **Un solo campo «estado» libre**: el ambiente y el encendido tienen reglas distintas (producción nunca vuelve a BETA
-  con comprobantes); se modelan por separado y se combinan con restricciones de base de datos.
+- **Reutilizar la consola con `SCOPE_COMPANY`** para el estado de cada empresa. Mezcla estado y secretos, no guarda
+  historial, y sus guardas suponen una sola fila de plataforma (el mismo motivo que en G6-1, §3).
+- **Columnas sueltas en `Company`.** El estado fiscal necesita bloqueo propio, historial e idempotencia, y `Company`
+  se bloquea por motivos ajenos (ficha, P6, credenciales).
+- **Un solo campo «estado» libre.** El ambiente y el encendido tienen reglas distintas (producción nunca vuelve a
+  BETA con comprobantes), así que se modelan por separado y se combinan con restricciones de base de datos.
+- **Usar el modo producción de la consola como requisito global.** Ese modo está atado a un RUC (`PRODUCCION <RUC>`,
+  preflight de la empresa dueña). Exigirlo ataría a todas las empresas a la identidad de la dueña de la instalación
+  (§5.2).
 
 ## 3. Modelo de datos (boceto)
 
-Nombres de trabajo; los definitivos se fijan en el PR. Todas las tablas son nuevas y nacen vacías.
+Los nombres son de trabajo; los definitivos se fijan en el PR. Todas las tablas son nuevas y nacen vacías.
 
 ### 3.1 `CompanyFiscalProfile` — una fila por empresa
 
 | Campo | Qué guarda |
 |---|---|
 | `company` | `OneToOneField(Company, PROTECT)` |
-| `provider` | `sunat_see` (único valor; `CHECK`). PSE/OSE no se añade sin su ADR y su adaptador real (P7) |
+| `provider` | `sunat_see` (único valor; `CHECK`). Tiene que coincidir con el `provider` de la credencial que se usa (§5.2). PSE/OSE no se añade sin su ADR y su adaptador real (P7) |
 | `environment` | `beta` / `production` |
 | `status` | `off` / `active` / `paused` / `stopped` (§4) |
-| `issuer_ruc` | el RUC de la empresa al encender; se exige igual a `Company.tax_id` en cada transición y en cada firma |
-| `state_version` | entero que sube en **cada** transición; concurrencia optimista de las pantallas y huella de lo que se aprobó |
-| `production_since`, `production_by` | primera entrada en producción (nunca se borra) |
-| `pause_reason` | texto corto opcional, sin datos de clientes (se limita y se audita) |
-| `last_preflight_at`, `last_preflight_target`, `last_preflight_verdict` | último diagnóstico guardado (GO/AVISO/NO-GO), sin detalle sensible |
+| `issuer_ruc` | **instantánea** del RUC de la empresa al encender. Cada transición y cada firma exigen que siga siendo igual a `Company.tax_id`. No lleva índice propio: la unicidad es la de P6 |
+| `state_version` | entero que sube en **cada** transición. Sirve para la concurrencia optimista de las pantallas y como huella de lo que se aprobó |
+| `production_since`, `production_by` | la primera entrada en producción; nunca se borra |
+| `pause_reason` | texto corto opcional, sin datos de clientes; se limita y se audita |
+| `last_preflight_at`, `last_preflight_target`, `last_preflight_verdict` | el último diagnóstico guardado (GO/AVISO/NO-GO), sin detalle sensible |
 | `created_*`, `updated_*` | quién y cuándo |
 
 Restricciones de base de datos:
-- `status='off'` ⇒ `environment='beta'` (apagado sólo existe antes de producción);
-- `status='stopped'` ⇒ `environment='production'` (la detención de emergencia es de producción; en BETA basta apagar);
-- `status`, `environment` y `provider` dentro de sus valores;
-- **RUC único entre emisoras** (P6): índice único parcial sobre `issuer_ruc` donde `status <> 'off'`.
+- `status='off'` ⇒ `environment='beta'`: apagado sólo existe antes de producción.
+- `status='stopped'` ⇒ `environment='production'`: la detención de emergencia es de producción; en BETA basta con
+  apagar.
+- `status`, `environment` y `provider` dentro de sus valores.
 
-Sin perfil, una empresa está **apagada**: no hay valor por defecto que emita.
+**Quién crea la fila.**
+- La crea T1 (§4) dentro de la transición, después de bloquear la empresa y de pasar `claim_ruc_problem`.
+- Para la empresa dueña de la consola, la crea el comando de §12.
+- Sin fila, la empresa está **apagada**: la emisión no encuentra perfil y se niega. No hay ningún valor por defecto
+  que emita.
+
+**P6.** Las transiciones que dan el RUC a una empresa emisora (T1, y reactivar una empresa con perfil) llaman a
+`fiscal_credentials.claim_ruc_problem` de #478, dentro de su transacción. Así usan el mismo bloqueo consultivo
+(`_lock_ruc`), la misma definición (`ruc_taken`) y la misma negativa (`RUC_UNAVAILABLE`), que no nombra a la otra
+empresa. El índice de respaldo es el de #478 (`fiscal_credential_one_active_per_ruc`). **No** se añade un segundo
+índice sobre `issuer_ruc`: con otra definición de «emisora», dos reglas podrían contradecirse.
 
 ### 3.2 `CompanyFiscalProfileEvent` — historial e idempotencia (sólo se añade)
 
-`profile`, `request_key` (UUID, **único por perfil**), `from_status`, `from_environment`, `to_status`,
-`to_environment`, `state_version_after`, `actor`, `approval` (FK nula a §3.3), `reason_code`, `created_at`.
-Ninguna fila se edita ni se borra desde la aplicación.
+Columnas:
+- `profile`, `request_key` (UUID, **único por perfil**);
+- `from_status`, `from_environment`, `to_status`, `to_environment`, `state_version_after`;
+- `actor`, `approval` (FK nula a §3.3), `reason_code`, `created_at`.
+
+La aplicación nunca edita ni borra una fila.
 
 ### 3.3 `FiscalApprovalRequest` — aprobación reforzada (§8)
 
 | Campo | Qué guarda |
 |---|---|
 | `company`, `action` | `profile_to_production`, `profile_resume_from_stopped`, `profile_production_to_beta`, `credential_activate_production`, `credential_revoke_production`, `credential_discard_production_draft` |
-| `target_type`, `target_id`, `target_version` | lo que se aprueba **exactamente**: el perfil y su `state_version`, o la credencial y su `row_version` |
-| `status` | `pending` → `approved`/`executed` · `rejected` · `cancelled` · `expired` · `failed` |
-| `requested_by`, `requested_at`, `request_reason`, `request_key` | quien pide (UUID único por empresa) |
-| `decided_by`, `decided_at`, `decision_note` | quien aprueba o rechaza |
-| `executed_at`, `failure_code` | resultado de la ejecución |
-| `expires_at` | caducidad (propuesta: 30 minutos, Q4) |
-| `preflight_digest` | resumen sin secretos del diagnóstico que vio quien aprueba |
+| `target_type`, `target_id`, `target_version` | lo que se aprueba **exactamente**: el perfil con su `state_version`, o la credencial con su `row_version` |
+| `status` | `pending` → `executed` · `failed` · `rejected` · `cancelled` · `expired` (§8.4). **No hay estado «aprobado»**: aprobar es ejecutar |
+| `requested_by`, `requested_at`, `request_reason`, `request_key` | quién pide; `request_key` es un UUID único por empresa |
+| `decided_by`, `decided_at`, `decision_note` | quién ejecutó, falló o rechazó al decidir |
+| `cancelled_by`, `cancelled_at` | quién canceló: puede ser quien pidió, o el MASTER |
+| `executed_at`, `failure_code` | el resultado |
+| `expires_at` | la caducidad (propuesta: 30 minutos, Q4) |
+| `preflight_digest` | resumen sin secretos del diagnóstico que vio quien decide |
 
-Restricciones: `decided_by <> requested_by` (`CHECK`, nadie se aprueba a sí mismo); una sola `pending` por empresa y
-acción (índice parcial); estados válidos.
+Restricciones:
+- `decided_by <> requested_by` (`CHECK`): nadie decide sobre lo suyo. La cancelación va en columnas aparte, así que
+  quien pidió puede cancelar sin chocar con esta regla.
+- Una sola `pending` por empresa y acción (índice parcial).
+- Estados válidos, y `executed` ⇒ `decided_by` no nulo.
 
 ### 3.4 Cambios en tablas existentes
 
-- **`FiscalSeries`**: sin columnas nuevas. Cambia quién la gestiona (§9). El código de anexo (`AddressTypeCode`) sigue
-  fuera de alcance.
+- **`FiscalSeries`**: sin columnas nuevas. Cambia quién la gestiona (§9). El código de anexo (`AddressTypeCode`)
+  sigue fuera de alcance.
 - **`FiscalCredential`** (G6-1): sin columnas nuevas. Las acciones de producción pasan por §8.
-- **`FiscalDocument`** (opcional, Q16): `profile_state_version` nula, para saber bajo qué estado nació cada documento.
-- **`Company`**: si G6-1 no trae P6, aquí se valida en la ficha además del índice de §3.1.
-- **Roles**: posible migración de datos como la de G6-1 (`cadb029b`) para que las capacidades nuevas no queden en el
-  `Administrador` sembrado de una instalación nueva.
+- **`FiscalDocument`** (opcional, Q16): una columna `profile_state_version` nula, para saber bajo qué estado nació
+  cada documento.
+- **Roles**: puede hacer falta una migración de datos como la de G6-1 (`cadb029b`), para que las capacidades nuevas
+  no queden en el `Administrador` sembrado de una instalación nueva.
 
-### 3.5 Migraciones futuras (números a partir de 0202+, a coordinar con #467 y #478)
+### 3.5 Migraciones futuras (números desde 0202+, a coordinar con #467 y #478)
 
 1. `CompanyFiscalProfile` y `CompanyFiscalProfileEvent` (aditiva, sin datos).
 2. `FiscalApprovalRequest` (aditiva, sin datos).
-3. Índice único parcial del RUC emisor (sobre la tabla nueva y vacía: sin riesgo de duplicados en el despliegue).
-   Si P6 se aplica también a `Company.tax_id`, ésa sí lee datos: antes se cuenta con una consulta de sólo lectura y
-   la migración **se detiene** con duplicados (patrón de REGISTER-RACE, 0115).
-4. (Opcional) `FiscalDocument.profile_state_version`, nula, sin valor por defecto que reescriba la tabla.
-5. (Si hace falta) datos de roles, como la de G6-1.
+3. (Opcional) `FiscalDocument.profile_state_version`: nula y sin valor por defecto, para no reescribir la tabla.
+4. (Si hace falta) los datos de roles, como en G6-1.
 
-Ninguna migración crea perfiles ni copia el estado de la consola: eso lo hace un comando, con GO (§12). Todas con
-`PGOPTIONS='-c lock_timeout=5s -c statement_timeout=30s'` y guardas de reversa (§13).
+Ninguna migración crea perfiles ni copia el estado de la consola: eso lo hace un comando, con su GO (§12). Todas
+corren con `PGOPTIONS='-c lock_timeout=5s -c statement_timeout=30s'` y tienen guardas de reversa (§13).
 
 ## 4. Máquina de estados del perfil
 
-| Estado | `status` · `environment` | Comprobantes nuevos | Firmar, enviar lo ya creado, RC, RA | Consultar y conciliar |
+| Estado | `status` · `environment` | Comprobantes nuevos | Firmar y enviar lo ya creado; RC y RA | Consultar y conciliar |
 |---|---|---|---|---|
-| **Desactivada** | `off` · `beta` | no | no | no hay nada que consultar en producción |
-| **BETA** | `active` · `beta` | sí, en BETA | sí | — (BETA no tiene consulta) |
-| **BETA en pausa** | `paused` · `beta` | no | sí | — |
+| **Desactivada** | `off` · `beta` | no | no | no aplica: nunca operó producción |
+| **BETA** | `active` · `beta` | sí, en BETA | sí | no aplica: BETA no tiene consulta |
+| **BETA en pausa** | `paused` · `beta` | no | sí | no aplica |
 | **PRODUCCIÓN** | `active` · `production` | sí, en PRODUCCIÓN | sí | sí |
 | **PRODUCCIÓN en pausa** | `paused` · `production` | no | sí | sí |
 | **PRODUCCIÓN detenida** | `stopped` · `production` | no | **no** (emergencia) | sí (propuesta; Q7) |
@@ -201,31 +253,37 @@ Ninguna migración crea perfiles ni copia el estado de la consola: eso lo hace u
 Desactivada ──T1──▶ BETA ◀──T3──▶ BETA en pausa
 BETA / BETA en pausa ──T2──▶ Desactivada
 BETA ──T4 (aprobación §8)──▶ PRODUCCIÓN ◀──T5 / T6──▶ PRODUCCIÓN en pausa
-PRODUCCIÓN / PRODUCCIÓN en pausa ──T7──▶ PRODUCCIÓN detenida ──T8 (aprobación §8)──▶ PRODUCCIÓN
-PRODUCCIÓN (cualquiera, SIN documentos de producción) ──T9 (aprobación §8)──▶ BETA
-PRODUCCIÓN (cualquiera) ──✗──▶ Desactivada   (T10: no existe)
+PRODUCCIÓN / PRODUCCIÓN en pausa ──T7──▶ PRODUCCIÓN detenida
+PRODUCCIÓN detenida ──T11──▶ PRODUCCIÓN en pausa          (para vaciar lo pendiente)
+PRODUCCIÓN detenida ──T8 (aprobación §8)──▶ PRODUCCIÓN
+cualquier estado de PRODUCCIÓN, SIN documentos de producción ──T9 (aprobación §8)──▶ BETA
+cualquier estado de PRODUCCIÓN ──✗──▶ Desactivada          (T10: no existe)
 ```
 
-Transiciones permitidas (cualquier otra se niega con 409 `transition_not_allowed`, auditado):
+Transiciones permitidas (cualquier otra se niega con 409 `transition_not_allowed`, auditado). La columna «MASTER
+solo» se detalla en §8.3.
 
 | # | De → a | Quién (§9) | Confirmación | Condiciones (además de la capa global, §5) |
 |---|---|---|---|---|
-| T1 | Desactivada → BETA | `sales.fiscal.profile.operate` o MASTER | texto `ACTIVAR` | RUC válido y razón social; RUC único (P6); credencial BETA activa o respaldo de la instalación (G6-1); serie BETA de cada tipo que la empresa emite; preflight BETA sin NO-GO |
-| T2 | BETA o BETA en pausa → Desactivada | `operate` o MASTER | texto `APAGAR` | ninguna (BETA no tiene plazos legales). Los documentos BETA pendientes quedan congelados |
-| T3 | BETA ⇄ BETA en pausa | `operate` o MASTER | ninguno al pausar; `ACTIVAR` al reanudar | reanudar repite el preflight BETA |
-| T4 | BETA → PRODUCCIÓN | **aprobación reforzada** (§8); propuesta: con el MASTER en una de las dos firmas (Q3) | `PRODUCCION <RUC>` de quien aprueba | todo §5.2; cola BETA vacía o descartada por escrito (Q10); preflight `--target production` en GO con la credencial y las series de producción **de esta empresa**; y fuera del sistema, «GO activación SUNAT producción &lt;empresa&gt;» |
-| T5 | PRODUCCIÓN → PRODUCCIÓN en pausa | `operate` o MASTER | ninguno (detener tiene que ser fácil) | ninguna |
-| T6 | PRODUCCIÓN en pausa → PRODUCCIÓN | `sales.fiscal.profile.production.approve` o MASTER, una persona (Q6) | `PRODUCCION <RUC>` | preflight de producción sin NO-GO, **salvo cola y plazos** (`staying`, como la consola): lo pendiente necesita la emisión encendida |
-| T7 | PRODUCCIÓN o en pausa → detenida | `production.approve` o MASTER | `DETENER <RUC>` | aviso con el primer plazo legal pendiente (`fiscal_production_state`) |
-| T8 | detenida → PRODUCCIÓN | aprobación reforzada (§8) | `PRODUCCION <RUC>` | como T6 |
-| T9 | PRODUCCIÓN (cualquiera) → BETA | aprobación reforzada, **sólo si la empresa no tiene ningún documento, RC ni RA de producción** | `BETA <RUC>` | pensada para una activación por error (Q11). Con documentos de producción se niega siempre, como la consola hoy |
-| T10 | PRODUCCIÓN (cualquiera) → Desactivada | **no existe** | — | con producción no se apaga: se pausa o se detiene (restricción de §3.1) |
+| T1 | Desactivada → BETA | `sales.fiscal.profile.operate` o MASTER | texto `ACTIVAR` | RUC válido y razón social; `claim_ruc_problem` sin problema (P6); credencial BETA activa o respaldo de la instalación (G6-1); serie BETA de cada tipo que la empresa emite; preflight BETA sin NO-GO |
+| T2 | BETA o BETA en pausa → Desactivada | `operate` o MASTER | texto `APAGAR` | ninguna, porque BETA no tiene plazos legales. Los documentos BETA pendientes quedan congelados |
+| T3 | BETA ⇄ BETA en pausa | `operate` o MASTER | ninguna al pausar; `ACTIVAR` al reanudar | reanudar repite el preflight BETA |
+| T4 | BETA → PRODUCCIÓN | aprobación reforzada (§8) | `PRODUCCION <RUC>`, de quien decide | todo lo de §5; cola BETA vacía o descartada por escrito (Q10), porque los pendientes de BETA no se envían después (§6.3); preflight `--target production` en GO con la credencial y las series de producción **de esta empresa**; y, fuera del sistema, el GO de activación de §15.3 |
+| T5 | PRODUCCIÓN → PRODUCCIÓN en pausa | `operate` o MASTER | ninguna: detener tiene que ser fácil | ninguna |
+| T6 | PRODUCCIÓN en pausa → PRODUCCIÓN | `sales.fiscal.production.approve` o MASTER, una persona (Q6) | `PRODUCCION <RUC>` | preflight de producción sin NO-GO, **salvo cola y plazos** (`staying`, como la consola), porque lo pendiente necesita la emisión encendida |
+| T7 | PRODUCCIÓN o en pausa → detenida | `production.approve` o MASTER | `DETENER <RUC>` | se avisa del primer plazo legal pendiente (`fiscal_production_state`) |
+| T8 | detenida → PRODUCCIÓN | aprobación reforzada (§8) | `PRODUCCION <RUC>` | como en T6 |
+| T9 | cualquier estado de PRODUCCIÓN → BETA | aprobación reforzada, **sólo si la empresa no tiene ningún documento, RC ni RA de producción** | `BETA <RUC>` | es para una activación por error (Q11). Con documentos de producción se niega siempre, como la consola hoy |
+| T10 | cualquier estado de PRODUCCIÓN → Desactivada | **no existe** | — | con producción no se apaga: se pausa o se detiene (restricción de §3.1) |
+| T11 | detenida → PRODUCCIÓN en pausa | `production.approve` o MASTER, una persona | `PAUSA <RUC>` | ninguna más. Sirve para que lo ya emitido vuelva a enviarse antes de su plazo legal sin que nazca nada nuevo |
 
 Reglas comunes:
-- Cada transición nombra el `state_version` que leyó; si cambió, 409 `profile_changed` (§6.4).
-- Cada transición vuelve a comprobar, bajo bloqueo, que `issuer_ruc == Company.tax_id` y que la empresa está activa.
-- **Desactivar la empresa** (`Company.is_active=False`) con el perfil distinto de Desactivada se niega (Q12): una
-  empresa inactiva con producción dejaría documentos sin quien los envíe.
+- Cada transición nombra el `state_version` que leyó y la empresa que muestra la pantalla (§9). Si el
+  `state_version` cambió, 409 `profile_changed` (§6.4).
+- Cada transición vuelve a comprobar bajo bloqueo que `issuer_ruc == Company.tax_id` y que la empresa está activa.
+- **Desactivar la empresa** (`Company.is_active=False`) con el perfil en cualquier estado que no sea Desactivada se
+  niega (Q12): una empresa inactiva con producción dejaría documentos sin quien los envíe. Reactivarla pasa por
+  `claim_ruc_problem` (#478).
 - **Cambiar el RUC** de la empresa con el perfil encendido se niega (extiende `tax_id_change_problem`).
 
 ## 5. Capa global y capa de la empresa
@@ -236,262 +294,482 @@ Una empresa **emite un comprobante nuevo** en el ambiente E sólo si las dos cap
 
 | Capa | Qué tiene que ser cierto | Quién la cambia |
 |---|---|---|
-| Global — instalación | consola SUNAT **encendida y sin pausa** (`fiscal_enabled()`, `new_documents_paused()`) | MASTER |
-| Global — instalación | `FISCAL_COMPANY_PROFILES_ENABLED=1` (nuevo, apagado por defecto) | operador, con su GO |
-| Global — instalación | `FISCAL_COMPANY_CREDENTIALS_ENABLED=1` para cualquier empresa que no sea la dueña del RUC de la instalación (G6-1) | operador, con su GO |
-| Global — sólo producción | `FISCAL_PRODUCTION_ENABLED=1` y `FISCAL_CONSULT_ENABLED=1` | operador, con su GO |
+| Global | consola SUNAT **encendida y sin pausa** (`fiscal_enabled()`, `new_documents_paused()`): un interruptor general, sin RUC (Q1) | MASTER |
+| Global | `FISCAL_COMPANY_PROFILES_ENABLED=1` (nuevo, apagado por defecto) | operador, con su GO |
+| Global | `FISCAL_COMPANY_CREDENTIALS_ENABLED=1` para cualquier empresa que no sea la dueña del RUC de la instalación (G6-1) | operador, con su GO |
+| Global, sólo producción | `FISCAL_PRODUCTION_ENABLED=1` y `FISCAL_CONSULT_ENABLED=1` | operador, con su GO |
 | Empresa | perfil `active` en el ambiente E | §4 |
 
-La capa global **sólo resta**: apagar o pausar la consola detiene a todas las empresas sin tocar sus perfiles; al
-volver, cada una sigue en su estado. Ninguna combinación global enciende a una empresa.
+- **La capa global sólo resta.** Apagar o pausar la consola detiene a todas las empresas sin tocar sus perfiles; al
+  volver, cada una sigue en su estado. Ninguna combinación global enciende a una empresa.
+- **Enviar lo ya emitido** exige la consola encendida (aunque esté en pausa) y que el perfil no esté detenido ni
+  apagado.
 
-### 5.2 Cómo cambia `resolve_environment(company)`
+### 5.2 Cómo cambian `resolve_environment(company)` y el papel de la consola
 
-- **`FISCAL_COMPANY_PROFILES_ENABLED` apagado**: exactamente lo de hoy (consola, G6-1). Además, una guarda nueva:
-  una empresa que **no** es la emisora de la consola y tiene documentos de producción recibe una negativa, nunca BETA
-  (protege la vuelta atrás, §13).
-- **Encendido**: el ambiente es el del perfil de la empresa. Producción exige la capa global de producción, la
-  credencial de producción activa de la empresa (o el respaldo de la instalación sólo para su dueña) y el perfil en
-  producción. Si algo falta, `FiscalConfigError`: falla cerrado, nunca BETA.
-- **El campo «ambiente» de la consola** deja de decidir por las empresas. Propuesta (Q1): con perfiles encendidos,
-  la consola conserva encendido, pausa global y credenciales de la instalación, y su modo producción se convierte en
-  un requisito global más («la instalación admite producción»). Al encender el interruptor, el preflight exige que el
-  perfil de la empresa dueña del RUC de la consola diga lo mismo que la consola, para que nada cambie en ese momento.
+**`FISCAL_COMPANY_PROFILES_ENABLED` apagado.**
+- Pasa exactamente lo de hoy (consola, G6-1).
+- Además hay una guarda nueva para proteger la vuelta atrás (§13): una empresa que **no** es la dueña de la consola y
+  tiene documentos de producción recibe una negativa. Nunca BETA.
+
+**Encendido.**
+- El ambiente es el del perfil de la empresa.
+- Producción exige tres cosas:
+  - la capa global de producción;
+  - el perfil en producción;
+  - la credencial de producción activa **de la empresa** (o el respaldo de la instalación, sólo en el caso de abajo).
+- Si falta algo, `FiscalConfigError`: falla cerrado, nunca BETA.
+- El `provider` del perfil tiene que coincidir con el de la credencial. Hoy los dos sólo admiten `sunat_see`.
+
+**La consola deja de decidir el ambiente de nadie.** Su modo producción está atado a un RUC (`PRODUCCION <RUC>`, y
+`production_activation_problems` corre el preflight de la empresa dueña), así que no se usa como requisito global.
+Con perfiles encendidos, la consola conserva:
+- el **encendido y la pausa globales** (§5.1);
+- las **credenciales de la instalación**. Su modo dice de qué ambiente son esas credenciales. El respaldo de G6-1
+  sirve a la empresa dueña de la consola sólo cuando el perfil de esa empresa está en ese mismo ambiente. Si no
+  coinciden, se niega: unas credenciales BETA nunca firman producción, y al revés tampoco.
+- un papel de **semilla**: al crear el perfil de la empresa dueña (§12), se copia el ambiente de la consola.
 
 ### 5.3 Credenciales de la instalación y RUC único
 
-- El respaldo de G6-1 sigue igual: sólo la única empresa activa con el RUC de la instalación lo recibe.
-- P6: dos empresas con perfil encendido no pueden compartir RUC (índice de §3.1 y validación en la ficha). La
-  negativa no nombra a la otra empresa.
+- El respaldo de G6-1 sigue igual: sólo lo recibe la única empresa activa con el RUC de la instalación, y además en
+  el ambiente de §5.2.
+- **P6.** Se cumple con la primitiva de #478 (§3.1). La negativa no nombra a la otra empresa.
 
 ## 6. Concurrencia
 
 ### 6.1 Bloqueos y su orden
 
-- Orden único: **venta (`Order`) → perfil → serie → intento de envío**. Las transiciones de estado bloquean
-  **empresa → perfil → credencial** (G6-1 ya bloquea empresa → credencial). Nadie bloquea un perfil y después una
-  venta, así que no hay ciclo.
-- **Emisión**: dentro de la transacción que reserva el correlativo, después del bloqueo de la venta, lee el perfil
-  con un bloqueo **compartido** (`SELECT … FOR SHARE`, SQL explícito: Django sólo ofrece `FOR UPDATE`). Varias
-  emisiones de la misma empresa no se esperan entre sí.
-- **Transición**: `SELECT … FOR UPDATE` del perfil con `SET LOCAL lock_timeout = '5s'`. Espera a que terminen las
-  emisiones en curso (transacciones cortas, sin red) y bloquea las que empiecen después. Si se agota el tiempo, 409
-  `profile_busy`, sin cambios.
-- Alternativa, si `FOR SHARE` complica el código: `select_for_update(no_key=True)` en la emisión, que serializa las
-  emisiones de una empresa. Se mide en el ensayo antes de elegir (§14.4).
+**Hecho de PostgreSQL que manda aquí.** Al insertar una fila con FK (por ejemplo `FiscalDocument.company`), PostgreSQL
+toma `FOR KEY SHARE` sobre la fila referida. `FOR KEY SHARE` choca **sólo** con `FOR UPDATE`; no choca con
+`FOR NO KEY UPDATE`. Hoy en la rama de #478 hay dos `FOR UPDATE` **completos** sobre `Company`:
+`fiscal_credentials._activate` y `claim_ruc_problem`.
 
-### 6.2 Ambiente fijado (C3b) dentro de la transacción
+**El ciclo que hay que evitar.**
+1. Una emisión sobre un pedido ya pagado («Emitir») toma el perfil `FOR SHARE`.
+2. Una transición toma `Company` `FOR UPDATE` y espera el perfil, que la emisión tiene compartido.
+3. La emisión inserta `FiscalDocument` y espera `FOR KEY SHARE` sobre `Company`, que la transición tiene.
 
-1. La pantalla muestra el ambiente (contexto de C3b) y manda `expected_environment`.
+Es un interbloqueo. La caja nueva no lo sufre, porque al insertar el pedido ya tomó `FOR KEY SHARE` antes del perfil;
+«Emitir» sí.
+
+**Diseño:** dos medidas, las dos.
+- **Toda ruta de emisión toma `Company` `FOR KEY SHARE` explícitamente antes del perfil.** Así, una transición que
+  tenga `Company` `FOR UPDATE` hace esperar a la emisión **antes** de que ésta tome el perfil, y no hay ciclo.
+- **Las transiciones de G6-2 bloquean `Company` con `FOR NO KEY UPDATE`** (`select_for_update(no_key=True)`), que no
+  frena las inserciones de ventas mientras se pausa. Se pedirá a #478 lo mismo en `_activate` y
+  `claim_ruc_problem`. Si no se cambia, la primera medida sigue evitando el ciclo; sólo se pierde concurrencia.
+
+Django ofrece `FOR UPDATE` con `no_key`, `of`, `nowait` y `skip_locked`, pero **no** `FOR SHARE` ni
+`FOR KEY SHARE`: esos dos se piden con SQL explícito.
+
+**Orden por ruta** («→» = se toma después):
+
+| Ruta | Orden |
+|---|---|
+| Emisión de un original (caja, conversión de cotización, «Emitir») | `Order` `FOR UPDATE` (`of=self`, `_locked_paid_order`) → `Company` `FOR KEY SHARE` → perfil `FOR SHARE` → `FiscalSeries` `FOR UPDATE` (`_reserve`) → inserción de `FiscalDocument` |
+| Nota de crédito o débito (no bloquea el pedido: `fiscal_note_services.py:170-171`) | `Company` `FOR KEY SHARE` → perfil `FOR SHARE` → `FiscalSeries` `FOR UPDATE` → inserción |
+| Generación de RC o RA | `Company` `FOR KEY SHARE` → perfil `FOR SHARE` → `FiscalDailySummary` / `FiscalVoidCommunication` `FOR UPDATE` (`fiscal_summary_services.py:177`, `fiscal_void_services.py:405`) → inserción |
+| Envío de un documento (creación del intento) | `FiscalDocument` `FOR UPDATE` (`fiscal_services.py:889`) → `Company` `FOR KEY SHARE` → perfil `FOR SHARE` → `FiscalSubmissionAttempt` `FOR UPDATE` (`:892`) → inserción del intento. Envío de RC o RA: la fila del resumen o de la baja, y después lo mismo |
+| Transición de estado (§4) | `Company` `FOR NO KEY UPDATE` → (`_lock_ruc`, consultivo, si la transición da el RUC: T1 y reactivar) → perfil `FOR UPDATE` → `FiscalCredential` `FOR UPDATE` (si se toca) → `FiscalApprovalRequest` `FOR UPDATE` (si la hay) |
+| Acciones de credenciales (G6-1, también cuando las ejecuta una aprobación) | el mismo orden de la transición: `Company` → `_lock_ruc` → perfil → `FiscalCredential` → `FiscalApprovalRequest` |
+| Crear, cancelar o hacer caducar una solicitud de aprobación | `Company` `FOR NO KEY UPDATE` → `FiscalApprovalRequest` `FOR UPDATE` |
+
+Reglas:
+- Las filas de negocio (pedido, documento, resumen, baja) van **antes** que `Company` y el perfil.
+- Las transiciones **nunca** bloquean filas de negocio: para T9 sólo **cuentan** documentos, sin bloquearlos.
+- Todo se ejercita con las pruebas de §14.3. Si el orden falla, el `lock_timeout` lo convierte en 409 `profile_busy`
+  y no en una espera eterna.
+
+**Tiempo de espera y alternativa.**
+- Las transiciones usan `SET LOCAL lock_timeout = '5s'`. Si se agota, 409 `profile_busy`, sin cambios.
+- Si `FOR SHARE` complica el código, la alternativa es que la emisión tome el perfil con `FOR NO KEY UPDATE`. Eso
+  serializa las emisiones de una empresa, que es justo lo que `_reserve` evita a propósito para no poner en cola a
+  sucursales distintas. Se mide en el ensayo antes de elegir (§14.5).
+
+### 6.2 Ambiente explícito y fijado (C3b) dentro de la transacción
+
+Toda emisión **nueva** lleva su ambiente explícito:
+- caja (web y v1);
+- conversión de cotización;
+- «Emitir»;
+- **notas de crédito y débito**;
+- **generación manual de RC y RA**.
+
+Si el ambiente **falta**, la respuesta es **409 `environment_missing`, en BETA y en PRODUCCIÓN**. Su ausencia nunca
+se lee como permiso para BETA (decisión definitiva de C3b).
+
+Consecuencias de la regla:
+- **POS móvil (API v1).** No manda el ambiente, así que deja de obtener comprobantes electrónicos hasta que una versión
+  de la aplicación lo mande. Su nota de venta interna sigue funcionando.
+- **Pestaña antigua de la caja web.** Recibe el 409, vuelve a leer el contexto y pide confirmar.
+- **Generación automática futura de RC** (C3b siguientes). Nombra el ambiente en su llamada, como cualquier otra
+  emisión.
+
+Pasos:
+1. La pantalla muestra el ambiente (contexto de C3b) y manda `expected_environment`. En PRODUCCIÓN, además,
+   `confirm_real_emission: true`; sin él, 409 `production_confirmation_required`.
 2. La caja fija el ambiente al empezar (C3b) y comprueba las credenciales de ese ambiente.
-3. **Nuevo**: bajo el bloqueo del perfil, se vuelve a leer: `status == active` y `environment ==` el fijado. Si no:
-   - otro ambiente → `FiscalEnvironmentChanged` → **409 `environment_changed`**, la transacción se deshace entera
-     (venta nueva, número, stock) y se audita después del rollback (patrón de C3b);
-   - en pausa, detenida o apagada → negativa con el motivo (400, como la pausa de hoy; `fiscal_issue_refused`,
-     motivo `company_paused`, `company_stopped` o `company_off`).
-4. Recién entonces se bloquea la serie y se reserva el número. La serie tiene que ser del ambiente fijado.
+3. **Nuevo:** bajo el bloqueo del perfil (§6.1) se vuelve a leer el estado. Tiene que ser `status == active` y
+   `environment ==` el fijado.
+   - **Otro ambiente:** `FiscalEnvironmentChanged`, que se responde 409 `environment_changed`. La transacción se
+     deshace entera (venta nueva, número, stock) y se audita después del rollback, con el mismo patrón que C3b.
+   - **En pausa, detenida o apagada:** negativa con el motivo: 400, como la pausa de hoy. Queda en la bitácora como
+     `fiscal_issue_refused`, con motivo `company_paused`, `company_stopped` o `company_off`.
+4. Después se bloquea la serie y se reserva el número. La serie tiene que ser del ambiente fijado: es la comprobación
+   `_environment_still`, que #476 ya hace después de `_reserve`.
 
-Toda emisión **nueva** lleva el ambiente explícito: caja, conversión de cotización y «Emitir» (ya en C3b), y además
-**notas de crédito y débito** y la **generación manual de RC y RA**. Una nota hereda el ambiente de su original: si
-la empresa opera otro, se niega. Sin ambiente en PRODUCCIÓN, 409 (`environment_missing`); en BETA, el servidor
-fija BETA, como C3b para pestañas antiguas y la app móvil.
+Una nota hereda el ambiente de su original. Si la empresa opera otro ambiente, se niega (ya lo hace
+`fiscal_note_services.py:162-167`).
 
 ### 6.3 Qué pasa con lo que está en curso
 
+Recordatorio del código actual: un documento **sólo** se envía o se consulta en el ambiente que opera su empresa
+(`resolve_provider`, `fiscal_config.py:738-743`). G6-2 **no** cambia esa regla. Por eso:
+- T4 exige la cola BETA vacía o descartada;
+- T9 sólo existe sin documentos de producción;
+- nunca hay un documento de producción pendiente en una empresa que opera BETA.
+
 | Momento | Pausa (T3/T5) | Cambio de ambiente (T4/T9) | Detención (T7) |
 |---|---|---|---|
-| Pantalla mostrada, sin enviar | al cobrar: negativa por pausa | 409 `environment_changed`; la pantalla relee y pide confirmar otra vez | negativa por detención |
-| Transacción de reserva en curso | termina; el documento nace; la pausa se aplica al confirmar | termina en el ambiente fijado; el cambio espera | termina; el documento nace pero no se envía mientras siga detenida |
-| Documento creado, sin firmar o sin enviar | se firma y se envía | se envía con la credencial **de su ambiente**; BETA pendiente queda congelada al pasar a producción (como hoy) | no se envía hasta reanudar (atención a los plazos) |
+| Pantalla mostrada, sin enviar | al cobrar: negativa por pausa | 409 `environment_changed`; la pantalla vuelve a leer y pide confirmar otra vez | negativa por detención |
+| Transacción de reserva en curso | termina; el documento nace; la pausa vale para lo siguiente | termina en el ambiente fijado; el cambio espera el bloqueo | termina; el documento nace, pero no se envía mientras siga detenida |
+| Documento creado, sin firmar o sin enviar | se firma y se envía | **queda congelado** si es del ambiente anterior: `resolve_provider` lo niega. En T4 sólo puede ser de BETA (descartado por escrito); en T9 no puede existir | no se envía hasta T11 o T8 (cuidado con los plazos) |
 | Envío en la red | termina y se registra | termina y se registra | termina y se registra; lo incierto queda para conciliar |
-| Incierto (`SUBMISSION_ERROR` / `SUBMISSION_UNKNOWN`) | se concilia | se concilia con la credencial de su ambiente | se concilia (Q7) |
-| RC y RA | siguen | cada RC/RA es de un ambiente y sólo incluye documentos de ése | no se envían |
+| Incierto (`SUBMISSION_ERROR` / `SUBMISSION_UNKNOWN`) | se concilia | sólo existe en producción, y producción no vuelve a BETA con documentos | se concilia (Q7) |
+| RC y RA | siguen | cada RC o RA es de un ambiente y sólo incluye documentos de ése | no se envían; T11 los libera |
 
 ### 6.4 Dos personas a la vez
 
-- Dos transiciones simultáneas: la segunda ve otro `state_version` → 409 `profile_changed`.
-- Aprobación y cambio del objetivo (por ejemplo, se guarda otro borrador de credencial): `target_version` ya no
-  coincide → la aprobación pasa a `failed` (`target_changed`) y no ejecuta nada.
-- Dos aprobaciones del mismo pedido: la ejecución cambia `approved → executed` bajo `FOR UPDATE` del pedido; la
-  segunda devuelve el resultado ya registrado.
+- **Dos transiciones simultáneas.** La segunda ve otro `state_version` y recibe 409 `profile_changed`.
+- **Decisión sobre una aprobación cuyo objetivo cambió** (por ejemplo, alguien guardó otro borrador de credencial).
+  `target_version` ya no coincide: la solicitud pasa a `failed` (`target_changed`) y no ejecuta nada.
+- **Dos decisiones sobre la misma solicitud.** La primera la lleva de `pending` a un estado final, bajo `FOR UPDATE`;
+  la segunda recibe ese estado final sin efecto.
 
 ## 7. Idempotencia
 
-- **Transiciones**: cada petición trae `request_key` (UUID) y `expected_state_version`. La misma clave con el mismo
-  contenido devuelve el resultado guardado en `CompanyFiscalProfileEvent`, sin otra transición ni otra entrada de
-  bitácora; con otro contenido, 409 `idempotency_mismatch`. Pedir el estado en que ya está: 200 `unchanged`, sin evento.
-- **Aprobaciones**: `request_key` único por empresa; la ejecución ocurre una sola vez (`executed_at` bajo bloqueo).
-- **Emisión**: sin cambios. Un original vivo por venta, `request_key` en notas, y en caja la huella de idempotencia
-  sin el ambiente (C3b): un reintento con la misma clave devuelve la venta ya hecha aunque el perfil haya cambiado.
-- **Comando de importación** (§12): volver a ejecutarlo con el perfil ya creado no hace nada y lo dice.
+- **Transiciones.** Cada petición trae `request_key` (UUID) y `expected_state_version`.
+  - La misma clave con el mismo contenido devuelve el resultado guardado en `CompanyFiscalProfileEvent`, sin otra
+    transición ni otra entrada en la bitácora.
+  - La misma clave con otro contenido: 409 `idempotency_mismatch`.
+  - Pedir el estado en que ya está: 200 `unchanged`, sin evento.
+- **Aprobaciones.** `request_key` es único por empresa. La decisión ocurre una sola vez (§6.4).
+- **Emisión: sin cambios.**
+  - Un original vivo por venta.
+  - `request_key` en las notas.
+  - En la caja, la huella de idempotencia no incluye el ambiente (C3b). Un reintento con la misma clave devuelve la
+    venta ya hecha, aunque el perfil haya cambiado. Una petición negada no escribió nada, así que se puede repetir
+    con la misma clave.
+- **Comando de importación** (§12). Volver a ejecutarlo con el perfil ya creado no hace nada, y lo dice.
 
 ## 8. Delegación de las acciones de PRODUCCIÓN (P2)
 
 Hoy (G6-1) sólo el MASTER activa, revoca o descarta credenciales de producción. G6-2 permite delegarlo a
-administradores fiscales que el MASTER designe, **sin** que una sola persona de la empresa pueda hacerlo sola.
+administradores fiscales que **el MASTER** designe. Ninguna persona de la empresa puede hacerlo sola, ni fabricar una
+segunda firma.
 
 ### 8.1 Opciones
 
 | Opción | Cómo | A favor | En contra |
 |---|---|---|---|
-| A. Sólo texto escrito | una persona con la capacidad escribe `PRODUCCION <RUC>` | simple | una sola persona (o una sesión robada) decide |
-| B. Dos personas | una pide, **otra distinta** aprueba y escribe el texto | separa funciones; patrón ya usado (conteos, DEC-INV-06; parte de pago) | hacen falta dos personas con capacidad |
-| C. Aprobación del MASTER | la empresa pide; sólo el MASTER aprueba | control central | el MASTER es cuello de botella; equivale a hoy |
-| D. B + MASTER en una de las dos firmas | B, y al menos una de las dos es el MASTER | máximo control | casi igual a C |
+| A. Sólo texto escrito | una persona con la capacidad escribe `PRODUCCION <RUC>` | simple | decide una sola persona (o una sesión robada) |
+| B. Dos personas | una pide; **otra distinta** decide y escribe el texto | separa funciones; ya se usa en conteos (DEC-INV-06) y en parte de pago | hacen falta dos personas con capacidad |
+| C. Aprobación del MASTER | la empresa pide; sólo el MASTER aprueba | control central | el MASTER se vuelve un cuello de botella; equivale a hoy |
+| D. B con el MASTER en una de las dos firmas | B, y al menos una de las dos es el MASTER | el máximo control | casi igual a C |
 
 ### 8.2 Propuesta
 
-- **Credenciales de producción** (activar, revocar, descartar borrador): **B**. Pide alguien con
-  `sales.fiscal.production.request`; aprueba **otra persona** con `sales.fiscal.production.approve` en esa empresa,
-  o el MASTER. Quien aprueba ve el diagnóstico de la versión exacta y escribe `PRODUCCION <RUC>` (activar),
-  `REVOCAR <RUC>` (revocar) o `DESCARTAR <RUC>` (descartar). Aprobar **es** ejecutar: no queda una ventana entre
-  aprobado y hecho.
-- **Pasar la empresa a PRODUCCIÓN** (T4) y **reanudar desde detenida** (T8): **D** (Q3).
-- **El MASTER solo** sigue pudiendo las acciones de credenciales, con su texto, como en G6-1 (Q2).
-- Se mantiene la regla de G6-1: revocar una credencial de producción **se niega** si la empresa tiene documentos de
-  producción; se rota. La revocación de emergencia de una credencial comprometida es Q8.
-- Caducidad (Q4), una sola petición pendiente por acción y empresa, cancelable por quien la pidió o por el MASTER.
-- Sin reautenticación hasta que exista (Q5). Si se añade, la pide la aprobación, no la solicitud.
-- Las capacidades nunca se conceden solas (§9). Las dos firmas tienen que ser de personas con membresía **activa**
-  en la empresa en el momento de aprobar.
+- **Credenciales de producción** (activar, revocar, descartar el borrador): **opción B**.
+  - Pide alguien con `sales.fiscal.production.request`.
+  - Decide **otra persona** con `sales.fiscal.production.approve` en esa empresa, o el MASTER.
+  - Quien decide ve el diagnóstico de la versión exacta y escribe el texto: `PRODUCCION <RUC>` para activar,
+    `REVOCAR <RUC>` para revocar, `DESCARTAR <RUC>` para descartar.
+- **Quién no puede decidir.** Quien decide **no puede** ser:
+  - quien pidió;
+  - quien guardó por última vez el borrador objetivo (`updated_by`);
+  - ninguna persona nombrada en el `secret_meta` de ese borrador (quien cargó un secreto).
+
+  Quien prepara la clave no la aprueba.
+- **Pasar la empresa a PRODUCCIÓN** (T4) y **volver desde detenida** (T8): **opción D** (Q3).
+- **No hay «aprobación propia».** No existe un equivalente de `inventory.counts.approve_own` ni de
+  `sales.tradein.tariff.approve_own` (`capabilities.py:119-122` y `:275`). El `CHECK` de §3.3 lo impide también en
+  la base de datos.
+- **Revocar con documentos de producción.** Se mantiene la regla de G6-1: revocar una credencial de producción **se
+  niega** si la empresa tiene documentos de producción; lo que se hace es rotar. La revocación de emergencia de una
+  credencial comprometida es Q8.
+- **Reautenticación.** No se pide hasta que exista (Q5). Si se añade, la pide la decisión, no la solicitud.
+
+### 8.3 Cuándo puede actuar solo el MASTER
+
+| Acción | Personas | ¿El MASTER solo? |
+|---|---|---|
+| T1, T2, T3, T5 | una | sí |
+| T6 (reanudar desde pausa), T7 (detener), T11 (de detenida a pausa) | una, con texto | sí |
+| T4 (pasar a PRODUCCIÓN), T8 (de detenida a PRODUCCIÓN) | dos, una de ellas el MASTER (D) | **no** (propuesta; Q3 pregunta si basta el MASTER solo con texto) |
+| T9 (de PRODUCCIÓN a BETA sin documentos) | dos | sí, con texto (Q11) |
+| Activar, revocar o descartar credenciales de PRODUCCIÓN | dos (B) | sí, con texto, como en G6-1 (Q2) |
+| Encendido y pausa global de la consola; interruptores del servidor | — | sólo MASTER u operador, como hoy |
+
+Las dos firmas tienen que ser de personas que, **en el momento de decidir**, sean **miembros activos de la empresa
+con la capacidad, o el MASTER**.
+
+### 8.4 Ciclo de vida de una solicitud
+
+- `pending` puede terminar así:
+  - **`executed`**: quien decide aprueba y, en la **misma** transacción, se ejecuta la acción.
+  - **`failed`**: al decidir, el objetivo cambió (`target_changed`), o quien pidió o quien decide perdió la membresía
+    o la capacidad (`authority_lost`).
+  - **`rejected`**: quien decide la rechaza.
+  - **`cancelled`**: la cancela quien pidió, o el MASTER (`cancelled_by`).
+  - **`expired`**: pasó `expires_at`.
+- **Una negativa temporal no la cierra.** Si al decidir el preflight está en NO-GO, la ejecución se niega, la
+  solicitud **sigue `pending`** y la negativa queda en la bitácora (`fiscal_approval_refused`).
+- **Caducidad perezosa, bajo bloqueo.** Al crear una solicitud nueva y al decidir una, toda `pending` vencida de esa
+  empresa y acción pasa a `expired` (auditada) antes de seguir. Un comando de limpieza periódica es opcional y
+  necesita su propio GO de cron.
+- **Al ejecutar se vuelve a comprobar todo:**
+  - quien pidió sigue siendo miembro activo con `request`, o es el MASTER;
+  - quien decide sigue siendo miembro activo con `approve`, o es el MASTER;
+  - el objetivo y su versión;
+  - todas las condiciones de la transición o de la acción.
 
 ## 9. Permisos y capacidades
 
-Todas **de concesión explícita** (`EXPLICIT_GRANT_CODES`): ningún preset, ni el `Administrador`, ni los roles
-anteriores a RBAC las tienen. Nadie concede lo que no tiene, así que al principio sólo el MASTER.
+Todas las capacidades nuevas son **de concesión explícita** (`EXPLICIT_GRANT_CODES`) y **sólo las concede el MASTER**
+(`MASTER_GRANT_ONLY_CODES`, el mecanismo P1 que trae #478). Eso significa:
+- ningún preset las tiene, ni el `Administrador`, ni los roles anteriores a RBAC;
+- quien tenga `roles.manage` o `memberships.manage` **no puede** ponerlas en un rol, ni asignar o reactivar un rol que
+  las lleve, aunque él mismo las tenga.
+
+Así un administrador de la empresa no puede invitar una segunda cuenta suya y darle la otra firma. Queda un riesgo
+residual: el MASTER podría dar las dos capacidades a dos cuentas de una misma persona. Eso es confianza en el MASTER y
+no lo resuelve el código.
 
 | Capacidad (nombre de trabajo) | Para qué |
 |---|---|
-| `sales.fiscal.profile.view` | ver estado, historial y diagnóstico de su empresa |
-| `sales.fiscal.profile.operate` | encender y apagar BETA, pausar y reanudar BETA, **pausar** producción |
-| `sales.fiscal.production.request` | pedir pasar a producción y acciones de credenciales de producción |
-| `sales.fiscal.production.approve` | aprobar lo que otra persona pidió; reanudar producción desde pausa; detener |
-| `sales.fiscal.series.manage` | series BETA de su empresa; crear series de producción con texto (Q9) |
+| `sales.fiscal.profile.view` | ver el estado, el historial y el diagnóstico de su empresa |
+| `sales.fiscal.profile.operate` | T1, T2, T3 y T5: encender y apagar BETA, pausar y reanudar BETA, **pausar** producción |
+| `sales.fiscal.production.request` | pedir T4, T8, T9 y las acciones de credenciales de producción |
+| `sales.fiscal.production.approve` | decidir lo que pidió otra persona; T6, T7 y T11 |
+| `sales.fiscal.series.manage` | las series BETA de su empresa; crear series de producción con texto (Q9) |
 
-Se mantienen `sales.fiscal.credentials.view` y `.manage` (G6-1) para las acciones de BETA.
+Se mantienen `sales.fiscal.credentials.view` y `.manage` de G6-1 para las acciones de BETA.
 
-Reglas:
-- La empresa sale de la sesión (`_company_context`), nunca de un id en la petición; sin la capacidad en esa empresa,
-  403; sobre otra empresa, 404.
-- `request` y `approve` en la misma persona no le permiten aprobar lo suyo (`CHECK` de §3.3).
-- Lo global (consola, interruptores del servidor) sigue siendo del MASTER y del operador.
+Reglas de acceso (como en `fiscal_credential_views.py`):
+- **La empresa.** Se elige con `?company=` en la query, que `_company_context` (`admin_views.py:138-198`) valida
+  contra el acceso de quien llama. Si no hay acceso a la empresa, o falta la capacidad, la respuesta es **403**.
+- **Sin puente heredado.** Se llama con un conjunto de roles heredados vacío (`_NO_LEGACY_BRIDGE`): ningún rol
+  anterior a RBAC entra por esa vía.
+- **Objetos de otra empresa.** Una solicitud de aprobación o un evento de otra empresa se buscan dentro de la empresa
+  del contexto. Si no están ahí, 404.
+- **Cada escritura nombra la empresa** que muestra la pantalla, en el cuerpo de la petición. Si no coincide con el
+  contexto, 409 sin cambios, para que otra pestaña no cambie el destino.
+- **Las dos firmas.** `request` y `approve` en la misma persona no le permiten decidir lo suyo (§8.2 y el `CHECK` de
+  §3.3).
+- **Lo global** (encendido y pausa de la consola, interruptores del servidor) sigue siendo del MASTER y del operador.
 
 ## 10. Auditoría
 
-`AdminAuditLog`, siempre con `company`, `target_type='fiscal_profile'` o `'fiscal_approval'`. Metadatos: estados de
-origen y destino, `state_version`, id de aprobación y códigos de motivo. **Nunca** secretos, RUC de otra empresa,
-importes ni datos de clientes.
+Todo va a `AdminAuditLog`, siempre con `company` y con `target_type='fiscal_profile'` o `'fiscal_approval'`.
+- **Metadatos:** estados de origen y destino, `state_version`, id de la aprobación y códigos de motivo.
+- **Nunca:** secretos, el RUC de otra empresa, importes ni datos de clientes.
 
-- Perfil: `fiscal_profile_created`, `fiscal_profile_enabled`, `fiscal_profile_disabled`, `fiscal_profile_paused`,
-  `fiscal_profile_resumed`, `fiscal_profile_stopped`, `fiscal_profile_environment_changed`,
-  `fiscal_profile_change_refused` (motivo), `fiscal_profile_imported` (§12).
-- Aprobaciones: `fiscal_approval_requested`, `fiscal_approval_approved`, `fiscal_approval_rejected`,
-  `fiscal_approval_cancelled`, `fiscal_approval_expired`, `fiscal_approval_executed`, `fiscal_approval_failed`.
-- Credenciales: los de G6-1 (`fiscal_credential_*`), con el id de aprobación cuando lo hubo.
-- Series: los de hoy (`fiscal_series_*`), con quién y por qué capacidad.
-- Emisión: `fiscal_issue_refused` / `fiscal_submit_refused` con motivos nuevos (`company_off`, `company_paused`,
-  `company_stopped`, `global_off`, `global_paused`, `environment_changed`, `environment_missing`).
-- Las negativas se escriben **después** del rollback, para que sobrevivan (patrón de C3b).
+Eventos:
+- **Perfil:**
+  - `fiscal_profile_created`, `fiscal_profile_imported` (§12);
+  - `fiscal_profile_enabled`, `fiscal_profile_disabled`;
+  - `fiscal_profile_paused`, `fiscal_profile_resumed`, `fiscal_profile_stopped`;
+  - `fiscal_profile_environment_changed`;
+  - `fiscal_profile_change_refused`, con el motivo.
+- **Aprobaciones:**
+  - `fiscal_approval_requested`;
+  - `fiscal_approval_executed`, que nombra a quien pidió y a quien decidió;
+  - `fiscal_approval_refused` (negativa temporal, sigue pendiente);
+  - `fiscal_approval_failed`, `fiscal_approval_rejected`, `fiscal_approval_cancelled`, `fiscal_approval_expired`.
+- **Credenciales:** los eventos de G6-1 (`fiscal_credential_*`), con el id de la aprobación cuando la hubo.
+- **Series:** los de hoy (`fiscal_series_*`), con quién y con qué capacidad.
+- **Emisión:** `fiscal_issue_refused` y `fiscal_submit_refused`, con motivos nuevos: `company_off`, `company_paused`,
+  `company_stopped`, `global_off`, `global_paused`, `environment_changed`, `environment_missing` y
+  `production_confirmation_required`.
+
+Las negativas se escriben **después** del rollback, para que sobrevivan (el patrón de C3b).
 
 ## 11. Diagnóstico por empresa
 
-- **`fiscal_preflight --company <slug>`**: el objetivo por defecto pasa a ser el ambiente del perfil. Líneas nuevas
-  del área `perfil`: estado y ambiente; cada requisito global con su propio GO/NO-GO (para saber **cuál** capa
-  falta); credencial del ambiente (origen y versión, sin valores); RUC único; aprobaciones pendientes. Sigue sin red,
-  sin escribir y sin secretos.
-- **`fiscal_production_state --json`**: conteos por empresa en producción (por `slug`, sin RUC ni identificadores
-  de documentos) y el primer plazo legal de cada una. Lo lee el kit antes de desplegar o volver atrás.
-- **Panel «Configuración › SUNAT de la empresa»**: estado, botones según la capacidad y la transición, diagnóstico
-  y aprobaciones pendientes. API de sólo lectura `GET admin/fiscal-profile/` y `…/diagnosis/`. Ninguna petición del
-  panel llama a SUNAT.
-- **Vigilancia**: la línea de cron propuesta en `sunat-estado-2026-11.md` §6.1 se repite por cada empresa en
-  producción (necesita su GO, como cualquier cron).
+- **`fiscal_preflight --company <slug>`.**
+  - El objetivo por defecto pasa a ser el ambiente del perfil.
+  - Líneas nuevas en el área `perfil`:
+    - el estado y el ambiente;
+    - cada requisito global con su propio GO o NO-GO, para saber **qué** capa falta;
+    - la credencial del ambiente: origen y versión, sin valores;
+    - P6;
+    - las aprobaciones pendientes.
+  - Sigue sin red, sin escribir y sin secretos.
+- **`fiscal_production_state --json`.**
+  - Sigue dando los totales de la instalación.
+  - Con una opción nueva, `--per-company`, da conteos por empresa en producción y el primer plazo legal de cada una.
+  - Por empresa usa el `slug`, sin RUC ni identificadores de documentos.
+  - **Los slugs son datos de los clientes de la plataforma.** El kit guarda esa salida en su carpeta de registros del
+    servidor, con los mismos permisos que los respaldos. Fuera del servidor se comparten sólo los totales.
+- **Panel «Configuración › SUNAT de la empresa».**
+  - Muestra el estado, los botones que permiten la capacidad y la transición, el diagnóstico y las aprobaciones
+    pendientes.
+  - API de sólo lectura: `GET admin/fiscal-profile/?company=<id>` y `…/diagnosis/`.
+  - Ninguna petición del panel llama a SUNAT.
+- **Vigilancia.** La línea de cron propuesta en `sunat-estado-2026-11.md` §6.1 se repite por cada empresa en
+  producción. Necesita su GO, como cualquier cron.
 
 ## 12. Compatibilidad y migración desde G6-1
 
-1. **Despliegue** con `FISCAL_COMPANY_PROFILES_ENABLED=0`: nada cambia. Tablas vacías; el panel dice que el
-   interruptor está apagado.
-2. **Ensayo del comando** (sin GO): `manage.py fiscal_profiles_from_installation --company <slug>` dice qué perfil
-   crearía (estado y ambiente de la consola, si la empresa es la dueña del RUC, credenciales y series disponibles).
-   No escribe.
-3. **Creación del perfil de la empresa dueña** (con GO): `… --apply --confirm "PERFIL <RUC>"` crea su perfil
-   **igual** a la consola (BETA o PRODUCCIÓN, pausa incluida). Las demás empresas no reciben perfil: quedan
-   apagadas hasta que alguien las encienda.
-4. **Interruptor** `FISCAL_COMPANY_PROFILES_ENABLED=1` (operador, con su GO, recreando sólo el backend). El
-   preflight de la empresa dueña tiene que decir exactamente lo mismo que antes.
-5. Después, cada empresa nueva pasa por T1 (BETA) y, si llega, por T4 (producción).
+1. **Despliegue con `FISCAL_COMPANY_PROFILES_ENABLED=0`.**
+   - No cambia nada. Las tablas quedan vacías y el panel dice que el interruptor está apagado.
+   - En el mismo PR se añaden el interruptor a `deploy/.env.production.example` (valor 0) y a `deploy/preflight.py`.
+   - `deploy/preflight.py` lo conoce y marca ATENCIÓN en dos casos:
+     - si está encendido sin `FISCAL_COMPANY_CREDENTIALS_ENABLED`;
+     - si alguna empresa en producción no tiene perfil.
+2. **Ensayo del comando** (no necesita GO). `manage.py fiscal_profiles_from_installation --company <slug>` dice qué
+   perfil crearía:
+   - el ambiente de la consola;
+   - si la empresa es la dueña del RUC;
+   - las credenciales y las series disponibles.
 
-Requisitos previos: G6-1 (#478) y C3b (#476) fusionados y desplegados; P6 en vigor.
+   No escribe nada.
+3. **Creación del perfil de la empresa dueña de la consola** (con su GO). `… --apply --confirm "PERFIL <RUC>"` crea
+   el perfil:
+   - con el **ambiente** de la consola;
+   - con `status=active`, aunque la consola esté en pausa o apagada.
+
+   **El perfil no copia la pausa ni el apagado de la consola.** Esos dos siguen valiendo como capa global (§5.1).
+   Copiarlos obligaría a reanudar dos veces y crearía dos estados que pueden discrepar. Las demás empresas no reciben
+   perfil: quedan apagadas hasta que alguien las encienda.
+4. **Interruptor `FISCAL_COMPANY_PROFILES_ENABLED=1`.** Lo enciende el operador, con su GO, recreando sólo el
+   backend. El preflight de la empresa dueña de la consola tiene que decir exactamente lo mismo que antes.
+5. **Después**, cada empresa nueva pasa por T1 (BETA) y, si llega, por T4 (producción).
+
+Requisitos previos:
+- G6-1 (#478, con P1 y P6) y C3b (#476) fusionados y desplegados;
+- la credencial de producción de la empresa dueña activada según G6-1 §7, paso 3 (§15.3, paso 4).
 
 ## 13. Vuelta atrás
 
-- **Apagar `FISCAL_COMPANY_PROFILES_ENABLED`**: vuelve a lo de G6-1. Seguro **sólo** si ninguna empresa que no sea la
-  dueña de la consola está en producción o tiene documentos de producción; si las hay, la guarda de §5.2 las hace
-  fallar cerrado (sin emitir en BETA), y sus envíos pendientes quedan sin salida: hay que volver a encender antes del
-  primer plazo legal. El kit lo comprueba con `fiscal_production_state`.
-- **Vuelta atrás de código a una versión sin G6-2**: el código anterior ignora los perfiles. Con empresas que no son
-  la dueña operando producción, el código anterior **no sabría** enviarlas, y si tienen credenciales BETA activas
-  (G6-1 encendido) podría emitir en BETA para ellas. Por eso, antes de volver atrás: pausar a esas empresas no basta
-  (el código anterior no lee la pausa); hay que **apagar `FISCAL_COMPANY_CREDENTIALS_ENABLED`** (fallan cerrado por
-  `issuer_problems`) y volver a desplegar G6-2 antes del primer plazo. Sin empresas así, la vuelta atrás es segura.
-- **Reversa de migraciones**: guardas que la niegan mientras exista un perfil distinto de Desactivada, una
-  aprobación ejecutada o un documento de producción de una empresa que no es la dueña de la consola. Termina con las
-  guardas de la cadena (`refuse_reverse_with_trade_in_tickets`, `refuse_reverse_with_quote_tickets`) y la de G6-1.
-- **Nunca** se edita `deploy/.env.production` como parte de una vuelta atrás de código (regla de C3).
+**Regla de C3, que se mantiene:** una vuelta atrás de **código** nunca edita `deploy/.env.production`. Por eso apagar
+un interruptor es una **operación propia, anterior**, con su propio GO (§15.3), y no parte de la vuelta atrás.
+
+Orden, deteniéndose en cuanto el problema quede resuelto:
+
+1. **Pausar o detener** desde el panel a las empresas afectadas. No necesita GO de servidor: son acciones de la
+   aplicación con su permiso.
+2. **Apagar `FISCAL_COMPANY_PROFILES_ENABLED`** («GO apagar interruptor G6-2 perfiles»). El sistema vuelve a lo de
+   G6-1. Es seguro **sólo si** ninguna empresa que no sea la dueña de la consola está en producción ni tiene
+   documentos de producción.
+   - Si las hay, la guarda de §5.2 las hace fallar cerrado (no emiten en BETA), pero sus envíos pendientes se quedan
+     sin salida: hay que volver a encender antes del primer plazo legal.
+   - El kit lo comprueba con `fiscal_production_state --per-company`.
+3. **Apagar `FISCAL_COMPANY_CREDENTIALS_ENABLED`** («GO apagar interruptor G6 credenciales»). Sólo hace falta antes de
+   volver a un código **sin** G6-2 si alguna empresa que no es la dueña tiene credenciales BETA activas. Ese código
+   ignora los perfiles y la pausa, y les dejaría emitir en BETA. Con el interruptor apagado fallan cerrado por
+   `issuer_problems`.
+4. **Volver atrás el código** («GO vuelta atrás &lt;release&gt; &lt;sha&gt;»).
+   - El código anterior **no sabe** enviar los documentos de producción de esas empresas: hay que volver a desplegar
+     G6-2 antes del primer plazo.
+   - Si no hay empresas así, la vuelta atrás es segura.
+5. **Revertir las migraciones** («GO reversa migraciones G6-2»). Casi nunca hace falta: el código anterior ignora las
+   tablas nuevas. Las guardas niegan la reversa mientras exista:
+   - un perfil distinto de Desactivada;
+   - una aprobación ejecutada;
+   - un documento de producción de una empresa que no es la dueña de la consola.
+
+   La reversa termina con las guardas de la cadena (`refuse_reverse_with_trade_in_tickets`,
+   `refuse_reverse_with_quote_tickets`) y la de G6-1.
 
 ## 14. Plan de pruebas
 
-Todo sin red (`socket.connect` bloqueado), en PostgreSQL, con certificados de prueba generados al vuelo.
+Todo corre sin red (`socket.connect` bloqueado), en PostgreSQL, con certificados de prueba generados al vuelo.
 
 ### 14.1 Matriz multiempresa (nuevo `test_sunat_company_profiles.py`)
 
-- Empresas: **A** dueña del RUC de la instalación; **B** con credenciales propias; **C** sin credenciales; **D** que
-  intenta el RUC de A (P6); **E** inactiva.
-- Estados del perfil: los seis de §4 y «sin perfil».
-- Capa global: consola encendida, apagada o en pausa; cada interruptor encendido o apagado.
-- Operaciones: caja (web y v1), conversión de cotización, «Emitir», contexto de C3b, NC, ND, RC, RA, enviar,
-  consultar, conciliar, preflight.
-- Afirmaciones:
-  - la tabla de §4 y §5 se cumple celda a celda;
-  - la pausa de B no toca a A;
-  - nunca credenciales cruzadas;
-  - nunca BETA en lugar de producción;
-  - las negativas quedan en la bitácora con la empresa;
-  - ninguna respuesta, log ni bitácora lleva secretos.
+- **Empresas:**
+  - **A**, dueña del RUC de la instalación;
+  - **B**, con credenciales propias;
+  - **C**, sin credenciales;
+  - **D**, que intenta tomar el RUC de A (P6);
+  - **E**, inactiva.
+- **Estados del perfil:** los seis de §4, y «sin perfil».
+- **Capa global:** la consola encendida, apagada o en pausa, y cada interruptor encendido o apagado. Incluye el
+  respaldo de A con el modo de la consola distinto del ambiente de su perfil (debe negarse, §5.2).
+- **Operaciones:**
+  - caja web y v1, conversión de cotización, «Emitir», contexto de C3b;
+  - NC, ND, RC y RA;
+  - enviar, consultar, conciliar;
+  - preflight.
+
+  Cada operación nueva se prueba con el ambiente que falta (409 `environment_missing` en los dos ambientes) y con un
+  ambiente equivocado.
+- **Se comprueba:**
+  - que las tablas de §4 y §5 se cumplen celda a celda;
+  - que la pausa de B no toca a A;
+  - que nunca hay credenciales cruzadas;
+  - que nunca se emite en BETA en lugar de producción;
+  - que un documento del ambiente anterior queda congelado (§6.3);
+  - que las negativas quedan en la bitácora con la empresa;
+  - que ninguna respuesta, log ni entrada de la bitácora lleva secretos.
 
 ### 14.2 Máquina de estados, permisos e idempotencia
 
-- Tabla completa origen × destino × actor × confirmación.
-- Restricciones de base de datos: escritura directa que las viola → `IntegrityError`.
-- Capacidades: ninguna en presets ni roles heredados (ampliar `test_finance_capabilities.py`); 404 sobre otra
-  empresa; autoaprobación negada por la API y por el `CHECK`.
-- Misma `request_key`: un solo evento; contenido distinto: 409.
+- La tabla completa: origen × destino × actor × confirmación, incluida T11.
+- Las restricciones de base de datos: una escritura directa que las viola da `IntegrityError`.
+- Las capacidades:
+  - ninguna está en presets ni en roles heredados (se amplía `test_finance_capabilities.py`);
+  - todas están en `MASTER_GRANT_ONLY_CODES`;
+  - un administrador con `roles.manage` y `memberships.manage` **no** puede crear, asignar ni reactivar un rol que las
+    lleve.
+- El acceso: 403 sin acceso a la empresa; el puente heredado vacío; un objeto de otra empresa da 404; una empresa en
+  el cuerpo que no coincide con el contexto da 409.
+- La aprobación:
+  - negada si quien decide es quien pidió, quien editó por última vez o quien cargó un secreto;
+  - caducidad perezosa;
+  - `failed` por pérdida de membresía o de capacidad;
+  - quien pidió cancela sin chocar con el `CHECK`.
+- La idempotencia: la misma `request_key` deja un solo evento; con otro contenido, 409.
 
 ### 14.3 Concurrencia (dos conexiones reales, como `C22ESummaryConcurrencyTest`)
 
-- Pausa contra emisión, en los dos órdenes.
-- Cambio de ambiente contra emisión, en los dos órdenes: 409 o documento en el ambiente fijado, nunca mezcla.
-- Dos administradores a la vez: un 409 `profile_changed`.
-- Aprobación contra cambio del objetivo: `failed`, sin efecto.
-- Doble aprobación: una sola ejecución.
-- Tiempo de espera del bloqueo: 409 `profile_busy`, sin cambios.
-- Correlativos únicos y contiguos por empresa, serie y ambiente tras todas las carreras.
+- **Transición contra «Emitir» sobre un pedido ya pagado**, en los dos órdenes. Es el caso del ciclo de §6.1: tiene
+  que terminar sin interbloqueo ni `lock_timeout` en el orden normal. Se repite con una transición que toma `Company`
+  `FOR UPDATE` completo (la de #478) para probar la primera medida.
+- **Pausa contra emisión, y cambio de ambiente contra emisión**, en los dos órdenes. El resultado es un 409 o un
+  documento en el ambiente fijado, nunca una mezcla.
+- **Nota, RC y RA** contra una transición.
+- **Detención contra la creación de un intento de envío.**
+- **Dos administradores a la vez:** uno recibe 409 `profile_changed`.
+- **Decisión contra un cambio del objetivo:** `failed`, sin efecto. **Doble decisión:** una sola ejecución.
+- **Tiempo de espera del bloqueo:** 409 `profile_busy`, sin cambios.
+- **Correlativos** únicos y contiguos por empresa, serie y ambiente después de todas las carreras.
 
-### 14.4 Navegadores (Playwright, Chromium y WebKit; trabajo de CI propio, como `e2e-fiscal-env.yml`)
+### 14.4 Navegadores (Playwright, Chromium y WebKit)
 
-- Panel por empresa: encender BETA, pausar, reanudar.
-- Aprobación en dos contextos de navegador con dos usuarios: pedir, aprobar y ver el resultado; autoaprobación
-  negada.
-- Caja de A abierta en una pestaña mientras se pausa o se cambia el ambiente de A en otra: mensaje y 409 entendibles;
-  la caja de B no se entera.
-- Al final: cero intentos de envío a SUNAT. Base desechable y proxy inexistente, como #476.
+Un trabajo de CI propio, del estilo de `e2e-fiscal-env.yml`. Ese archivo hoy existe **sólo en la rama de #476**: si
+#476 no se fusiona antes, G6-2 trae su propio flujo.
+
+Escenarios:
+- **Panel por empresa:** encender BETA, pausar y reanudar.
+- **Aprobación** en dos contextos de navegador con dos usuarios: pedir, decidir y ver el resultado. Se prueba también
+  que la autoaprobación se niega.
+- **Caja de A abierta en una pestaña** mientras en otra se pausa o se cambia el ambiente de A: el mensaje y el 409 se
+  entienden, y la caja de B no se entera.
+- **Al terminar:** cero intentos de envío a SUNAT. Base desechable y proxy inexistente, como en #476.
 
 ### 14.5 Migraciones, comando y ensayo
 
-- Ida y reversa (`test_migration_reverse_guards.py`); comando en ensayo y con `--apply`.
-- `deploy/rehearsal.sh`: migraciones y reversa con tablas vacías, preflight de `black-dog-store` sin cambios,
-  interruptores en 0.
-- Medición sencilla del costo del bloqueo del perfil en la emisión (`FOR SHARE` frente a `FOR NO KEY UPDATE`).
+- Ida y reversa de las migraciones (`test_migration_reverse_guards.py`).
+- El comando, en ensayo y con `--apply`.
+- `deploy/preflight.py`: el interruptor nuevo con su valor por defecto y sus avisos.
+- `deploy/rehearsal.sh`:
+  - migraciones y reversa con las tablas vacías;
+  - el preflight de la empresa dueña de la consola, sin cambios;
+  - los interruptores en 0.
+- Una medición sencilla del costo del bloqueo del perfil en la emisión: `FOR SHARE` contra `FOR NO KEY UPDATE`.
 
 ## 15. Plan de release
 
@@ -499,88 +777,114 @@ Todo sin red (`socket.connect` bloqueado), en PostgreSQL, con certificados de pr
 
 - **No entra en R18.** Va en una release propia (R19 o la que decida el propietario), con **su SHA, su kit y su
   ensayo**, después de que R18 (C3b y G6-1) esté desplegada y estable.
-- Depende de #476, #478 y de P6.
+- Depende de #476 (con `environment_missing` y `_environment_still`) y de #478 (con P1 y P6).
 
 ### 15.2 Partición y tamaño (estimación aproximada, sin fechas comprometidas)
 
 | PR | Contenido | Tamaño relativo |
 |---|---|---|
-| G6-2a | modelos, migraciones 0202+, servicio de transiciones, guardas de reversa | M |
-| G6-2b | emisión: bloqueo del perfil, re-comprobación bajo bloqueo, notas/RC/RA con ambiente explícito, guarda de §5.2 | L |
-| G6-2c | aprobaciones, capacidades, delegación de credenciales de producción | M |
+| G6-2a | modelos, migraciones 0202+, servicio de transiciones, guardas de reversa, `.env.production.example` y `deploy/preflight.py` | M |
+| G6-2b | emisión: orden de bloqueos de §6.1, nueva comprobación bajo bloqueo, ambiente explícito en notas, RC y RA, guarda de §5.2 | L |
+| G6-2c | aprobaciones, capacidades, delegación de las credenciales de producción | M |
 | G6-2d | API, panel, preflight y `fiscal_production_state` por empresa, comando de importación | M |
-| G6-2e | Playwright y trabajo de CI; kit de release | M |
+| G6-2e | Playwright y su trabajo de CI; kit de release | M |
 
-Cada PR con revisión independiente. G6-2b es el de más riesgo (toca la ruta de emisión).
+Cada PR lleva revisión independiente. G6-2b es el de más riesgo, porque toca la ruta de emisión.
 
-### 15.3 Kit y GO (nombres **propuestos**, no aceptados)
+### 15.3 Kit y GO
 
-Kit: `backup_verified` → `migrate` con `lock_timeout` → `showmigrations` → `fiscal_production_state --json` →
-`fiscal_preflight --company <cada empresa con perfil>` sin cambios → interruptores siguen en 0. Bajo
-`prod_lock.sh`, un solo ejecutor, fuera de la ventana del cron.
+Kit:
+1. `backup_verified`.
+2. `migrate` con `lock_timeout`, y después `showmigrations`.
+3. `fiscal_production_state --json`.
+4. `fiscal_preflight --company <cada empresa con perfil>`, sin cambios.
+5. Comprobar que los interruptores siguen en 0.
 
-| Paso | GO propuesto | Qué permite |
+Todo bajo `prod_lock.sh`, con un solo ejecutor y fuera de la ventana del cron.
+
+Los nombres de esta tabla son **propuestos y no aceptados**. Ninguno se da por concedido. Ninguno implica el
+siguiente, y un PR fusionado no es un GO.
+
+| Paso | GO | Qué permite |
 |---|---|---|
-| 1 | «GO despliegue &lt;release&gt; &lt;sha&gt;» | desplegar el SHA ensayado; no enciende nada |
-| 2 | «GO migración credenciales SUNAT &lt;empresa&gt;» | G6-1 §7: copiar las credenciales de la instalación a un borrador |
-| 3 | «GO interruptor G6 credenciales» | `FISCAL_COMPANY_CREDENTIALS_ENABLED=1` |
-| 4 | «GO perfil fiscal &lt;empresa&gt;» | §12.3: crear el perfil de la empresa dueña igual a la consola |
-| 5 | «GO interruptor G6-2 perfiles» | `FISCAL_COMPANY_PROFILES_ENABLED=1` |
-| 6 | «GO interruptor producción SUNAT» | `FISCAL_PRODUCTION_ENABLED=1` y `FISCAL_CONSULT_ENABLED=1` |
-| 7 | «GO activación SUNAT producción &lt;empresa&gt;» (ya existe) | T4 para esa empresa |
-| 8 | «GO primera emisión real &lt;empresa&gt;» | la primera venta real controlada, con seguimiento de 7 días |
+| 1 | «GO despliegue &lt;release&gt; &lt;sha&gt;» (propuesto) | desplegar el SHA ensayado; no enciende nada |
+| 2 | «GO migración credenciales SUNAT &lt;empresa&gt;» (propuesto) | G6-1 §7, paso 2: copiar las credenciales de la instalación a un borrador |
+| 3 | «GO interruptor G6 credenciales» (propuesto) | `FISCAL_COMPANY_CREDENTIALS_ENABLED=1` |
+| 4 | «GO activación credenciales SUNAT producción &lt;empresa&gt;» (propuesto) | G6-1 §7, paso 3: comprobar y activar en el panel la credencial de producción migrada (la activa el MASTER, o se hace por §8) |
+| 5 | «GO perfil fiscal &lt;empresa&gt;» (propuesto) | §12, paso 3: crear el perfil de la empresa dueña de la consola |
+| 6 | «GO interruptor G6-2 perfiles» (propuesto) | `FISCAL_COMPANY_PROFILES_ENABLED=1` |
+| 7 | «GO activación SUNAT producción &lt;empresa&gt;»: **nombre ya en uso** en `sunat-estado-2026-11.md` §6 y en `NEXT_ACTION.md`; **no concedido** | T4 para esa empresa |
+| 8 | «GO interruptor SUNAT producción prod-02»: el nombre **ya propuesto** en `NEXT_ACTION.md`, por aceptar | `FISCAL_PRODUCTION_ENABLED=1` y `FISCAL_CONSULT_ENABLED=1` |
+| 9 | «GO primera emisión real &lt;empresa&gt;» (propuesto) | la primera venta real controlada, con seguimiento de 7 días |
 
-Ninguno implica el siguiente. Un PR fusionado no es un GO.
+GO de vuelta atrás, todos propuestos (§13):
+- «GO apagar interruptor G6-2 perfiles»;
+- «GO apagar interruptor G6 credenciales»;
+- «GO vuelta atrás &lt;release&gt; &lt;sha&gt;»;
+- «GO reversa migraciones G6-2».
+
+El orden de los pasos 7 y 8 sigue el runbook vigente (`sunat-estado-2026-11.md` §6.1): el GO escrito del propietario
+va antes que el interruptor del operador.
 
 ## 16. Riesgos
 
 | # | Riesgo | Mitigación |
 |---|---|---|
-| R1 | Una empresa emite en BETA creyendo emitir en producción (o al revés) | ambiente explícito en toda emisión nueva; re-comprobación bajo bloqueo; 409; nunca BETA en lugar de producción |
-| R2 | Vuelta atrás que deja documentos de producción sin envío | guarda de §5.2; kit con `fiscal_production_state`; volver a desplegar antes del plazo |
-| R3 | Una sola persona (o una sesión robada) activa producción | dos firmas, `CHECK` contra la autoaprobación, texto escrito, caducidad, bitácora |
-| R4 | Bloqueo del perfil que frena la caja | bloqueo compartido; transacciones sin red; medición en el ensayo |
-| R5 | La pausa de una empresa se confunde con la global | diagnóstico que nombra cada capa; textos distintos |
-| R6 | Plazos legales vencidos durante una detención | aviso con el primer plazo al detener; vigilancia por empresa |
-| R7 | Desajuste entre consola y perfil al encender el interruptor | perfil creado igual a la consola; el preflight lo exige |
-| R8 | Más superficie de permisos | capacidades explícitas, ninguna en presets, pruebas de presets |
-| R9 | Cada empresa debe ser emisora SEE ante SUNAT por su cuenta | el sistema no lo puede comprobar: lo atestigua el propietario de cada empresa |
+| R1 | Una empresa emite en BETA creyendo emitir en producción, o al revés | ambiente explícito en toda emisión nueva (409 `environment_missing`); nueva comprobación bajo bloqueo; 409 `environment_changed`; nunca BETA en lugar de producción |
+| R2 | Una vuelta atrás deja documentos de producción sin envío | guarda de §5.2; orden de §13 con sus GO; kit con `fiscal_production_state --per-company`; volver a desplegar antes del plazo |
+| R3 | Una sola persona (o una sesión robada) activa producción | dos firmas; capacidades que sólo concede el MASTER; `CHECK` contra la autoaprobación; quien edita no decide; texto escrito; caducidad; bitácora |
+| R4 | Un interbloqueo entre transiciones y emisiones | orden de §6.1; `FOR KEY SHARE` explícito; `FOR NO KEY UPDATE` en las transiciones; prueba de §14.3; `lock_timeout` |
+| R5 | El bloqueo del perfil frena la caja | bloqueo compartido; transacciones sin red; medición en el ensayo |
+| R6 | La pausa de una empresa se confunde con la global | el diagnóstico nombra cada capa; textos distintos; el perfil no copia la pausa de la consola (§12) |
+| R7 | Plazos legales vencidos durante una detención | aviso con el primer plazo al detener; T11 para vaciar lo pendiente; vigilancia por empresa |
+| R8 | El POS móvil pierde los comprobantes electrónicos | es consecuencia de la decisión C3b (§6.2); la nota de venta sigue; hace falta una versión de la aplicación que mande el ambiente |
+| R9 | Más superficie de permisos | capacidades explícitas que sólo concede el MASTER; pruebas de presets y de delegación |
+| R10 | Cada empresa debe ser emisora SEE ante SUNAT por su cuenta | el sistema no lo puede comprobar: lo atestigua el responsable de cada empresa |
+| R11 | Slugs de clientes en los registros del kit | salida por empresa sólo bajo opción; registros con permisos de respaldo; fuera del servidor sólo los totales |
 
 ## 17. Fuera de alcance
 
-- PSE/OSE: el campo `provider` lo deja previsto; ningún adaptador simulado. Necesita ADR, adaptador real y pruebas
-  contra el entorno de pruebas del proveedor (P7).
-- Código de anexo por serie (`AddressTypeCode`), envío programado (C3b siguientes), reglas de validación 26.08.2026.
+- PSE/OSE. El campo `provider` lo deja previsto, sin ningún adaptador simulado. Necesita su ADR, un adaptador real y
+  pruebas contra el entorno de pruebas del proveedor (P7).
+- El código de anexo por serie (`AddressTypeCode`), el envío programado (lo que sigue de C3b) y las reglas de
+  validación del 26.08.2026.
 - Retirar la consola o las variables `FISCAL_*`.
-- Notificaciones por correo a quien debe aprobar (Q14).
+- Las notificaciones por correo a quien debe decidir (Q14).
+- La versión del POS móvil que mande el ambiente.
 
 ## 18. Lo que no se sabe
 
-- Cuántas empresas además de Black Dog Store emitirán, y cuándo: condiciona la prioridad de §8.
-- El costo real del bloqueo del perfil con caja concurrente: se mide en el ensayo.
-- Si G6-1 se fusiona con P6 o sin ella, y con qué número de migración final.
-- Lo que no comprueba ningún código: alta como emisor en SOL, registro del certificado, usuario secundario con perfil
-  de envío. Sigue siendo del propietario de cada empresa.
+- Cuántas empresas además de la dueña de la consola emitirán, y cuándo. Condiciona la prioridad de §8.
+- El costo real del bloqueo del perfil con la caja concurrente. Se mide en el ensayo.
+- Si #478 adopta `FOR NO KEY UPDATE` en sus bloqueos de `Company`, y con qué números finales de migración se fusionan
+  #467, #478 y G6-2.
+- Lo que no comprueba ningún código: el alta como emisor en SOL, el registro del certificado y el usuario secundario
+  con perfil de envío. Sigue siendo responsabilidad de cada empresa.
 
 ## 19. Preguntas para el propietario
 
-1. **Q1.** Con perfiles encendidos, ¿el modo producción de la consola queda como requisito global adicional
-   (propuesta) o se retira y sólo deciden los perfiles?
-2. **Q2.** Credenciales de producción: ¿el MASTER solo sigue pudiendo (propuesta), o siempre dos personas?
-3. **Q3.** Pasar una empresa a PRODUCCIÓN y reanudar desde detenida: ¿siempre con el MASTER como una de las dos
-   firmas (propuesta)?
+1. **Q1.** La capa global de encendido y pausa: ¿se queda en la consola (propuesta; es un interruptor sin RUC, aunque
+   la consola guarde las credenciales de la instalación), o pasa a un interruptor propio de la instalación? Tal como
+   se propone, el modo producción de la consola **no** es un requisito global: sólo siembra el perfil de la empresa
+   dueña de la consola y dice de qué ambiente son las credenciales de la instalación.
+2. **Q2.** Credenciales de producción: ¿el MASTER puede seguir actuando solo (propuesta), o siempre hacen falta dos
+   personas?
+3. **Q3.** Pasar una empresa a PRODUCCIÓN y volver desde detenida: ¿siempre con el MASTER como una de las dos firmas
+   (propuesta), o basta el MASTER solo con texto?
 4. **Q4.** Caducidad de una solicitud de aprobación: ¿30 minutos (propuesta)?
-5. **Q5.** ¿Hace falta pedir la contraseña otra vez al aprobar? No existe hoy; sería trabajo nuevo.
-6. **Q6.** Reanudar producción desde pausa: ¿una persona con `production.approve` y texto (propuesta) o dos?
-7. **Q7.** En PRODUCCIÓN detenida, ¿se permiten las consultas a SUNAT para resolver inciertos (propuesta: sí)?
-8. **Q8.** Credencial de producción comprometida con comprobantes pendientes: ¿se admite una revocación de emergencia
-   (MASTER, texto propio) sabiendo que lo pendiente no sale hasta activar otra versión?
+5. **Q5.** ¿Hay que pedir la contraseña otra vez al decidir? Hoy no existe; sería trabajo nuevo.
+6. **Q6.** Reanudar producción desde una pausa: ¿basta una persona con `production.approve` y texto (propuesta), o
+   hacen falta dos?
+7. **Q7.** Con PRODUCCIÓN detenida, ¿se permiten las consultas a SUNAT para resolver los inciertos (propuesta: sí)?
+8. **Q8.** Si se compromete una credencial de producción con comprobantes pendientes: ¿se admite una revocación de
+   emergencia (MASTER, con su propio texto), sabiendo que lo pendiente no sale hasta activar otra versión?
 9. **Q9.** Series de producción: ¿las crea el administrador fiscal de la empresa con texto, o sólo el MASTER?
-10. **Q10.** Al pasar a PRODUCCIÓN con documentos BETA pendientes: ¿se bloquea o se acepta con texto que los da por
-    descartados?
+10. **Q10.** Al pasar a PRODUCCIÓN con documentos BETA pendientes: ¿se bloquea el paso, o se acepta con un texto que
+    los da por descartados? En cualquier caso, esos documentos ya no se envían después.
 11. **Q11.** ¿Se admite volver de PRODUCCIÓN a BETA sin ningún documento de producción (activación por error)?
 12. **Q12.** ¿Se niega desactivar una empresa con su perfil encendido (propuesta)?
 13. **Q13.** ¿La aprobación de T4 guarda una referencia al GO escrito del propietario?
-14. **Q14.** ¿Aviso por correo a quienes pueden aprobar, o basta con el panel?
-15. **Q15.** ¿Los nombres de las capacidades (§9) y de los GO (§15.3) sirven así?
-16. **Q16.** ¿Guardar en cada documento el `state_version` del perfil con que nació (columna opcional)?
+14. **Q14.** ¿Se avisa por correo a quienes pueden decidir, o basta con el panel?
+15. **Q15.** ¿Sirven los nombres de las capacidades (§9) y de los GO (§15.3)? ¿Es aceptable que los registros del kit
+    del servidor contengan slugs de empresas (§11)?
+16. **Q16.** ¿Se guarda en cada documento el `state_version` del perfil con que nació (columna opcional)?
