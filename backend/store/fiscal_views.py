@@ -76,8 +76,9 @@ def issuing_credentials(request, company, *, endpoint, target_type='', target_id
     except FiscalConfigError as exc:
         audit_refusal(request, company, action='fiscal_issue_refused', reason='issuing_unavailable',
                       endpoint=endpoint, detail=str(exc), target_type=target_type, target_id=target_id)
+        # `issuing_unavailable`: a stable code for clients that cannot parse the text (C3b, mobile contract).
         return None, Response(
-            {'detail': str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+            {'detail': str(exc), 'code': 'issuing_unavailable'}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
 
 
 def provider_or_refusal(request, company, *, resolver, issuer_tax_id, endpoint, target_type, target_id,
@@ -262,8 +263,8 @@ def document_payload(document: FiscalDocument) -> dict:
 
 def _environment_refused(request, company, order, expected, current, *, reason='environment_changed'):
     """
-    C3b: 409 `environment_changed`, audited with the company. Only environment names, whitelisted (a client-supplied
-    value is never echoed): no secret. `reason` tells the audit apart a missing environment from a different one.
+    C3b: 409 `environment_changed` (or `environment_missing` when the screen said none), audited with the company.
+    Only environment names, whitelisted (a client-supplied value is never echoed): no secret.
     """
     from .fiscal_services import environment_word
 
@@ -271,11 +272,13 @@ def _environment_refused(request, company, order, expected, current, *, reason='
     audit_refusal(request, company, action='fiscal_issue_refused', reason=reason,
                   endpoint='order_fiscal_document', detail=f'{shown or "-"} -> {current}',
                   target_type='order', target_id=order.pk)
-    return Response({
-        'detail': (f'El ambiente de SUNAT no es el que se mostró (se mostró «{shown or "ninguno"}» y es '
-                   f'«{current}»). No se emitió nada: revisa el ambiente y vuelve a emitir.'),
-        'code': 'environment_changed', 'environment': current,
-    }, status=status.HTTP_409_CONFLICT)
+    if reason == 'environment_missing':
+        detail = ('No se indicó el ambiente de SUNAT (BETA o PRODUCCIÓN) del comprobante. No se emitió nada: '
+                  'revisa el ambiente que muestra la pantalla y vuelve a emitir.')
+    else:
+        detail = (f'El ambiente de SUNAT no es el que se mostró (se mostró «{shown or "ninguno"}» y es '
+                  f'«{current}»). No se emitió nada: revisa el ambiente y vuelve a emitir.')
+    return Response({'detail': detail, 'code': reason, 'environment': current}, status=status.HTTP_409_CONFLICT)
 
 
 class AdminOrderFiscalIssueContextView(APIView):
@@ -353,7 +356,8 @@ class AdminOrderFiscalDocumentView(APIView):
         except FiscalConfigError as exc:
             audit_refusal(request, company, action='fiscal_issue_refused', reason='issuing_unavailable',
                           endpoint='order_fiscal_document', detail=str(exc), target_type='order', target_id=order.pk)
-            return Response({'detail': str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+            return Response({'detail': str(exc), 'code': 'environment_unavailable'},
+                            status=status.HTTP_503_SERVICE_UNAVAILABLE)
         # D1 (owner, 2026-11-30): a NEW document is issued only in the environment the screen showed and, in
         # PRODUCTION, only with the explicit confirmation of a real emission. An existing one (signing it, a
         # retry) keeps its identity and asks nothing: it already has its environment and its number.
@@ -367,12 +371,11 @@ class AdminOrderFiscalDocumentView(APIView):
             return _environment_refused(request, company, order, expected, existing.environment)
         if existing is None:
             if expected in (None, ''):
-                # In BETA an old tab or the mobile app may still not say it: the server pins BETA and re-checks it
-                # against the series, so it never becomes production. In PRODUCTION it is refused: never «whatever
-                # the server operates» for a real receipt (no silent upgrade).
-                if pinned == FiscalEnvironment.PRODUCTION:
-                    return _environment_refused(request, company, order, '', pinned, reason='environment_missing')
-            elif expected != pinned:
+                # C3b, owner decision 2026-11-30: a NEW document says which environment it was shown in, BETA too.
+                # Silence (an old tab, a client that does not send it) is never an authorization for BETA, nor
+                # «whatever the server operates» for a real receipt.
+                return _environment_refused(request, company, order, '', pinned, reason='environment_missing')
+            if expected != pinned:
                 return _environment_refused(request, company, order, expected, pinned)
             if pinned == FiscalEnvironment.PRODUCTION and data.get('confirm_real_emission') is not True:
                 audit_refusal(request, company, action='fiscal_issue_refused', reason='production_not_confirmed',

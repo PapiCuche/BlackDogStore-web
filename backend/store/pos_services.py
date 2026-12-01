@@ -106,12 +106,52 @@ class PosEnvironmentChanged(PosError):
     """
 
     code = 'environment_changed'
+    #: What the audit entry records as the refusal's reason (`fiscal_issue_refused`).
+    audit_reason = 'environment_changed'
 
-    def __init__(self, expected: str, current: str):
-        super().__init__(
+    def __init__(self, expected: str, current: str, message: str | None = None):
+        super().__init__(message or (
             f'El ambiente de SUNAT cambió desde que se cargó la caja (se mostró «{expected}» y ahora es '
-            f'«{current}»). Vuelve a cargar la caja y cobra de nuevo.')
+            f'«{current}»). Vuelve a cargar la caja y cobra de nuevo.'))
         self.expected, self.current = expected, current
+
+
+class PosEnvironmentMissing(PosEnvironmentChanged):
+    """
+    C3b, owner decision 2026-11-30 — a NEW fiscal receipt asked for without saying which SUNAT environment the
+    screen showed (`expected_environment`). Refused in BETA too: its absence is never read as an authorization for
+    BETA (an old tab, the mobile POS v1). 409 `environment_missing`; `environment` is the one the server operates
+    now, so the screen can show it and ask again. Nothing was written.
+    """
+
+    code = 'environment_missing'
+    audit_reason = 'environment_missing'
+
+    def __init__(self, current: str):
+        super().__init__('', current, (
+            'No se indicó el ambiente de SUNAT (BETA o PRODUCCIÓN) del comprobante: no se cobró nada. Revisa el '
+            'ambiente que muestra la pantalla y vuelve a cobrar.'))
+
+
+class PosProductionNotConfirmed(PosEnvironmentChanged):
+    """
+    C3b — in PRODUCTION a new fiscal receipt needs the explicit confirmation of a REAL emission
+    (`confirm_real_emission: true`). 409 `production_confirmation_required`. Nothing was written.
+    """
+
+    code = 'production_confirmation_required'
+    audit_reason = 'production_not_confirmed'
+
+    def __init__(self, current: str):
+        super().__init__(current, current, (
+            'Este comprobante sería REAL ante SUNAT (producción): confirma expresamente la emisión real antes de '
+            'cobrar. No se cobró nada.'))
+
+
+class PosEnvironmentUnavailable(PosValidationError):
+    """C3b — production chosen and not usable for this company now: 400 `environment_unavailable`, never BETA."""
+
+    code = 'environment_unavailable'
 
 
 def audit_environment_refusal(*, actor, company, exc: PosEnvironmentChanged, endpoint: str, request=None,
@@ -124,7 +164,7 @@ def audit_environment_refusal(*, actor, company, exc: PosEnvironmentChanged, end
     AdminAuditLog.log(
         actor=actor, company=company, request=request, action='fiscal_issue_refused',
         target_type=target_type or 'fiscal', target_id=target_id,
-        metadata={'reason': exc.code, 'endpoint': endpoint,
+        metadata={'reason': exc.audit_reason, 'endpoint': endpoint,
                   'expected': str(exc.expected or '')[:16], 'current': str(exc.current or '')[:16]},
     )
 
@@ -308,6 +348,7 @@ def receipt_options(company, branches, actor):
         except fiscal_config.FiscalConfigError:
             pass
     production = environment == fiscal_config.FiscalEnvironment.PRODUCTION
+    issuer = {'legal_name': company.legal_name or company.name, 'tax_id': company.tax_id or ''}
     for value, noun in Order.ReceiptType.choices:
         if environment == 'production_unavailable':
             label = f'{noun} electrónica · Producción elegida, no disponible'
@@ -354,6 +395,8 @@ def receipt_options(company, branches, actor):
 
         options.append({
             'value': value, 'label': label, 'branches': allowed, 'environment': environment,
+            # C3b: who issues, for the explicit confirmation of a real emission (only to who may issue).
+            'issuer': issuer,
             'enabled': bool(allowed),
             'disabled_code': '' if allowed else (code or 'NO_SERIES_FOR_BRANCH'),
             'disabled_reason': '' if allowed else (
@@ -1399,7 +1442,7 @@ def create_pos_sale(
     may_order_over_stock: bool = False,
     expected_total=None,
     expected_environment=None,
-    environment_required: bool = False,
+    confirm_real_emission: bool = False,
     request=None,
 ):
     """
@@ -1542,7 +1585,7 @@ def create_pos_sale(
                     # C3b: production chosen and not usable for this company now. Fails closed with the
                     # reason, before anything is written; never a 500 and never BETA instead. The message
                     # names no secret by construction.
-                    raise PosValidationError(str(exc)) from None
+                    raise PosEnvironmentUnavailable(str(exc)) from None
 
             # C3b: the environment on both sides of the credential check. The issuer checks run for the
             # environment that is then pinned; a switch while they ran is the same 409 as any other.
@@ -1560,14 +1603,17 @@ def create_pos_sale(
             current = environment_now()
             if current != before_credentials:
                 raise PosEnvironmentChanged(before_credentials, current)
-            if expected_environment not in (None, ''):
-                if expected_environment != current:
-                    from .fiscal_services import environment_word
-                    raise PosEnvironmentChanged(environment_word(expected_environment), current)
-            elif environment_required and current == fiscal_config.FiscalEnvironment.PRODUCTION:
-                # A till that does not say which environment it showed (an old tab, the
-                # mobile POS) never issues a REAL receipt by default (review of #468).
-                raise PosEnvironmentChanged('', current)
+            if expected_environment in (None, ''):
+                # C3b, owner decision 2026-11-30: every NEW fiscal receipt says which environment it was shown
+                # in, BETA too. A till that does not say it (an old tab, the mobile POS v1) issues nothing: its
+                # silence is never read as an authorization for BETA, nor for production.
+                raise PosEnvironmentMissing(current)
+            if expected_environment != current:
+                from .fiscal_services import environment_word
+                raise PosEnvironmentChanged(environment_word(expected_environment), current)
+            if current == fiscal_config.FiscalEnvironment.PRODUCTION and confirm_real_emission is not True:
+                # C3b: a REAL receipt is confirmed expressly, every time (D1, the same rule as «Emitir»).
+                raise PosProductionNotConfirmed(current)
             # C3b: PINNED. The document is issued in THIS environment or not at all: a console switched in
             # either direction between here and the series (another transaction, committed meanwhile) meets a
             # series of the other environment and the whole sale unwinds as `environment_changed`.

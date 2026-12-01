@@ -119,7 +119,8 @@ class QuoteEnvironmentChanged(QuoteConflict):
     code = 'environment_changed'
 
     def __init__(self, exc: 'pos_services.PosEnvironmentChanged'):
-        super().__init__(str(exc), extra={'environment': exc.current})
+        # The till's own code: `environment_changed`, `environment_missing` or `production_confirmation_required`.
+        super().__init__(str(exc), code=exc.code, extra={'environment': exc.current})
         self.pos_error = exc
 
 
@@ -1103,10 +1104,10 @@ def convert_quote(*, actor, company, quote, data, idempotency_key, request=None)
                 may_assign_seller=may_assign, may_apply_manual_discount=may_discount,
                 may_order_over_stock=has_capability(actor, company, CAP_ORDERS_MANAGE),
                 expected_total=expected,
-                # C3b: the SUNAT environment the converting screen showed, with the till's semantics: another one
-                # now is a 409, and in production a conversion that does not say it issues nothing.
+                # C3b: the SUNAT environment the converting screen showed, with the till's semantics: a missing one
+                # or another one now is a 409, and in production the real emission is confirmed expressly.
                 expected_environment=data.get('expected_environment'),
-                environment_required=True,
+                confirm_real_emission=data.get('confirm_real_emission') is True,
                 request=request,
             )
         except pos_services.PosPriceChanged as exc:
@@ -1125,6 +1126,8 @@ def convert_quote(*, actor, company, quote, data, idempotency_key, request=None)
                 'convertirla.', code='promotion_conflict') from None
         except pos_services.PosEnvironmentChanged as exc:
             raise QuoteEnvironmentChanged(exc) from None
+        except pos_services.PosEnvironmentUnavailable as exc:
+            raise QuoteError(str(exc), code=exc.code) from None
         except pos_services.PosKeyReserved as exc:
             raise QuoteConflict(str(exc), code='key_reserved') from None
         except pos_services.PosIdempotencyConflict as exc:

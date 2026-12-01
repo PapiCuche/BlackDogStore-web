@@ -8,8 +8,8 @@ in PRODUCTION, REQUIRES an explicit confirmation of a real emission.
 - `POST admin/orders/<id>/fiscal-document/` re-verifies on the server, inside the operation:
   * the environment the screen confirmed (`expected_environment`), with C3b's 409 `environment_changed`, audited;
   * in PRODUCTION a new document needs `confirm_real_emission: true` (409 `production_confirmation_required`);
-  * no silent downgrade (PRODUCTION→BETA) nor upgrade (BETA→PRODUCTION): a missing environment in production is
-    a 409, never «whatever the server operates»;
+  * no silent downgrade (PRODUCTION→BETA) nor upgrade (BETA→PRODUCTION): a missing environment is a 409
+    `environment_missing` in ANY environment (owner decision 2026-11-30), never «whatever the server operates»;
   * an existing document (signing it, a retry) keeps its identity: same document, same number, no confirmation.
 
 No network: the base class refuses `socket.connect`.
@@ -152,7 +152,7 @@ class IssuingConfirmsTheEnvironmentTest(_IssueBase):
         self.go_live('production')
         response = self.issue(self.order(), confirm_real_emission=True)
         self.assertEqual(response.status_code, 409, response.data)
-        self.assertEqual((response.data['code'], response.data['environment']), ('environment_changed', 'production'))
+        self.assertEqual((response.data['code'], response.data['environment']), ('environment_missing', 'production'))
         self.assertFalse(FiscalDocument.objects.exists())
 
     def test_the_screen_showed_beta_and_the_server_operates_production(self):

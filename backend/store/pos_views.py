@@ -337,7 +337,8 @@ class AdminPosSaleView(APIView):
                 expected_total=data.get('expected_total'),
                 # C3: the SUNAT environment the screen showed; another one now is a 409.
                 expected_environment=data.get('expected_environment'),
-                environment_required=True,
+                # C3b: in production, the explicit confirmation of a real emission (only a JSON `true` counts).
+                confirm_real_emission=data.get('confirm_real_emission') is True,
                 request=request,
             )
         except pos_services.PosKeyReserved as exc:
@@ -377,6 +378,9 @@ class AdminPosSaleView(APIView):
             return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
         except (pos_services.PosStockAvailableError, pos_services.PosUnitNotInspectedError) as exc:
             return Response({'detail': str(exc), 'code': exc.code}, status=status.HTTP_409_CONFLICT)
+        except pos_services.PosEnvironmentUnavailable as exc:
+            # C3b: production chosen and not usable now; never BETA instead. Nothing was written.
+            return Response({'detail': str(exc), 'code': exc.code}, status=status.HTTP_400_BAD_REQUEST)
         except pos_services.PosValidationError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         except inventory_services.InsufficientStockError as exc:
