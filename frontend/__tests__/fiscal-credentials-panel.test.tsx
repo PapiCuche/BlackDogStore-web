@@ -156,3 +156,22 @@ it('every write names the company the screen shows, not whatever is selected lat
   await real.verifyCredentialDraft(9, 'beta');
   expect(auth.fetchWithAuth.mock.calls[0][0]).toMatch(/\/admin\/fiscal-credentials\/beta\/verify\/\?company=9$/);
 });
+
+it('keeps the buttons busy until the fresh state is loaded after an action', async () => {
+  const draft = version({ status: 'draft', row_version: 4, validated: false, last_verified_status: '' });
+  mocked.fetchFiscalCredentials.mockResolvedValueOnce(state({ environments: [environment({ draft }),
+    environment({ environment: 'production', label: 'Producción', master_only: true })] }));
+  let release: (value: api.FiscalCredentialsState) => void = () => undefined;
+  mocked.fetchFiscalCredentials.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+  mocked.verifyCredentialDraft.mockResolvedValue({ ok: true, status: 'ok', message: 'Vigente.', row_version: 5 });
+  render(<FiscalCredentialsPanel />);
+  const beta = await screen.findByRole('region', { name: 'Credenciales BETA' });
+  await userEvent.click(within(beta).getByRole('button', { name: 'Comprobar (sin conectar con SUNAT)' }));
+  // The verification answered, the reload has not: acting now would name a stale row_version.
+  expect(await within(beta).findByRole('status')).toHaveTextContent('Vigente.');
+  expect(within(beta).getByRole('button', { name: 'Comprobar (sin conectar con SUNAT)' })).toBeDisabled();
+  release(state({ environments: [environment({ draft: { ...draft, row_version: 5, validated: true } }),
+    environment({ environment: 'production', label: 'Producción', master_only: true })] }));
+  await waitFor(() => expect(within(beta).getByRole('button', { name: 'Comprobar (sin conectar con SUNAT)' }))
+    .toBeEnabled());
+});

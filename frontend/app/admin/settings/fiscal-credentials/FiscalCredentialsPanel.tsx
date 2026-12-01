@@ -75,7 +75,7 @@ function VersionSummary({ version }: { version: CredentialVersion }) {
 
 function EnvironmentCard({
   state, data, onChanged,
-}: { state: EnvironmentState; data: FiscalCredentialsState; onChanged: () => void }) {
+}: { state: EnvironmentState; data: FiscalCredentialsState; onChanged: () => Promise<void> }) {
   const [solUser, setSolUser] = useState("");
   const [solPassword, setSolPassword] = useState("");
   const [certificate, setCertificate] = useState<File | null>(null);
@@ -97,7 +97,9 @@ function EnvironmentCard({
     try {
       const done = await action();
       if (done) setNotice(done);
-      onChanged();
+      // The buttons stay busy until the fresh state is in: every write names the row_version it read, and acting on
+      // the one before this action would be refused as «changed since you opened it».
+      await onChanged();
     } catch (err) {
       setError(message(err));
     } finally {
@@ -321,7 +323,7 @@ export function FiscalCredentialsPanel() {
         </p>
       ) : null}
       {data.environments.map((state) => (
-        <EnvironmentCard key={state.environment} state={state} data={data} onChanged={() => void load()} />
+        <EnvironmentCard key={state.environment} state={state} data={data} onChanged={load} />
       ))}
     </div>
   );
