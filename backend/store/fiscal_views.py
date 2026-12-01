@@ -326,6 +326,7 @@ class AdminOrderFiscalDocumentView(APIView):
                 document = sign_fiscal_document(
                     document, key_pem=credentials['key_pem'],
                     cert_pem=credentials['cert_pem'],
+                    credentials_environment=credentials.get('environment'),
                 )
             except FiscalConfigError as exc:
                 return Response(
@@ -473,7 +474,8 @@ class _AdminFiscalNoteView(APIView):
             try:
                 note = sign_fiscal_note(
                     note, key_pem=credentials['key_pem'],
-                    cert_pem=credentials['cert_pem'])
+                    cert_pem=credentials['cert_pem'],
+                    credentials_environment=credentials.get('environment'))
             except FiscalConfigError as exc:
                 return Response(
                     {'detail': str(exc)},

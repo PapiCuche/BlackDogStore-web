@@ -5,8 +5,19 @@ Schema, additive: the table `store_fiscalcredential` and its constraints. No dat
 integrations console or from the `FISCAL_*` variables (that is `manage.py fiscal_credentials_from_installation`, a
 manual procedure with its own GO). With `FISCAL_COMPANY_CREDENTIALS_ENABLED` off (the default) nothing reads it.
 
-NUMBERED 0201, NOT 0200: #467 (G5, `SUBMISSION_UNKNOWN`) takes 0200. Whichever of the two merges second re-points
-its dependency to the other, so the graph keeps a single leaf.
+NUMBERED 0201, NOT 0200: 0200 is RESERVED for #467 (G5, `0200_fiscal_submission_unknown`, which depends on
+`0199_trade_in_quote_print`). Master has no 0200 yet, so this node depends on 0199 for now. WHEN #467 MERGES FIRST,
+this branch takes it with `git merge origin/master` and re-points the dependency below to
+`('store', '0200_fiscal_submission_unknown')`, so the graph keeps ONE leaf (`makemigrations --check` and
+`test_migration_reverse_guards` catch two). If this one merges first, #467 re-points 0200 to 0201 instead.
+
+P6 — ONE RUC, ONE ACTIVE ISSUING COMPANY (owner, 2026-11-30). Before anything else this node AUDITS the companies:
+two active companies with the same non-blank RUC stop it (`refuse_duplicate_active_rucs`), with a message that names
+no company and no RUC and a query for the operator. It never fixes data: merging, deactivating or editing a
+company is the owner's decision. Production was audited read-only on 2026-11-30: one company with a RUC, no
+duplicates. The constraint itself is `fiscal_credential_one_active_per_ruc` on the new table (cannot collide at
+creation); the companies' records are guarded by the application, under a lock (`fiscal_credentials.claim_ruc_problem`)
+— not by an index on `store_company`, whose `tax_id` is free text that test fixtures and historical rows share.
 
 FRESH-INSTALL REPAIR (data), the one 0157, 0163 and 0194 do: 0061 builds the seeded `Administrador` from the LIVE
 catalogue, so on a fresh install it already holds `sales.fiscal.credentials.view` / `.manage` (explicit grants) when this
@@ -32,6 +43,25 @@ from django.db import migrations, models
 CODES = frozenset({'sales.fiscal.credentials.view', 'sales.fiscal.credentials.manage'})
 #: The preset 0061 rebuilds from the live catalogue (FROZEN, as in 0061).
 ADMIN_SLUG = 'administrador'
+
+
+def refuse_duplicate_active_rucs(apps, schema_editor):
+    """P6 audit: stop if two ACTIVE companies share a non-blank RUC (trimmed). Never changes a row."""
+    from collections import Counter
+
+    Company = apps.get_model('store', 'Company')
+    counts = Counter((value or '').strip()
+                     for value in Company.objects.filter(is_active=True).values_list('tax_id', flat=True))
+    duplicated = {ruc: count for ruc, count in counts.items() if ruc and count > 1}
+    if duplicated:
+        raise RuntimeError(
+            f'0201 se detiene: {len(duplicated)} RUC figura(n) en más de una empresa activa '
+            f'({sum(duplicated.values())} empresas). Desde G6 (P6) un RUC es de una sola empresa activa por '
+            'instalación. Esta migración no corrige datos: el propietario decide qué empresa conserva el RUC. Para '
+            'verlas: SELECT id, slug, tax_id FROM store_company WHERE is_active AND btrim(tax_id) IN '
+            "(SELECT btrim(tax_id) FROM store_company WHERE is_active AND btrim(tax_id) <> '' "
+            'GROUP BY btrim(tax_id) HAVING count(*) > 1); — y vuelve a migrar '
+            '(docs/adr-g6-fiscal-credentials-per-company.md §9, P6).')
 
 
 def strip(apps, schema_editor):
@@ -91,11 +121,14 @@ def refuse_reverse_with_quote_tickets(apps, schema_editor):
 class Migration(migrations.Migration):
 
     dependencies = [
+        # Re-point to ('store', '0200_fiscal_submission_unknown') when #467 (G5) is on master: ONE leaf.
         ('store', '0199_trade_in_quote_print'),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
     operations = [
+        # P6: audit before constraining. Forward only; nothing to undo.
+        migrations.RunPython(refuse_duplicate_active_rucs, migrations.RunPython.noop),
         migrations.CreateModel(
             name='FiscalCredential',
             fields=[
@@ -133,7 +166,7 @@ class Migration(migrations.Migration):
             options={
                 'verbose_name': 'Credencial fiscal de empresa',
                 'verbose_name_plural': 'Credenciales fiscales de empresa',
-                'constraints': [models.UniqueConstraint(fields=('company', 'environment', 'version'), name='fiscal_credential_unique_version'), models.UniqueConstraint(condition=models.Q(('status', 'active')), fields=('company', 'environment'), name='fiscal_credential_one_active'), models.UniqueConstraint(condition=models.Q(('status', 'draft')), fields=('company', 'environment'), name='fiscal_credential_one_draft'), models.CheckConstraint(condition=models.Q(('status__in', ['draft', 'active', 'retired', 'revoked'])), name='fiscal_credential_status_valid'), models.CheckConstraint(condition=models.Q(('environment__in', ['beta', 'production'])), name='fiscal_credential_environment_valid'), models.CheckConstraint(condition=models.Q(('provider__in', ['sunat_see'])), name='fiscal_credential_provider_valid'), models.CheckConstraint(condition=models.Q(('status__in', ['draft', 'active']), ('sealed_secrets', ''), _connector='OR'), name='fiscal_credential_ended_without_secrets')],
+                'constraints': [models.UniqueConstraint(fields=('company', 'environment', 'version'), name='fiscal_credential_unique_version'), models.UniqueConstraint(condition=models.Q(('status', 'active')), fields=('company', 'environment'), name='fiscal_credential_one_active'), models.UniqueConstraint(condition=models.Q(('status', 'draft')), fields=('company', 'environment'), name='fiscal_credential_one_draft'), models.UniqueConstraint(condition=models.Q(('status', 'active')), fields=('ruc', 'environment'), name='fiscal_credential_one_active_per_ruc'), models.CheckConstraint(condition=models.Q(('status__in', ['draft', 'active', 'retired', 'revoked'])), name='fiscal_credential_status_valid'), models.CheckConstraint(condition=models.Q(('environment__in', ['beta', 'production'])), name='fiscal_credential_environment_valid'), models.CheckConstraint(condition=models.Q(('provider__in', ['sunat_see'])), name='fiscal_credential_provider_valid'), models.CheckConstraint(condition=models.Q(('status__in', ['draft', 'active']), ('sealed_secrets', ''), _connector='OR'), name='fiscal_credential_ended_without_secrets')],
             },
         ),
         migrations.RunPython(strip, migrations.RunPython.noop),

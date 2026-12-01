@@ -359,6 +359,14 @@ def accept_invitation(invitation: StaffInvitation, user) -> Membership:
         branch_ids=locked.branch_ids,
         branch_access_mode=locked.branch_access_mode,
     )
+    # G6 P1: the company's SUNAT credentials are granted only by the platform master. A role that
+    # gained them after the invitation was sent (or one invited by anybody else) is not handed over here.
+    from .capabilities import MASTER_GRANT_ONLY_CODES
+    from .tenancy import is_platform_admin
+
+    if set(role.capabilities or []) & MASTER_GRANT_ONLY_CODES and not is_platform_admin(locked.invited_by):
+        raise StaffError('Esta invitación lleva un rol que sólo concede el administrador de la plataforma. '
+                         'Pide una invitación nueva.')
 
     membership = _existing_membership(locked.company, locked.email)
     if membership is None:

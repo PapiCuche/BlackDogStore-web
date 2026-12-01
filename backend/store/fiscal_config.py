@@ -517,9 +517,15 @@ def resolve_credentials(company, *, signing: bool, issuer_tax_id: str | None = N
             'La emisión electrónica no está habilitada en este servidor.'
         )
     if company_credentials_enabled():
+        if company is None:
+            raise FiscalConfigError('No hay empresa emisora: no se resuelven credenciales fiscales.')
+        # ONE environment for the whole answer: the version chosen and the rules it is judged by
+        # (production: RUC in the subject, not self-signed) come from the same reading, never two.
+        environment = environment or resolve_environment(company)
         return _checked(_company_credentials(company, active, environment=environment), company, signing=signing,
-                        issuer_tax_id=issuer_tax_id)
-    return _checked(_installation_credentials(active), company, signing=signing, issuer_tax_id=issuer_tax_id)
+                        issuer_tax_id=issuer_tax_id, environment=environment)
+    return _checked(_installation_credentials(active), company, signing=signing, issuer_tax_id=issuer_tax_id,
+                    environment=environment)
 
 
 def company_credentials_enabled() -> bool:
@@ -558,8 +564,7 @@ def _company_credentials(company, console, *, environment: str | None = None) ->
 
     if company is None:
         raise FiscalConfigError('No hay empresa emisora: no se resuelven credenciales fiscales.')
-    current = resolve_environment(company)
-    environment = environment or current
+    environment = environment or resolve_environment(company)
     own = fiscal_credentials.active_for(company, environment)
     if own is not None:
         return fiscal_credentials.open_for_issuing(own)
@@ -590,9 +595,17 @@ def _installation_credentials(active) -> dict:
     }
 
 
-def _checked(credentials: dict, company, *, signing: bool, issuer_tax_id: str | None = None) -> dict:
+def _checked(credentials: dict, company, *, signing: bool, issuer_tax_id: str | None = None,
+             environment: str | None = None) -> dict:
     """
     El par de firma se lee y casa, y es de ESTA empresa, o no hay emisión.
+
+    `environment`: el ambiente para el que se resolvieron (el del documento, o el que
+    opera el servidor leído UNA vez por `resolve_credentials`). Se juzgan con las reglas
+    de ESE ambiente y se devuelven marcadas con él (`environment`): quien firma compara
+    esa marca con el ambiente del documento y se niega si difieren (G6), de modo que un
+    cambio de ambiente entre resolver y firmar nunca firma un comprobante BETA con lo de
+    producción, ni al revés.
 
     Quien pide credenciales lo hace ANTES de reservar un correlativo (H-01): un
     PEM roto o un certificado de otra clave tiene que fallar aquí, no al firmar
@@ -608,11 +621,30 @@ def _checked(credentials: dict, company, *, signing: bool, issuer_tax_id: str | 
     if company is None:
         # Sin empresa no hay emisor contra el que comparar: no hay credenciales.
         raise FiscalConfigError('No hay empresa emisora: no se resuelven credenciales fiscales.')
-    problems = issuer_problems(company, credentials, environment=resolve_environment(company),
+    environment = environment or resolve_environment(company)
+    problems = issuer_problems(company, credentials, environment=environment,
                                signing=signing, issuer_tax_id=issuer_tax_id)
     if problems:
         raise FiscalConfigError(problems[0])
-    return credentials
+    return {**credentials, 'environment': environment}
+
+
+#: What a signer says when the credentials were resolved for another environment than the document's.
+CREDENTIALS_OF_ANOTHER_ENVIRONMENT = (
+    'Las credenciales se resolvieron para el ambiente «{credentials}» y el documento es de «{document}»: '
+    'no se firma con las credenciales de otro ambiente. Vuelve a intentarlo.'
+)
+
+
+def refuse_credentials_of_another_environment(credentials_environment: str | None, document_environment: str) -> None:
+    """
+    G6: a document, summary or void is signed only with credentials resolved for ITS environment.
+    `credentials_environment` is the `environment` mark `resolve_credentials` put on them; None (a
+    caller that predates the mark, or a test double) keeps the previous behaviour.
+    """
+    if credentials_environment and credentials_environment != document_environment:
+        raise FiscalConfigError(CREDENTIALS_OF_ANOTHER_ENVIRONMENT.format(
+            credentials=credentials_environment, document=document_environment))
 
 
 #: Un RUC dentro de un valor del sujeto: once dígitos que no son parte de un número más largo.

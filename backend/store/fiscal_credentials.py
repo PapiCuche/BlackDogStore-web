@@ -13,6 +13,12 @@ when and by whom; the audit trail names fields; refusals say what is missing and
 is configured. `open_for_issuing` returns the keys in memory to the signer and to the
 SOAP client, as `fiscal_config` always did: whoever calls it must not log the result.
 
+LOCK ORDER (one, everywhere): the company row `FOR NO KEY UPDATE` → its credential rows → the P6 RUC
+advisory lock (`_lock_ruc`) → the previous active row of the same company. `no_key`: an insert that only
+REFERENCES the company (a document, a note, an attempt being issued meanwhile) takes `FOR KEY SHARE`, which this
+lock does not block, so issuing never waits on a credential operation. Issuing takes none of these locks: it
+only reads the active version.
+
 Nothing here talks to SUNAT. «Verify» opens the certificate, checks its pair, dates and
 RUC; the SOL password is checked by SUNAT the first time something is sent.
 """
@@ -20,10 +26,11 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import re
 
 from django.conf import settings
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.utils import timezone
 
 from .models import AdminAuditLog, Company, FiscalCredential, FiscalCredentialStatus, FiscalEnvironment
@@ -50,6 +57,14 @@ NO_OWN_CREDENTIALS = (
     'Esta empresa no tiene credenciales SUNAT propias activas para el ambiente «{environment}». Se configuran en '
     'Configuración › Credenciales SUNAT; las credenciales de la instalación sólo las usa la empresa de su RUC.'
 )
+
+#: P6 (owner, 2026-11-30): one RUC, one active issuing company per installation. The refusal is the same
+#: whoever holds the RUC and says nothing about them: not their name, not their data, not even the RUC typed.
+RUC_UNAVAILABLE = (
+    'Ese RUC no se puede usar en esta empresa: no está disponible en esta instalación. Si es el correcto, pide al '
+    'administrador de la plataforma que lo revise.'
+)
+INACTIVE_COMPANY = 'La empresa está desactivada: no se activan credenciales SUNAT para ella.'
 
 #: Until G6-2, production is operated only by the issuer of the SUNAT console (ADR §4, P5).
 PRODUCTION_ONLY_ISSUER = (
@@ -145,6 +160,63 @@ def reseal_all() -> int:
             credential.save(update_fields=['sealed_secrets', 'updated_at'])
             count += 1
     return count
+
+
+# -- P6: one RUC, one active issuing company ------------------------------------------------
+
+def _lock_ruc(ruc: str) -> None:
+    """
+    Everyone about to give `ruc` to an active company (a company created, its RUC changed, a company
+    reactivated, a credential activated) queues here until the first commits; the next one then reads
+    what the first wrote. Transaction-scoped. A lock on a NAME, not on rows: the row that would
+    collide may not exist yet. Taken AFTER the caller's own company row (one lock order everywhere).
+    """
+    if connection.vendor != 'postgresql':
+        return
+    digest = hashlib.sha256(f'fiscal-ruc|{ruc}'.encode()).digest()[:8]
+    with connection.cursor() as cursor:
+        cursor.execute('SELECT pg_advisory_xact_lock(%s)', [int.from_bytes(digest, 'big', signed=True)])
+
+
+def ruc_taken(company, ruc) -> bool:
+    """
+    Whether `ruc` already belongs, in this installation, to ANOTHER company: an active one with it on
+    its record, or any one (active or not) with a credential of it still running. Blank is nobody's.
+    """
+    ruc = (ruc or '').strip()
+    if not ruc:
+        return False
+    pk = getattr(company, 'pk', None)
+    companies = Company.objects.filter(is_active=True, tax_id=ruc)
+    running = FiscalCredential.objects.filter(status=ACTIVE, ruc=ruc)
+    if pk is not None:
+        companies = companies.exclude(pk=pk)
+        running = running.exclude(company_id=pk)
+    return companies.exists() or running.exists()
+
+
+def claim_ruc_problem(company, *, tax_id, is_active) -> str:
+    """
+    P6: why `company` (None while being created) may NOT end this write with `tax_id` and
+    `is_active`; '' if it may. Call it INSIDE the transaction that writes the company, right before
+    the write: it locks the company row and the RUC until that transaction ends.
+
+    Only a CLAIM is judged: taking a RUC, or coming back to life with one. A company that keeps the
+    RUC it has (even a historical duplicate, which is never touched automatically) is not refused
+    for editing anything else.
+    """
+    if not connection.in_atomic_block:
+        raise RuntimeError('claim_ruc_problem se llama dentro de la transacción que escribe la empresa.')
+    new = (tax_id or '').strip()
+    if not new or not is_active:
+        return ''
+    pk = getattr(company, 'pk', None)
+    if pk is not None:
+        current = Company.objects.select_for_update(no_key=True).filter(pk=pk).values_list('tax_id', 'is_active').first()
+        if current is not None and (current[0] or '').strip() == new and current[1]:
+            return ''
+    _lock_ruc(new)
+    return RUC_UNAVAILABLE if ruc_taken(company, new) else ''
 
 
 # -- what issuing reads ------------------------------------------------------------------
@@ -292,7 +364,7 @@ def save_draft(company, environment, *, actor, sol_user=None, secrets=None, vers
     secret_store.seal('probe', {'probe': 'x'})        # no root key: fail before touching anything
 
     with transaction.atomic():
-        Company.objects.select_for_update().get(pk=company.pk)
+        Company.objects.select_for_update(no_key=True).get(pk=company.pk)
         draft = (FiscalCredential.objects.select_for_update()
                  .filter(company=company, environment=environment, status=DRAFT).first())
         if draft is not None and version != draft.row_version:
@@ -349,7 +421,7 @@ def discard_draft(company, environment, *, actor, version, platform_admin: bool,
     _check_environment(environment)
     _master_only(environment, platform_admin)
     with transaction.atomic():
-        Company.objects.select_for_update().get(pk=company.pk)
+        Company.objects.select_for_update(no_key=True).get(pk=company.pk)
         draft = (FiscalCredential.objects.select_for_update()
                  .filter(company=company, environment=environment, status=DRAFT).first())
         if draft is None:
@@ -396,7 +468,7 @@ def verify(company, environment, *, actor, request=None, now=None) -> dict:
     """
     _check_environment(environment)
     with transaction.atomic():
-        Company.objects.select_for_update().get(pk=company.pk)
+        Company.objects.select_for_update(no_key=True).get(pk=company.pk)
         draft = (FiscalCredential.objects.select_for_update()
                  .filter(company=company, environment=environment, status=DRAFT).first())
         if draft is None:
@@ -453,7 +525,7 @@ def _activate(company, environment, *, actor, version, confirm, platform_admin, 
     from .fiscal_config import PRODUCTION_SWITCH_OFF, owns_installation_credentials, production_enabled
 
     _master_only(environment, platform_admin)
-    company = Company.objects.select_for_update().get(pk=company.pk)
+    company = Company.objects.select_for_update(no_key=True).get(pk=company.pk)
     draft = (FiscalCredential.objects.select_for_update()
              .filter(company=company, environment=environment, status=DRAFT).first())
     if draft is None:
@@ -465,6 +537,12 @@ def _activate(company, environment, *, actor, version, confirm, platform_admin, 
     word = activation_word(company, environment)
     if str(confirm or '').strip() != word:
         raise CredentialError({'confirm': f'Escribe {word} para confirmarlo.'})
+    if not company.is_active:
+        raise CredentialError({'environment': INACTIVE_COMPANY})
+    # P6: after the company row, the RUC; then nobody else gives it to an active company meanwhile.
+    _lock_ruc(draft.ruc)
+    if ruc_taken(company, draft.ruc):
+        raise CredentialError({'ruc': RUC_UNAVAILABLE})
     if environment == FiscalEnvironment.PRODUCTION and not production_enabled():
         raise CredentialError({'environment': PRODUCTION_SWITCH_OFF})
     if environment == FiscalEnvironment.PRODUCTION and not owns_installation_credentials(company):
@@ -490,7 +568,14 @@ def _activate(company, environment, *, actor, version, confirm, platform_admin, 
     draft.activated_at, draft.activated_by = now, actor
     draft.row_version += 1
     draft.updated_by = actor
-    draft.save(update_fields=['status', 'activated_at', 'activated_by', 'row_version', 'updated_by', 'updated_at'])
+    try:
+        with transaction.atomic():
+            draft.save(update_fields=['status', 'activated_at', 'activated_by', 'row_version', 'updated_by',
+                                      'updated_at'])
+    except IntegrityError:
+        # `fiscal_credential_one_active_per_ruc`: the backstop of the check above. Raising rolls the
+        # whole activation back, the retirement of the previous version included: it keeps running.
+        raise CredentialError({'ruc': RUC_UNAVAILABLE}) from None
     _audit('fiscal_credential_activated', company, actor, request, draft,
            previous_version=previous.version if previous is not None else None,
            certificate_fingerprint=draft.certificate_fingerprint[:16],
@@ -540,7 +625,7 @@ def _revoke(company, environment, *, actor, confirm, platform_admin: bool, reque
     if str(confirm or '').strip().upper() != REVOKE_WORD:
         raise CredentialError({'confirm': f'Escribe {REVOKE_WORD} para confirmarlo.'})
     with transaction.atomic():
-        company = Company.objects.select_for_update().get(pk=company.pk)
+        company = Company.objects.select_for_update(no_key=True).get(pk=company.pk)
         active = (FiscalCredential.objects.select_for_update()
                   .filter(company=company, environment=environment, status=ACTIVE).first())
         if active is None:

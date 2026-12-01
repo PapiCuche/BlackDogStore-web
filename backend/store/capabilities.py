@@ -543,11 +543,17 @@ EXPLICIT_GRANT_CODES: frozenset[str] = frozenset({
     # G6 (docs/adr-g6-fiscal-credentials-per-company.md §5): whoever may sign in the company's name is chosen.
     *FISCAL_CREDENTIAL_CODES,
 })
+#: Explicit grants that ONLY the platform master hands out (G6 P1, owner 2026-11-30): the master
+#: chooses the company's fiscal officer, one person at a time. Whoever holds them, even with
+#: `roles.manage` / `memberships.manage`, cannot put them in a role, assign or reactivate a role that
+#: carries them (`tenancy.can_delegate_capabilities`).
+MASTER_GRANT_ONLY_CODES: frozenset[str] = FISCAL_CREDENTIAL_CODES
 #: What the `Administrador` preset of a new company holds.
 DEFAULT_ADMIN_CAPABILITY_CODES: frozenset[str] = ASSIGNABLE_CAPABILITY_CODES - EXPLICIT_GRANT_CODES
 
 assert len(CAPABILITIES) == len(CAPABILITY_LIST), 'códigos de capability duplicados'
 assert EXPLICIT_GRANT_CODES <= ASSIGNABLE_CAPABILITY_CODES, 'concesión explícita de un código inexistente'
+assert MASTER_GRANT_ONLY_CODES <= EXPLICIT_GRANT_CODES, 'un código que sólo concede el MASTER tiene que ser explícito'
 
 
 def is_valid_capability(code: str) -> bool:

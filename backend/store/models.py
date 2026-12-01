@@ -12662,6 +12662,10 @@ class FiscalCredential(models.Model):
                                     name='fiscal_credential_one_active'),
             models.UniqueConstraint(fields=['company', 'environment'], condition=models.Q(status='draft'),
                                     name='fiscal_credential_one_draft'),
+            # P6 (owner, 2026-11-30): one RUC runs for ONE company per environment of the installation.
+            # The backstop of `fiscal_credentials.ruc_taken`, which also checks the companies' records.
+            models.UniqueConstraint(fields=['ruc', 'environment'], condition=models.Q(status='active'),
+                                    name='fiscal_credential_one_active_per_ruc'),
             models.CheckConstraint(condition=models.Q(status__in=['draft', 'active', 'retired', 'revoked']),
                                    name='fiscal_credential_status_valid'),
             models.CheckConstraint(condition=models.Q(environment__in=['beta', 'production']),

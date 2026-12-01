@@ -470,7 +470,8 @@ def _to_data(void: FiscalVoidCommunication) -> VoidData:
 
 
 def sign_void_communication(void: FiscalVoidCommunication, *, key_pem: bytes,
-                            cert_pem: bytes) -> FiscalVoidCommunication:
+                            cert_pem: bytes, credentials_environment: str | None = None
+                            ) -> FiscalVoidCommunication:
     """
     Construye el XML, lo firma y lo valida contra el XSD **OFICIAL**.
 
@@ -479,6 +480,9 @@ def sign_void_communication(void: FiscalVoidCommunication, *, key_pem: bytes,
     """
     if void.signed_xml:
         return void
+    # G6: only with credentials resolved for THIS communication's environment.
+    from .fiscal_config import refuse_credentials_of_another_environment
+    refuse_credentials_of_another_environment(credentials_environment, void.environment)
 
     try:
         data = _to_data(void)
