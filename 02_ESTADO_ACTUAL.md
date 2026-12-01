@@ -3,19 +3,127 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
-## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 5a · PARCIAL (rama `feat/trade-in-quote`, sin fusionar ni desplegar) · migración `0198_trade_in_quote`
+## 2026-11-30 — R17 candidata `d9500293` ENSAYADA en prod-02 · sin migraciones · NO desplegada (espera «GO despliegue d950029 prod-02»)
+
+- Autorización del propietario (2026-11-30): compilar y ensayar R17 sobre copias aisladas; no autoriza desplegar.
+- Contenido: parte de pago fases 5c, 6, 7 y 8 (#469, #471–#474). R16..R17 = 69 archivos; ninguna migración, nada en
+  `deploy/`, compose ni archivos de compilación. Esquema sigue en `0199_trade_in_quote_print`.
+- Imágenes `rc-d950029` (backend `8093e588…`, frontend `4f8b0c13…`), compiladas bajo el candado sin tocar `latest` ni
+  `release-fc8a938`; ids fijados con `pin_r17.sh --from-docker`. Kit `backups/release-r17/` con MANIFEST verificado.
+- Ensayo 13:11–13:42 (Lima): `R17_REHEARSAL_DONE fails=0`. Plan de migración vacío con los dos códigos; 568 pruebas
+  focales en la imagen OK; sondas R14–R17; simulación de stock 19/19; vuelta atrás sólo de código a R16 sobre la misma
+  copia; datos escritos por R17 leídos e impresos por R16; copia de identidad igual al principio y al final (154
+  tablas, 3745 filas); Kardex sin cadenas rotas.
+- Preflights de sólo lectura: `PREFLIGHT OK` (plan vacío, `makemigrations --check` sin cambios) y
+  `ROLLBACK PREFLIGHT OK` (destino `release-fc8a938`).
+- Producción sin cambios: R16 `fc8a9384`, mismas imágenes, candado libre.
+
+## 2026-11-30 — Vista previa de stock real adaptada a R16 · ensayada con archivos sintéticos · sin registrar stock
+
+- Kit `backups/stockreal-preview-r16/` (acepta sólo R16 `fc8a9384`). Nuevas comprobaciones: EID rechazado como serie,
+  coincidencia con comprobaciones de parte de pago abiertas, sucursal de otra empresa, duplicados dentro de un archivo,
+  variantes «Sólo stock interno», cadenas de Kardex antes y después, enmascarado de identificadores.
+- `validate_r16_synth.sh` en prod-02 (2026-11-30 13:04–13:06): `VALIDATE_DONE mismatches=0` en 9 corridas (6 rechazos
+  antes de cualquier backup, inventario inicial limpio, todos los errores sembrados detectados, inventario existente);
+  producción sin cambios en cada corrida.
+- Para cargar stock real siguen haciendo falta los archivos del propietario, la aprobación del informe y
+  «GO carga stock real prod-02». Si se despliega R17, el kit hay que readaptarlo.
+
+## 2026-11-30 — SUNAT C3b (primera parte) · guarda del ambiente fiscal · PR #476 abierto, sin fusionar · fuera de R17
+
+- Caja (web y v1), conversión de cotizaciones y «Emitir» de un pedido pagado fijan el ambiente al empezar; un cambio
+  BETA↔PRODUCCIÓN a mitad de la operación responde 409 `environment_changed`, deshace todo (sin pedido, número ni
+  stock) y queda auditado (`fiscal_issue_refused`). Probado con dos conexiones reales en PostgreSQL.
+- Sin migraciones; interruptores de producción siguen apagados. No se fusiona mientras R17 esté pendiente; irá en R18
+  (decisiones D4/D5 del propietario, 2026-11-30), después de las pruebas de navegador (D3) y de la confirmación del
+  ambiente en «Emitir» (D1).
+
+## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 8 · en `master` (#473), sin desplegar (candidata R17) · sin migraciones
+
+Pruebas de punta a punta de la parte de pago (`frontend/e2e/trade-in.spec.ts`, Playwright, sin simulaciones). La
+siembra crea dos empresas nuevas, usuarios con capacidades explícitas e IMEI de prueba (prefijo «00» de la GSMA, Luhn
+válido); todo lo de parte de pago pasa por los servicios de la aplicación. Siete escenarios (A–G):
+- A: valorizar → cotizar → quien valorizó no aprueba aunque tenga el permiso (`own_change`) → aprueba otra persona →
+  emitir → imprimir y reimprimir (la misma clave de idempotencia da un solo trabajo; el PDF sale idéntico byte a byte)
+  → página pública y su respuesta de la API sin importes, token alterado y revisión reemplazada;
+- B: NO ELEGIBLE por bloqueo; C: VENCIDA derivada antes del cron; D: 403 sin la capacidad; E: 404 entre empresas;
+- F: 320 px en los cinco pasos; G: las pantallas de la fase 6.
+
+7/7 en Chromium y en WebKit, en local y con la receta del CI. Primer trabajo de CI que corre Playwright
+(`e2e-trade-in.yml`): PostgreSQL desechable migrado desde cero, Next en modo producción, los dos navegadores. Lo demás
+de la suite sigue siendo manual (AGENTS.md §6). No se encontró ningún defecto de la aplicación. Observación: con el
+build de producción, WebKit informa como error de la página las precargas de Next que cancela una navegación; la
+prueba deja fuera sólo ese mensaje exacto.
+
+## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 7 · en `master` (#472), sin desplegar (candidata R17) · sin migraciones
+
+Evaluación guiada y cotizaciones de recepción en el panel (`docs/adr-trade-in-valuation.md` §8, puntos 4–5).
+`/admin/trade-in/assessments/new` (`sales.tradein.value`) en cinco pasos para móvil: identificación (selector de equipos
+con `products.view` o búsqueda en el tarifario; `tariff_ambiguous` y `tariff_missing` explicados; IMEI 1/2 y serie
+validados y enmascarados al salir del campo; «sin IMEI» pide la serie), procedencia y seguridad (cliente, bloqueos uno por
+uno, verificación asistida en la fuente oficial en pestaña nueva; un bloqueo termina en NO ELEGIBLE sin importes),
+checklist técnico, resumen del cálculo (aplicadas, suprimidas, topes, ajuste con motivo, diferencia que no es un
+descuento) y revisión (aprobar, generar, emitir, imprimir). `/admin/trade-in/quotes` y su detalle (`sales.tradein.view`):
+por estado con «Vencida» derivada, revisiones, reimpresión de la revisión exacta con `Idempotency-Key`, revisar y enlace
+público de una revisión emitida. Backend sólo de lectura: contexto de la evaluación, elecciones del tarifario sin
+precios, `actions.quote`, `quote`, `public_url` y revisiones con estado efectivo; tres pantallas en H412b. PARCIAL frente
+al ADR: sin campo de procedencia, notas por respuesta ni fotos (el backend de la fase 4 no los tiene; las fotos con
+identificadores esperan D6) y sin enlazar una cotización de venta como destino. No recibe, compra, paga ni acredita.
+
+## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 5c · en `master` (#471), sin desplegar (candidata R17) · sin migraciones
+
+Enlace público de la cotización de recepción (`docs/adr-trade-in-valuation.md` §9): `GET /api/trade-in/status/<token>/`
+sin sesión y página `/cotizacion-equipo/<token>`. El token sale de `public_uid` (5a) con una clave derivada propia y no
+se guarda. Sólo una revisión emitida tiene página; dice empresa, número-revisión, estado (vigente, vencida derivada,
+reemplazada, aceptada, no aceptada) y vigencia, sin importes, equipo, identificadores ni cliente. Todo lo demás, el
+mismo 404. Límite por dirección (30/min), `no-store`, `no-referrer`, `noindex` y sin medición. Los papeles A4, 80 mm y
+ESC/POS ganan el QR de su revisión (los de la 5b, en producción con R16, aún no lo llevan). Para el propietario:
+mostrar el número-revisión (lo pide el ADR) y no mostrar importes son decisiones reversibles. No recibe, compra, paga
+ni acredita.
+
+## 2026-11-29 (mañana) — R16 `fc8a9384` DESPLEGADA en prod-02 · migraciones `0194`–`0199` · SUNAT producción sigue sin activar
+
+Con el GO del propietario «GO despliegue fc8a938 prod-02» para ese SHA (dado por escrito antes del ensayo y condicionado a él; usado sólo tras cumplirse sus condiciones), entre las 09:08 y las 09:11 (Lima). R16 es
+`master` tras #468: parte de pago fases 1–5b (#457, #462–#466: tarifario, reglas, elegibilidad, evaluación,
+cotización de recepción de 96 h, ticket 80 mm/A4/ESC-POS con QR) y SUNAT C3a (#468: modo producción de la consola
+detrás de `FISCAL_PRODUCTION_ENABLED` y `FISCAL_CONSULT_ENABLED`, apagados). Backup previo `db-20261129-090851`;
+migraciones aplicadas al primer intento (39 s); imágenes ensayadas; datos, Kardex (52 líneas, 14 cadenas, 0
+rupturas), sellos de las 7 notas e IMEI de #22/#23 idénticos; Caddy, CRM, crontab y enrutamiento sin cambios.
+Verificación posterior `R16POST_DONE fails=0`. Nadie tiene capacidades de parte de pago y el cron
+`expire_trade_in_quotes` no está instalado. SUNAT: consola en BETA, `FISCAL_PRODUCTION_ENABLED` y `FISCAL_CONSULT_ENABLED` ausentes (apagados), 0 series y 0
+comprobantes de producción; el diagnóstico de producción da NO-GO por el interruptor, la consulta de CDR y la falta
+de serie de factura de producción. Detalle en `docs/NEXT_ACTION.md`.
+
+## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 6 · en `master` (#469, `2766bb2b`), sin desplegar (candidata R17) · sin migraciones
+
+Pantallas del panel «Parte de pago» (`docs/adr-trade-in-valuation.md` §8, puntos 1–3): tarifario
+(`/admin/trade-in/tariff`: búsqueda y filtros, insignias, ficha con historial, proponer, aprobar, rechazar, retirar,
+desactivar y reactivar según `actions`, exportar e importar Excel con vista previa), reglas (`/admin/trade-in/rules`:
+grupos, preguntas, borrador, proponer, aprobar y «Probar un caso») y configuración (`/admin/trade-in/settings`:
+política y fuentes de verificación). Entrada de menú con cualquier `sales.tradein.*`; las tres pantallas declaradas en
+H412b. El backend sólo gana la bandera `can` en las lecturas de política, fuentes, grupos y preguntas. Fuera de esta
+fase: enlazar una entrada con un modelo del catálogo desde el panel, evaluación guiada y cotizaciones (fase 7). No
+recibe, compra, paga ni acredita.
+
+## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 5b · en producción con R16 `fc8a9384`, 2026-11-29 · migración `0199_trade_in_quote_print`
+
+Papeles de la cotización de recepción (#466): A4, ticket de 80 mm y ESC-POS con QR, cola de impresión con
+reimpresión de la revisión exacta, guarda de vuelta atrás y comando `cancel_trade_in_quote_print_jobs`. Sin datos del
+cliente en los papeles. No recibe, compra, paga ni acredita.
+
+## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 5a · en producción con R16 `fc8a9384`, 2026-11-29 · migración `0198_trade_in_quote`
 
 Cotización de recepción con estados, revisiones, aprobación (también propia con motivo), emisión con vencimiento
 exacto de 96 h por omisión y cron de vencidas (`docs/adr-trade-in-valuation.md` §3.5, §5.3). Sólo backend. Ticket y
-PDF son la fase 5b, enlace público la 5c. No recibe, compra, paga ni acredita.
+PDF llegaron en la fase 5b (#466); el enlace público es la 5c, pendiente. No recibe, compra, paga ni acredita.
 
-## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 4 · PARCIAL (rama `feat/trade-in-assessment`, sin fusionar ni desplegar) · migración `0197_trade_in_assessment`
+## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 4 · en producción con R16 `fc8a9384`, 2026-11-29 · migración `0197_trade_in_assessment`
 
 Evaluación y cálculo (`docs/adr-trade-in-valuation.md` §5–§6, §8.1): del selector al tarifario, respuestas, cálculo
 congelado con el veredicto de seguridad primero, ajuste con motivo y aprobación por otra persona que rechaza un
 cálculo desfasado. Sólo backend; sin fotos (D6) y sin cotización (fase 5). No recibe, compra, paga ni acredita.
 
-## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 3 · PARCIAL (rama `feat/trade-in-eligibility`, sin fusionar ni desplegar) · migración `0196_trade_in_eligibility`
+## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 3 · en producción con R16 `fc8a9384`, 2026-11-29 · migración `0196_trade_in_eligibility`
 
 Elegibilidad de seguridad y verificación asistida de identidad (`docs/adr-trade-in-valuation.md` §3.3, §5.2): bloqueos
 con mínimo obligatorio, registros manuales de consulta en fuentes oficiales de la empresa (sin API ni scraping),
@@ -23,14 +131,14 @@ identificadores sólo como resumen con clave y últimos 4, duplicados contra el 
 empresa, capacidades `sales.tradein.view` / `value` de concesión explícita. Sólo backend; sin fotos hasta D6. No recibe,
 compra, paga ni acredita equipos.
 
-## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 2 · en `master` (#462), sin desplegar · migración `0195_trade_in_rules`
+## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 2 · en producción con R16 `fc8a9384`, 2026-11-29 · migración `0195_trade_in_rules`
 
 Reglas de valorización por empresa sobre el tarifario de la fase 1 (`docs/adr-trade-in-valuation.md` §3.2 y §6):
 grupos y preguntas de la empresa, versiones del conjunto con instantánea congelada y aprobación por otra persona, y el
 cálculo puro (reglas de estado siempre, una de importe por pregunta, sin doble penalización, topes, nunca negativo,
 NO ELEGIBLE sin valor). Sólo backend; las pantallas son la fase 6. No compra, no paga, no acredita ni recibe equipos.
 
-## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 1 · en `master` (#457), sin desplegar · migración `0194_trade_in_tariff`
+## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 1 · en producción con R16 `fc8a9384`, 2026-11-29 · migración `0194_trade_in_tariff`
 
 Tarifario de recepción de equipos usados por empresa (diseño en `docs/adr-trade-in-valuation.md`, PR propio): entradas
 con versiones de sólo añadir, cinco importes Decimal, vigencia en el calendario de la empresa, aprobación de cambios

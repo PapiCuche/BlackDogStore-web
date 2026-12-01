@@ -12,6 +12,7 @@ The company comes from the session; a quote is reached only in a branch the call
 """
 from __future__ import annotations
 
+from django.http import HttpResponse
 from rest_framework import permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -22,12 +23,20 @@ from . import trade_in_quote as quotes
 from . import trade_in_tariff as tariff
 from .models import TradeInAssessment, TradeInQuote
 from .tenancy import has_capability, visible_branches
-from .throttles import AdminSalesQuotesThrottle, AdminSalesQuoteWriteThrottle
+from .throttles import AdminSalesQuotesThrottle, AdminSalesQuoteWriteThrottle, TradeInQuoteStatusThrottle
 from .trade_in_tariff_views import _body, _company, _error, _not_found, _person
 
 
 def _money(value):
     return None if value is None else str(value)
+
+
+def _public_url(q):
+    from . import trade_in_quote_public as public
+
+    if q.issued_at is None or q.valid_until is None or q.effective_status not in public.PUBLIC_STATUSES:
+        return None
+    return public.url_for(q)
 
 
 def quote_payload(user, company, q, *, full=True) -> dict:
@@ -64,8 +73,11 @@ def quote_payload(user, company, q, *, full=True) -> dict:
         'approval_kind': q.approval_kind, 'approved_by': _person(q.approved_by), 'approved_at': q.approved_at,
         'issued_by': _person(q.issued_by), 'decided_by': _person(q.decided_by), 'decided_at': q.decided_at,
         'decision_note': q.decision_note, 'created_by': _person(q.created_by),
-        'revisions': list(TradeInQuote.objects.filter(company=company, number=q.number).order_by('revision')
-                          .values('id', 'revision', 'status')),
+        # Each sibling's EFFECTIVE status: an issued revision past its instant says «Vencida» before the cron too.
+        'revisions': [{'id': r.pk, 'revision': r.revision, 'status': r.effective_status}
+                      for r in TradeInQuote.objects.filter(company=company, number=q.number).order_by('revision')],
+        # Phase 7: the address the paper's QR prints, for a revision that HAS a page (5c: issued once); else None.
+        'public_url': _public_url(q),
         'actions': {
             'approve': pending and approver and (user.pk not in quotes._authors(q)
                                                  or has_capability(user, company, quotes.CAP_APPROVE_OWN)),
@@ -212,3 +224,141 @@ class AdminTradeInQuoteReviseView(_Base):
     def post(self, request, pk):
         return _act(request, pk, quotes.CAP_VALUE, lambda c, q: quotes.revise(
             actor=request.user, company=c, quote=q, data=_body(request), request=request))
+
+
+class AdminTradeInQuotePdfView(APIView):
+    """GET /<pk>/pdf/?format=a4|ticket80 — the paper of THIS revision, from its frozen snapshot. Audited."""
+
+    permission_classes = [permissions.IsAuthenticated]
+    throttle_classes = [AdminSalesQuotesThrottle]
+
+    def perform_content_negotiation(self, request, force=False):
+        # `?format=a4|ticket80` names the PAPER, not a DRF renderer.
+        return super().perform_content_negotiation(request, force=True)
+
+    def get(self, request, pk):
+        from . import trade_in_quote_documents as documents
+        from .models import AdminAuditLog
+
+        company, error = _company(request, quotes.CAP_VIEW)
+        if error:
+            return error
+        found = _quotes(request.user, company).filter(pk=pk).first()
+        if found is None:
+            return _not_found()
+        kind = (request.query_params.get('format') or 'a4').strip()
+        if kind not in ('a4', 'ticket80'):
+            return Response({'detail': 'Formato no reconocido: a4 o ticket80.'}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            show_price = documents.shows_price(found, request.user)
+            pdf = (documents.render_a4_pdf(found, show_price=show_price) if kind == 'a4'
+                   else documents.render_ticket_pdf(found, show_price=show_price))
+        except documents.DocumentError as exc:
+            return Response({'detail': str(exc), 'code': 'not_issued'}, status=status.HTTP_409_CONFLICT)
+        AdminAuditLog.log(actor=request.user, action='trade_in_quote_pdf_downloaded', target_type='trade_in_quote',
+                          target_id=found.pk, metadata={'company_id': company.pk, 'format': kind,
+                                                        'number': found.label},
+                          request=request, company=company)
+        disposition = 'inline' if request.query_params.get('inline') == '1' else 'attachment'
+        response = HttpResponse(pdf, content_type='application/pdf')
+        response['Content-Disposition'] = f'{disposition}; filename="{documents.filename(found, kind)}"'
+        response['Cache-Control'] = 'no-store'
+        return response
+
+
+class AdminTradeInQuotePrintView(APIView):
+    """
+    POST /<pk>/print/ — this revision's 80 mm roll on the branch's ticket printer, through the print queue.
+    Body `{printer?}`; header `Idempotency-Key` (a double click prints once; a reprint is a new key).
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+    throttle_classes = [AdminSalesQuoteWriteThrottle]
+
+    def post(self, request, pk):
+        from . import trade_in_quote_documents as documents
+        from .models import AdminAuditLog, Printer, PrintJob
+        from .printing import services as printing
+
+        company, error = _company(request, quotes.CAP_VIEW)
+        if error:
+            return error
+        found = _quotes(request.user, company).filter(pk=pk).first()
+        if found is None:
+            return _not_found()
+        try:
+            documents.build_context(found)
+        except documents.DocumentError as exc:
+            return Response({'detail': str(exc), 'code': 'not_issued'}, status=status.HTTP_409_CONFLICT)
+        data = _body(request)
+        printers = Printer.objects.filter(company=company, branch=found.branch, is_active=True,
+                                          role=Printer.Role.TICKET)
+        if data.get('printer') not in (None, ''):
+            try:
+                printer = printers.filter(pk=int(data['printer'])).first()
+            except (TypeError, ValueError):
+                printer = None
+        else:
+            printer = printers.filter(auto_print=True).first() or printers.first()
+        if printer is None:
+            return Response({'detail': 'Este local no tiene una impresora de tickets disponible.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        key = (request.headers.get('Idempotency-Key') or '').strip()
+        if not key:
+            return Response({'detail': 'Falta la cabecera Idempotency-Key.'}, status=status.HTTP_400_BAD_REQUEST)
+        existed = PrintJob.objects.filter(company=company, idempotency_key=f'tradein:{key}'[:120]).exists()
+        try:
+            job = printing.enqueue_trade_in_quote_ticket(quote=found, printer=printer, key=key, actor=request.user)
+        except printing.PrintConflict as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
+        except printing.PrintError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        if not existed:
+            AdminAuditLog.log(actor=request.user, action='trade_in_quote_print_requested', target_type='print_job',
+                              target_id=job.pk, metadata={'company_id': company.pk, 'quote_id': found.pk,
+                                                          'printer_id': printer.pk},
+                              request=request, company=company)
+        return Response({'id': job.pk, 'status': job.status, 'printer': printer.pk, 'printer_name': printer.name,
+                         'trade_in_quote': found.pk},
+                        status=status.HTTP_200_OK if existed else status.HTTP_201_CREATED)
+
+
+# =============================================================================
+# Phase 5c — the public status of a trade-in quote: `GET /api/trade-in/status/<token>/` (adr §9)
+# =============================================================================
+
+PUBLIC_NOT_FOUND = 'No encontrado.'
+
+
+def _public(response):
+    """Private to whoever holds the paper: never cached, never indexed, and its address is never handed on."""
+    response['Cache-Control'] = 'private, max-age=0, no-store'
+    response['Pragma'] = 'no-cache'
+    response['Referrer-Policy'] = 'no-referrer'
+    response['X-Robots-Tag'] = 'noindex, nofollow'
+    return response
+
+
+class TradeInQuoteStatusView(APIView):
+    """
+    GET — the state and the validity of ONE issued revision, from the token in its QR. No session and no cookies:
+    the token is the only thing that authorises, and a `?company=` or a signed-in user changes nothing. Whatever does
+    not resolve answers the same 404 with the same body and headers.
+    """
+
+    authentication_classes: list = []
+    permission_classes = [permissions.AllowAny]
+    throttle_classes = [TradeInQuoteStatusThrottle]
+    http_method_names = ['get', 'head', 'options']
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        # Every answer of this route, also a 429 from the throttle or a 405: the same private, unindexed headers.
+        return _public(super().finalize_response(request, response, *args, **kwargs))
+
+    def get(self, request, token=None):
+        from . import trade_in_quote_public as public
+
+        quote = public.resolve(token)
+        if quote is None:
+            return Response({'detail': PUBLIC_NOT_FOUND}, status=status.HTTP_404_NOT_FOUND)
+        return Response(public.public_view(quote))

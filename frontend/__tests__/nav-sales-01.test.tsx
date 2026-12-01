@@ -2,13 +2,14 @@
  * NAV-SALES-01 — Ventas y Proveedores por tarea, como ya estaban Catálogo e Inventario.
  *
  *   VENTAS     Resumen comercial · Caja (Punto de venta, Venta rápida de equipo) · Pedidos y bajo pedido (Pedidos,
- *              Bajo pedido, Cancelaciones) · Cotizaciones (sólo cuando exista) · Documentos (Notas de venta, Ventas sin
- *              comprobante) · Promociones · Comisiones
+ *              Bajo pedido, Cancelaciones) · Cotizaciones · Parte de pago (Tarifario, Reglas, Configuración) ·
+ *              Documentos (Notas de venta, Ventas sin comprobante) · Promociones · Comisiones
  *   COMPRAS    Proveedores (Directorio, Lista semanal, Ofertas, Disponibilidad) · Finanzas
  *   CATÁLOGO   Productos (Proveedores salió de aquí: ninguna entrada se repite; ver nav-owner-target.test.tsx)
  *
  * Sólo cambia el menú. Cada entrada la abre el mismo permiso que su pantalla, y la pantalla y el servidor siguen
- * decidiendo por su cuenta. Parte de pago no tiene entrada: la función no está aprobada.
+ * decidiendo por su cuenta. Parte de pago (TRADE-IN VALUATION PRO, fase 6) entra con sus pantallas de tarifario,
+ * reglas y configuración: valorizar no es recibir, comprar ni acreditar (eso sigue bloqueado por D1–D12).
  */
 import { fireEvent, render, screen, within } from '@testing-library/react';
 
@@ -55,6 +56,8 @@ const CONTEXTS: Record<string, ModuleAccessContext> = {
   catalogViewer: member(['products.view']),
   sellerAndCatalog: member(['sales.pos.use', 'products.view', 'sales.orders.view', 'sales.notes.manage']),
   none: member([]),
+  tradeInApprover: member(['sales.tradein.tariff.approve']),
+  tradeInChecker: member(['sales.tradein.view']),
   legacySales: { capabilities: [], legacyRole: 'sales', isPlatformAdmin: false, hasCompanyContext: false },
   legacyAdmin: { capabilities: [], legacyRole: 'admin', isPlatformAdmin: false, hasCompanyContext: false },
 };
@@ -62,7 +65,8 @@ const CONTEXTS: Record<string, ModuleAccessContext> = {
 describe('Ventas por destinos', () => {
   it('un administrador con todo ve los destinos de Ventas en el orden de la tarea', () => {
     expect(section(FULL, 'sales')?.items.map((i) => i.label)).toEqual([
-      'Resumen comercial', 'Caja', 'Pedidos y bajo pedido', 'Cotizaciones', 'Documentos', 'Promociones', 'Comisiones',
+      'Resumen comercial', 'Caja', 'Pedidos y bajo pedido', 'Cotizaciones', 'Parte de pago', 'Documentos', 'Promociones',
+      'Comisiones',
     ]);
   });
 
@@ -94,16 +98,65 @@ describe('Ventas por destinos', () => {
     ]);
   });
 
-  it('no hay entrada de Parte de pago', () => {
-    const labels = sidebarSections(master).flatMap((s) => s.items.flatMap((i) => [i.label, ...i.children.map((c) => c.label)]));
-    expect(labels.some((l) => /parte de pago/i.test(l))).toBe(false);
+});
+
+describe('Parte de pago (TRADE-IN VALUATION PRO · fase 6): una entrada con cualquier permiso de parte de pago', () => {
+  const TRADE_IN = [
+    'sales.tradein.tariff.view', 'sales.tradein.tariff.manage', 'sales.tradein.tariff.approve',
+    'sales.tradein.tariff.approve_own', 'sales.tradein.view', 'sales.tradein.value', 'sales.tradein.approve',
+    'sales.tradein.approve_own',
+  ];
+
+  it('con el tarifario a la vista: Tarifario, y como opciones Reglas y Configuración', () => {
+    const entry = item(member(['sales.tradein.tariff.view']), 'sales', 'Parte de pago')!;
+    expect(entry.href).toBe('/admin/trade-in/tariff');
+    expect(entry.children.map((c) => [c.label, c.href])).toEqual([
+      ['Reglas', '/admin/trade-in/rules'],
+      ['Configuración', '/admin/trade-in/settings'],
+    ]);
+    expect(tabsAt(FULL, '/admin/trade-in/rules')?.tabs.map((t) => [t.label, t.active])).toEqual([
+      ['Cotizaciones de recepción', false], ['Evaluar un equipo', false], ['Tarifario', false], ['Reglas', true],
+      ['Configuración', false],
+    ]);
+  });
+
+  it('fase 7: quien ve cotizaciones de recepción llega a su lista; quien valoriza, a la evaluación guiada', () => {
+    const viewer = item(member(['sales.tradein.view']), 'sales', 'Parte de pago')!;
+    expect(viewer.href).toBe('/admin/trade-in/quotes');
+    expect(viewer.children.map((c) => [c.label, c.href])).toEqual([['Configuración', '/admin/trade-in/settings']]);
+    const valuer = item(member(['sales.tradein.view', 'sales.tradein.value']), 'sales', 'Parte de pago')!;
+    expect(valuer.href).toBe('/admin/trade-in/quotes');
+    expect(valuer.children.map((c) => [c.label, c.href])).toEqual([
+      ['Evaluar un equipo', '/admin/trade-in/assessments/new'], ['Configuración', '/admin/trade-in/settings'],
+    ]);
+    expect(item(member(['sales.tradein.value']), 'sales', 'Parte de pago')!.href).toBe('/admin/trade-in/assessments/new');
+  });
+
+  it.each(TRADE_IN)('con sólo %s la entrada existe y lleva a una pantalla que se puede abrir', (capability) => {
+    const entry = item(member([capability]), 'sales', 'Parte de pago');
+    expect(entry).toBeDefined();
+    const ctx = member([capability]);
+    const reachable = navigableModules(ctx).map((m) => m.href);
+    expect(reachable).toContain(entry!.href);
+  });
+
+  it('el tarifario y las reglas piden ver el tarifario: quien sólo aprueba llega a la configuración', () => {
+    const entry = item(member(['sales.tradein.tariff.approve']), 'sales', 'Parte de pago')!;
+    expect(entry.href).toBe('/admin/trade-in/settings');
+    expect(entry.children).toEqual([]);
+  });
+
+  it('sin ningún permiso de parte de pago no hay entrada', () => {
+    expect(item(member(['sales.pos.use', 'sales.quotes.view']), 'sales', 'Parte de pago')).toBeUndefined();
+    expect(item(CONTEXTS.legacyAdmin, 'sales', 'Parte de pago')).toBeUndefined();
   });
 });
 
 describe('Cotizaciones: con su pantalla (SALES-QUOTE-01), entra sola', () => {
   it('entra entre Pedidos y Documentos, y sólo para quien tiene su permiso', () => {
     expect(section(master, 'sales')?.items.map((i) => i.label)).toEqual([
-      'Resumen comercial', 'Caja', 'Pedidos y bajo pedido', 'Cotizaciones', 'Documentos', 'Promociones', 'Comisiones',
+      'Resumen comercial', 'Caja', 'Pedidos y bajo pedido', 'Cotizaciones', 'Parte de pago', 'Documentos', 'Promociones',
+      'Comisiones',
     ]);
     expect(item(member(['sales.quotes.view']), 'sales', 'Cotizaciones')?.href).toBe('/admin/sales/quotes');
     expect(item(member(['sales.pos.use']), 'sales', 'Cotizaciones')).toBeUndefined();
@@ -232,6 +285,11 @@ describe('qué entrada queda marcada', () => {
     ['/admin/sales/availability', '', '/admin/sales/availability'],
     ['/admin/products/suppliers/offers/update-list', '', '/admin/products/suppliers/offers/update-list'],
     ['/admin/products/suppliers/offers', '', '/admin/products/suppliers/offers'],
+    ['/admin/trade-in/tariff', '', '/admin/trade-in/tariff'],
+    ['/admin/trade-in/settings', '', '/admin/trade-in/settings'],
+    ['/admin/trade-in/quotes', '', '/admin/trade-in/quotes'],
+    ['/admin/trade-in/quotes/12', '', '/admin/trade-in/quotes'],
+    ['/admin/trade-in/assessments/new', '?assessment=3', '/admin/trade-in/assessments/new'],
   ])('%s%s marca %s', (path, search, expected) => {
     expect(activeModuleHref(path, search, all)).toBe(expected);
   });

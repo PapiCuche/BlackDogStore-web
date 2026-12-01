@@ -42225,10 +42225,11 @@ class Fiscal6ReceiptOptionsTest(Ip1PosBase):
         self.assertEqual(response.status_code, 200, response.content)
         options = {o['value']: o for o in response.json()['receipt_options']}
         self.assertEqual(set(options), {'sales_note', 'factura', 'boleta'})
-        for option in options.values():
-            self.assertEqual(
-                set(option),
-                {'value', 'label', 'branches', 'enabled', 'disabled_code', 'disabled_reason'})
+        base = {'value', 'label', 'branches', 'enabled', 'disabled_code', 'disabled_reason'}
+        for value, option in options.items():
+            # C3: a fiscal option also says which SUNAT environment it would be issued in.
+            self.assertEqual(set(option), base if value == 'sales_note' else base | {'environment'})
+        self.assertEqual(options['boleta']['environment'], 'beta')
         self.assertTrue(options['boleta']['enabled'])
         self.assertFalse(options['factura']['enabled'])
         # Lo que NO va en una venta nueva: notas y comunicaciones son flujos posteriores.
@@ -50503,7 +50504,7 @@ class C22A1DomainTest(TestCase):
             outcome=ProviderOutcome.UNKNOWN_RESPONSE,
             safe_message='Respuesta sin CDR ni fault reconocible',
         )))
-        # G5 (0199): transmitido sin veredicto utilizable → incierto, no rechazado.
+        # G5 (0200): transmitido sin veredicto utilizable → incierto, no rechazado.
         self.assertEqual(doc.status, FiscalDocumentStatus.SUBMISSION_UNKNOWN)
 
     def test_a_retry_reuses_the_same_number_and_adds_an_attempt(self):
@@ -51134,9 +51135,9 @@ class C22BEnvironmentGuardTest(TestCase):
         from . import fiscal_config
 
         firma = inspect.signature(fiscal_config.resolve_provider)
-        # La empresa y, al actuar sobre un documento, su RUC emisor (SUNAT-ISSUER-GATE).
-        # Ninguno es una URL.
-        self.assertEqual(list(firma.parameters), ['company', 'issuer_tax_id'])
+        # La empresa y, al actuar sobre un documento, su RUC emisor (SUNAT-ISSUER-GATE) y
+        # su ambiente (C3), que sólo se compara con el del servidor. Ninguno es una URL.
+        self.assertEqual(list(firma.parameters), ['company', 'issuer_tax_id', 'environment'])
         fuente = inspect.getsource(fiscal_config.resolve_provider)
         self.assertIn('endpoints = {', fuente)
 
@@ -51264,7 +51265,7 @@ class C22BAcceptanceEvidenceTest(TestCase):
         """
         from .fiscal_services import OUTCOME_TO_STATUS
 
-        # G5 (0199): lo que no llegó es SUBMISSION_ERROR; lo transmitido sin
+        # G5 (0200): lo que no llegó es SUBMISSION_ERROR; lo transmitido sin
         # veredicto, SUBMISSION_UNKNOWN. Ninguno se lee como aceptado.
         self.assertEqual(OUTCOME_TO_STATUS[ProviderOutcome.TRANSPORT_ERROR],
                          FiscalDocumentStatus.SUBMISSION_ERROR)
@@ -51424,7 +51425,7 @@ class C22BSubmissionClaimTest(TestCase):
             submit_fiscal_document(self.doc, proveedor)
         self.assertEqual(proveedor.calls, 0)
         self.doc.refresh_from_db()
-        # G5 (0199): la duda se vuelve estado en cuanto alguien pide enviar.
+        # G5 (0200): la duda se vuelve estado en cuanto alguien pide enviar.
         self.assertEqual(self.doc.status, FiscalDocumentStatus.SUBMISSION_UNKNOWN)
 
     def test_the_attempt_is_recorded_before_the_network_call(self):
@@ -56081,6 +56082,20 @@ class H412bFrontendLegacyRoleParityTest(TestCase):
         # SCAN-TO-STOCK-01 — «Registrar equipo por escaneo»: its endpoints (`/api/admin/inventory/scan/*`) open with
         # `inventory.adjust` and `_LEGACY_INVENTORY_ADJUST_ROLES` (`scan_intake_views._company`).
         'inventory/scan/page.tsx': ('inventory.adjust', _LEGACY_INVENTORY_ADJUST_ROLES),
+        # TRADE-IN VALUATION PRO · Phase 6 — «Parte de pago» (docs/adr-trade-in-valuation.md §4, §8). The endpoints
+        # behind open with `has_capability` and no legacy bridge (`trade_in_tariff_views._company`). The tariff and
+        # the rules read with `tariff.view`. The settings screen opens with it too, or with any other
+        # `sales.tradein.*` (its `anyCapabilities`, which this guard does not read): the policy also answers an
+        # approver, the verification sources also answer `sales.tradein.view/value`, and the screen shows each part
+        # only to whom its endpoint answers.
+        'trade-in/tariff/page.tsx': ('sales.tradein.tariff.view', frozenset()),
+        'trade-in/rules/page.tsx': ('sales.tradein.tariff.view', frozenset()),
+        'trade-in/settings/page.tsx': ('sales.tradein.tariff.view', frozenset()),
+        # Phase 7 — the guided assessment writes (`sales.tradein.value`, `trade_in_assessment_views`); the quotes
+        # list and detail read (`sales.tradein.view`, `trade_in_quote_views`). No legacy bridge either.
+        'trade-in/assessments/new/page.tsx': ('sales.tradein.value', frozenset()),
+        'trade-in/quotes/page.tsx': ('sales.tradein.view', frozenset()),
+        'trade-in/quotes/[id]/page.tsx': ('sales.tradein.view', frozenset()),
     }
 
     _GUARD = _h412b_re.compile(

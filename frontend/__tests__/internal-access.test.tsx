@@ -194,3 +194,46 @@ describe('AccessGuard · qué hace con cada respuesta del servidor', () => {
     expect(await screen.findByText('contenido interno')).toBeInTheDocument();
   });
 });
+
+describe('AccessGuard · anyCapabilities (TRADE-IN VALUATION PRO · fase 6)', () => {
+  beforeEach(() => {
+    mockGetCurrentUser.mockReset();
+    mockFetchDashboard.mockReset();
+    mockGetCurrentUser.mockResolvedValue(user({ role: 'customer' }));
+  });
+
+  function renderGuard() {
+    return render(
+      <AccessGuard capability="sales.tradein.tariff.view" legacyRoles={[]}
+        anyCapabilities={['sales.tradein.tariff.approve', 'sales.tradein.view']}>
+        {() => <p>configuración de parte de pago</p>}
+      </AccessGuard>,
+    );
+  }
+
+  it('abre con la capacidad principal', async () => {
+    mockFetchDashboard.mockResolvedValue(dashboard({ access: { ...dashboard().access, capabilities: ['sales.tradein.tariff.view'] } }));
+    renderGuard();
+    expect(await screen.findByText('configuración de parte de pago')).toBeInTheDocument();
+  });
+
+  it('abre con cualquiera de las otras', async () => {
+    mockFetchDashboard.mockResolvedValue(dashboard({ access: { ...dashboard().access, capabilities: ['sales.tradein.view'] } }));
+    renderGuard();
+    expect(await screen.findByText('configuración de parte de pago')).toBeInTheDocument();
+  });
+
+  it('sin ninguna, no abre', async () => {
+    mockFetchDashboard.mockResolvedValue(dashboard({ access: { ...dashboard().access, capabilities: ['sales.pos.use'] } }));
+    renderGuard();
+    expect(await screen.findByText(/Acceso restringido/i)).toBeInTheDocument();
+    expect(screen.queryByText('configuración de parte de pago')).not.toBeInTheDocument();
+  });
+
+  it('sin empresa resuelta, «cualquiera de estas» no abre por el rol legacy', async () => {
+    mockGetCurrentUser.mockResolvedValue(user({ role: 'admin' }));
+    mockFetchDashboard.mockRejectedValue(new NoInternalAccessError('Sin empresa.', true));
+    renderGuard();
+    expect(await screen.findByText(/Acceso restringido/i)).toBeInTheDocument();
+  });
+});

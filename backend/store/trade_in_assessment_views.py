@@ -2,8 +2,9 @@
 TRADE-IN VALUATION PRO · Phase 4 — `/api/admin/trade-in/{tariff/match,assessments}/…`.
 
 AUTHORITY (docs/adr-trade-in-valuation.md §4):
-    sales.tradein.view      list and read assessments (identifiers masked)
-    sales.tradein.value     match the tariff, open an assessment, answer, calculate, cancel
+    sales.tradein.view      list and read assessments (identifiers masked); the screen's context
+    sales.tradein.value     match the tariff, choose an entry by its words, open an assessment, answer, calculate,
+                            cancel
     sales.tradein.approve   approve a valuation that needs it (not the one who calculated it)
 
 The company comes from the session; an assessment is reached only in a branch the caller reaches; anything else
@@ -18,7 +19,7 @@ from rest_framework.views import APIView
 from . import trade_in_assessment as assessments
 from . import trade_in_eligibility as eligibility
 from . import trade_in_tariff as tariff
-from .models import TradeInAssessment
+from .models import TradeInAssessment, TradeInTariffEntry
 from .tenancy import has_capability, visible_branches
 from .throttles import AdminSalesQuotesThrottle, AdminSalesQuoteWriteThrottle
 from .trade_in_tariff_views import _body, _company, _error, _not_found, _person
@@ -57,6 +58,9 @@ def assessment_payload(user, company, a, *, full=True) -> dict:
         'calculated_by': _person(a.calculated_by), 'calculated_at': a.calculated_at,
         'approved_by': _person(a.approved_by), 'approved_at': a.approved_at, 'approval_note': a.approval_note,
         'created_by': _person(a.created_by), 'cancel_reason': a.cancel_reason,
+        # Phase 7: the quote a quoted assessment lives in (its latest revision), so the screen can resume it.
+        'quote': (a.quotes.order_by('-revision').values_list('pk', flat=True).first()
+                  if a.status == TradeInAssessment.STATUS_QUOTED else None),
         'actions': {
             'edit': can_value and a.status in TradeInAssessment.EDITABLE,
             'calculate': can_value and a.status in TradeInAssessment.EDITABLE,
@@ -65,6 +69,11 @@ def assessment_payload(user, company, a, *, full=True) -> dict:
                         and (user.pk not in assessments._authors(a)
                              or has_capability(user, company, assessments.CAP_APPROVE_OWN))),
             'cancel': can_value and a.status in (*TradeInAssessment.EDITABLE, TradeInAssessment.STATUS_APPROVED),
+            # Phase 7: `POST quotes/` from this assessment (one that needs approval goes out «pending approval»). The
+            # generation still re-checks freshness and the device (`calculation_stale`).
+            'quote': (can_value
+                      and a.status in (TradeInAssessment.STATUS_CALCULATED, TradeInAssessment.STATUS_APPROVED)
+                      and a.eligibility not in ('', assessments.NOT_ELIGIBLE, assessments.PENDING_VERIFICATION)),
         },
     })
     return body
@@ -100,6 +109,78 @@ class AdminTradeInTariffMatchView(_Base):
             return _error(exc)
         return Response({'id': entry.pk, 'brand': entry.brand, 'model_name': entry.model_name,
                          'capacity': entry.capacity, 'sim': entry.sim, 'region': entry.region})
+
+
+class AdminTradeInAssessmentContextView(_Base):
+    """
+    GET — what the guided assessment (phase 7, §8 item 4) may offer this caller, before it opens: the branches they
+    reach, whether the company asks for an identified customer, and which doors their capabilities open. A courtesy:
+    every write is still decided by its own endpoint. No price, no identifier.
+    """
+
+    def get(self, request):
+        from . import pos_payloads
+
+        company, error = _company(request, assessments.CAP_VIEW, assessments.CAP_VALUE)
+        if error:
+            return error
+        user = request.user
+        branches = list(visible_branches(user, company).filter(is_active=True).order_by('name'))
+        policy = tariff.policy_of(company)
+        return Response({
+            'branches': [{'id': b.pk, 'name': b.name} for b in branches],
+            'default_branch': pos_payloads.default_branch_for(company, branches),
+            'require_identified_customer': policy.require_identified_customer,
+            'quote_validity_hours': policy.quote_validity_hours,
+            'can': {
+                'view': has_capability(user, company, assessments.CAP_VIEW),
+                'value': has_capability(user, company, assessments.CAP_VALUE),
+                'approve': has_capability(user, company, assessments.CAP_APPROVE),
+                # The doors of the other screens this one borrows from, each by its own endpoint's capability.
+                'search_customers': has_capability(user, company, 'service.customers.view'),
+                'use_catalog': has_capability(user, company, 'products.view'),
+                'manage_tariff': has_capability(user, company, tariff.CAP_MANAGE),
+                'choose_target': has_capability(user, company, assessments.CAP_QUOTES_MANAGE),
+            },
+        })
+
+
+#: At most this many entries in one answer of `tariff/choices/`.
+CHOICES_LIMIT = 30
+
+
+class AdminTradeInTariffChoicesView(_Base):
+    """
+    GET `?q=` (every word in the device's words) or `?ids=1,2` (the entries a `tariff_ambiguous` named): ACTIVE tariff
+    entries of the caller's company, by their five words only. No price and no internal estimate: a valuer picks the
+    device here when the selector cannot name it (§8 item 4.1, §8.1).
+    """
+
+    def get(self, request):
+        from django.db.models import Q
+
+        company, error = _company(request, assessments.CAP_VALUE)
+        if error:
+            return error
+        rows = TradeInTariffEntry.objects.filter(company=company, is_active=True)
+        raw_ids = (request.query_params.get('ids') or '').strip()
+        term = ' '.join((request.query_params.get('q') or '').split())[:100]
+        if raw_ids:
+            try:
+                ids = [int(part) for part in raw_ids.split(',') if part.strip()][:CHOICES_LIMIT]
+            except ValueError:
+                return Response({'detail': 'Lista de equipos no válida.', 'field': 'ids'},
+                                status=status.HTTP_400_BAD_REQUEST)
+            rows = rows.filter(pk__in=ids)
+        elif len(term) >= 2:
+            for word in term.split():
+                rows = rows.filter(Q(brand__icontains=word) | Q(model_name__icontains=word)
+                                   | Q(capacity__icontains=word) | Q(sim__icontains=word) | Q(region__icontains=word))
+        else:
+            return Response({'results': []})
+        rows = rows.order_by('brand', 'model_name', 'capacity', 'sim', 'region', 'pk')[:CHOICES_LIMIT]
+        return Response({'results': [{'id': e.pk, 'brand': e.brand, 'model_name': e.model_name,
+                                      'capacity': e.capacity, 'sim': e.sim, 'region': e.region} for e in rows]})
 
 
 class AdminTradeInAssessmentListView(_Base):

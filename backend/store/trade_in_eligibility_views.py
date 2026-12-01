@@ -70,7 +70,8 @@ class AdminTradeInSourceListView(_Base):
             return error
         rows = TradeInVerificationSource.objects.filter(company=company)
         return Response({'results': [source_payload(s) for s in rows],
-                         'checks': list(TradeInVerificationSource.CHECK_CHOICES)})
+                         'checks': list(TradeInVerificationSource.CHECK_CHOICES),
+                         'can': {'manage': has_capability(request.user, company, tariff.CAP_MANAGE)}})
 
     def post(self, request):
         company, error = _company(request, tariff.CAP_MANAGE)

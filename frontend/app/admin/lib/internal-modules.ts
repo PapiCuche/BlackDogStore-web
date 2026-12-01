@@ -249,6 +249,61 @@ export const INTERNAL_MODULES: InternalModule[] = [
     requiredCapabilities: ["sales.quotes.view"],
     status: "implemented",
   },
+  // TRADE-IN VALUATION PRO · phase 6 (docs/adr-trade-in-valuation.md §8) — «Parte de pago»: the tariff, the rules and
+  // the settings of valuing a used device. Valuing is not buying: receiving and crediting stay blocked (D1–D12). The
+  // tariff and the rules read with `tariff.view` (their endpoints). The settings screen opens with ANY trade-in
+  // capability, so whoever holds one finds the entry, and it asks each endpoint only what it would answer them.
+  // Phase 7 (§8 items 4–5): the guided assessment writes with `sales.tradein.value`; the trade-in quotes read with
+  // `sales.tradein.view` (their endpoints). Neither receives, buys, pays or credits a device.
+  {
+    id: "sales.tradein.quotes",
+    group: "sales",
+    label: "Cotizaciones de recepción",
+    description: "Lo que la empresa ofrece por un equipo usado: estados, vigencia, revisiones, impresión y enlace público.",
+    href: "/admin/trade-in/quotes",
+    requiredCapabilities: ["sales.tradein.view"],
+    status: "implemented",
+  },
+  {
+    id: "sales.tradein.assessment",
+    group: "sales",
+    label: "Evaluar un equipo",
+    description: "Evaluación guiada: identificación, seguridad, checklist técnico, cálculo y cotización.",
+    href: "/admin/trade-in/assessments/new",
+    requiredCapabilities: ["sales.tradein.value"],
+    status: "implemented",
+  },
+  {
+    id: "sales.tradein.tariff",
+    group: "sales",
+    label: "Tarifario de parte de pago",
+    description: "Lo que la empresa paga por cada equipo usado: versiones, aprobación, exportar e importar Excel.",
+    href: "/admin/trade-in/tariff",
+    requiredCapabilities: ["sales.tradein.tariff.view"],
+    status: "implemented",
+  },
+  {
+    id: "sales.tradein.rules",
+    group: "sales",
+    label: "Reglas de valorización",
+    description: "Grupos, preguntas y reglas de descuento en versiones aprobadas; «Probar un caso».",
+    href: "/admin/trade-in/rules",
+    requiredCapabilities: ["sales.tradein.tariff.view"],
+    status: "implemented",
+  },
+  {
+    id: "sales.tradein.settings",
+    group: "sales",
+    label: "Configuración de parte de pago",
+    description: "Política de aprobación, vigencias, bloqueos y fuentes de verificación.",
+    href: "/admin/trade-in/settings",
+    anyCapabilities: [
+      "sales.tradein.tariff.view", "sales.tradein.tariff.manage", "sales.tradein.tariff.approve",
+      "sales.tradein.tariff.approve_own", "sales.tradein.view", "sales.tradein.value", "sales.tradein.approve",
+      "sales.tradein.approve_own",
+    ],
+    status: "implemented",
+  },
   {
     id: "sales.promotions",
     group: "sales",
@@ -1001,7 +1056,8 @@ const m = (id: string, label?: string, caption?: string): DestinationMember => (
 // member of one destination at most (a test checks it), so it is drawn once.
 const SIDEBAR_DESTINATIONS: Partial<Record<ModuleGroupId, Destination[]>> = {
   // NAV-SALES-01 — by task: the till, the orders, the documents. «Cotizaciones» has its screen (SALES-QUOTE-01);
-  // «Parte de pago» has no entry while the function is not approved.
+  // «Parte de pago» has its quotes, the guided assessment, its tariff, rules and settings (TRADE-IN VALUATION PRO,
+  // phases 6–7).
   sales: [
     { id: "nav.sales.summary", label: "Resumen comercial", members: [m("sales.summary")] },
     {
@@ -1017,6 +1073,17 @@ const SIDEBAR_DESTINATIONS: Partial<Record<ModuleGroupId, Destination[]>> = {
       members: [m("sales.orders", "Pedidos"), m("sales.on_order"), m("sales.cancellations", "Cancelaciones")],
     },
     { id: "nav.sales.quotes", label: "Cotizaciones", members: [m("sales.quotes")] },
+    {
+      id: "nav.sales.tradein",
+      label: "Parte de pago",
+      members: [
+        m("sales.tradein.quotes", "Cotizaciones de recepción"),
+        m("sales.tradein.assessment", "Evaluar un equipo"),
+        m("sales.tradein.tariff", "Tarifario"),
+        m("sales.tradein.rules", "Reglas"),
+        m("sales.tradein.settings", "Configuración"),
+      ],
+    },
     {
       id: "nav.sales.documents",
       label: "Documentos",

@@ -553,7 +553,27 @@ def _classic_story(document: dict, usable: float) -> list:
         blocks[kind] = [Spacer(1, 8 * k), Paragraph(_lines_markup(text), styles[kind])]
     for key in document.get('closing_order') or _CLOSING_ORDER:
         story += blocks.get(key, [])
+    if document.get('qr'):
+        story.append(_qr_block(document['qr'], styles))
     return story
+
+
+#: The side of an optional QR on the classic page.
+_QR_SIDE_CM = 3.2
+
+
+def _qr_block(qr: dict, styles):
+    """An optional QR, centred, with its caption under it, kept together at the end of the page."""
+    from reportlab.lib.units import cm
+    from reportlab.platypus import Image, KeepTogether, Paragraph, Spacer
+
+    side = _QR_SIDE_CM * cm
+    image = Image(io.BytesIO(qr['png']), width=side, height=side)
+    image.hAlign = 'CENTER'
+    parts = [Spacer(1, 12), image]
+    if qr.get('caption'):
+        parts += [Spacer(1, 2), Paragraph(style.markup(qr['caption']), styles['control_line'])]
+    return KeepTogether(parts)
 
 
 def render_a4(document: dict, *, watermark=None) -> bytes:
@@ -593,6 +613,9 @@ def render_a4(document: dict, *, watermark=None) -> bytes:
     TRADE-IN-QUOTE-00, optional: `sections` [{heading, rows[(label, value)], figures[(label, value)],
     legend}], each a framed block after the totals (classic page only). Absent: nothing changes.
 
+    TRADE-IN VALUATION PRO · 5c, optional: `qr` {png, caption}, a centred QR with its caption, last on the
+    classic page. Absent: nothing changes.
+
     DOC-NV-PREMIUM, optional: `composition='premium'` draws the same keys with
     the sales note's own arrangement (`note_layout`), which also reads
     `accent` (the company's brand accent, for one short mark), `issued`
@@ -615,6 +638,8 @@ def render_a4(document: dict, *, watermark=None) -> bytes:
         buffer, pagesize=A4, leftMargin=side, rightMargin=side,
         topMargin=margin, bottomMargin=_bottom_margin(document, usable),
         title=document.get('pdf_title') or document['number'], author=document.get('author') or '',
+        # Optional: a document that must reprint byte for byte (no creation date, no random id). Absent = as before.
+        invariant=1 if document.get('invariant') else None,
     )
 
     if document.get('composition') == 'premium':

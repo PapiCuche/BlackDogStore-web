@@ -1,8 +1,8 @@
 """
-SUNAT G5 (docs/sunat-estado-2026-11.md; migration 0199) — an uncertain invoice send has its own status, and a
+SUNAT G5 (docs/sunat-estado-2026-11.md; migration 0200) — an uncertain invoice send has its own status, and a
 CDR that did not answer for its document is kept on the attempt.
 
-Until 0199 an uncertain send (read timeout, cut after sending, 5xx, unreadable answer, adapter failure mid-send,
+Until 0200 an uncertain send (read timeout, cut after sending, 5xx, unreadable answer, adapter failure mid-send,
 abandoned attempt, foreign CDR) left the document in `SUBMISSION_ERROR`, the same status as a send that provably
 never left, and the difference was read from the last attempt. Now:
 
@@ -137,7 +137,7 @@ class AnUnknownSendIsOnlyReconciledTest(_Base):
         self.assertEqual(document.attempts.count(), 1)
 
     def test_the_status_alone_is_enough_to_refuse(self):
-        """A row marked by 0199 whose attempts say nothing more is still uncertain."""
+        """A row marked by 0200 whose attempts say nothing more is still uncertain."""
         document = self.unknown()
         FiscalSubmissionAttempt.objects.filter(document=document).update(result='transport_error')
         again = _FakeProvider(_accepted())
@@ -254,7 +254,7 @@ class TheMigrationMarksOnlyUncertainRowsTest(_Base):
     def migration(self):
         from importlib import import_module
 
-        return import_module('store.migrations.0199_fiscal_submission_unknown')
+        return import_module('store.migrations.0200_fiscal_submission_unknown')
 
     def test_forward_marks_legacy_uncertain_rows_and_reverse_undoes_it(self):
         uncertain = self.sent(ProviderResult(outcome=ProviderOutcome.TRANSPORT_UNKNOWN, safe_message='x'))
@@ -273,6 +273,6 @@ class TheMigrationMarksOnlyUncertainRowsTest(_Base):
                                  cdr_xml=_build_cdr_xml(reference_id='F001-99', sign=False)))
         with self.assertRaises(RuntimeError) as caught:
             self.migration().refuse_reverse_with_discarded_cdrs(global_apps, None)
-        self.assertIn('0199', str(caught.exception))
+        self.assertIn('0200', str(caught.exception))
         FiscalSubmissionAttempt.objects.update(discarded_cdr=None)
         self.assertIsNone(self.migration().refuse_reverse_with_discarded_cdrs(global_apps, None))

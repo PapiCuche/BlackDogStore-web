@@ -35,6 +35,12 @@ type Props = {
   /** Los roles que el backend acepta en el puente legacy para esa pantalla. */
   legacyRoles: readonly string[];
   /**
+   * TRADE-IN VALUATION PRO · fase 6: también abre con CUALQUIERA de estas, para una pantalla que reúne partes con
+   * su propio permiso (la pantalla enseña sólo la parte que cada endpoint le contestaría). Son capacidades de
+   * una empresa: sin empresa resuelta no abren, y ningún rol legacy las sustituye.
+   */
+  anyCapabilities?: readonly string[];
+  /**
    * A1: what to tell someone who may not open the screen, when the generic text
    * would not say which permission is missing or whom to ask.
    */
@@ -78,7 +84,7 @@ function Notice({
   );
 }
 
-export function AccessGuard({ capability, legacyRoles, deniedMessage, children }: Props) {
+export function AccessGuard({ capability, legacyRoles, anyCapabilities = [], deniedMessage, children }: Props) {
   const [user, setUser] = useState<AuthUser | null | undefined>(undefined);
   const [dashboard, setDashboard] = useState<InternalDashboard | null | undefined>(undefined);
   // H4.1.2B: lo dice el servidor en el cuerpo del 403. Sin esa afirmación no hay
@@ -149,7 +155,12 @@ export function AccessGuard({ capability, legacyRoles, deniedMessage, children }
 
   const access = buildInternalAccess(user, dashboard, legacyBridge);
 
-  if (!access.can(capability, legacyRoles)) {
+  const opens = access.can(capability, legacyRoles)
+    || (access.hasCompanyContext || access.isPlatformAdmin
+      ? anyCapabilities.some((code) => access.can(code))
+      : false);
+
+  if (!opens) {
     const needsCompany = dashboard !== null && !access.hasCompanyContext;
     return (
       <Notice

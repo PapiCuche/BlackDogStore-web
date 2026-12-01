@@ -13,6 +13,7 @@ from .text_preview_views import (
     AdminTextPreviewOfferDraftFileView, AdminTextPreviewOfferDraftView,
 )
 from .availability_views import AdminAvailabilityView
+from .fiscal_series_views import FiscalSeriesDetailView, FiscalSeriesListView
 from .checkout_quote_views import CheckoutQuoteView
 from .staff_views import (
     AdminStaffInvitationDetailView, AdminStaffInvitationListView,
@@ -261,6 +262,9 @@ urlpatterns = [
     path('auth/session/', SessionStatusView.as_view(), name='auth-session'),
     path('auth/session/keepalive/', SessionKeepaliveView.as_view(), name='auth-session-keepalive'),
     # INTEGRATIONS-CONSOLE — platform masters only. Secrets are write-only.
+    # SUNAT-SERIES-PANEL (C3): MASTER only, like the SUNAT console.
+    path('admin/fiscal-series/', FiscalSeriesListView.as_view(), name='admin-fiscal-series'),
+    path('admin/fiscal-series/<int:pk>/', FiscalSeriesDetailView.as_view(), name='admin-fiscal-series-detail'),
     path('admin/integrations/', IntegrationListView.as_view(), name='admin-integrations'),
     path('admin/integrations/<slug:provider_id>/', IntegrationDetailView.as_view(), name='admin-integration'),
     path('admin/integrations/<slug:provider_id>/draft/', IntegrationDraftView.as_view(), name='admin-integration-draft'),
@@ -761,6 +765,11 @@ urlpatterns = [
          name='admin-trade-in-check-close'),
     # TRADE-IN VALUATION PRO · Phase 4 — the assessment and its calculation (adr §7, phase 4).
     path('admin/trade-in/tariff/match/', tia.AdminTradeInTariffMatchView.as_view(), name='admin-trade-in-tariff-match'),
+    # Phase 7 — what the guided assessment starts from (adr §8 item 4).
+    path('admin/trade-in/tariff/choices/', tia.AdminTradeInTariffChoicesView.as_view(),
+         name='admin-trade-in-tariff-choices'),
+    path('admin/trade-in/assessments/context/', tia.AdminTradeInAssessmentContextView.as_view(),
+         name='admin-trade-in-assessment-context'),
     path('admin/trade-in/assessments/', tia.AdminTradeInAssessmentListView.as_view(),
          name='admin-trade-in-assessments'),
     path('admin/trade-in/assessments/<int:pk>/', tia.AdminTradeInAssessmentDetailView.as_view(),
@@ -792,6 +801,13 @@ urlpatterns = [
          name='admin-trade-in-quote-cancel'),
     path('admin/trade-in/quotes/<int:pk>/revise/', tiq.AdminTradeInQuoteReviseView.as_view(),
          name='admin-trade-in-quote-revise'),
+    # TRADE-IN VALUATION PRO · Phase 5b — papers and the print queue.
+    path('admin/trade-in/quotes/<int:pk>/pdf/', tiq.AdminTradeInQuotePdfView.as_view(),
+         name='admin-trade-in-quote-pdf'),
+    path('admin/trade-in/quotes/<int:pk>/print/', tiq.AdminTradeInQuotePrintView.as_view(),
+         name='admin-trade-in-quote-print'),
+    # Phase 5c — public, no session: the token in the paper's QR (docs/adr-trade-in-valuation.md §9).
+    path('trade-in/status/<str:token>/', tiq.TradeInQuoteStatusView.as_view(), name='trade-in-quote-status'),
 
     # --- C1.4: bulk imports ------------------------------------------------
     path('admin/imports/inspect/', AdminImportInspectView.as_view(), name='admin-import-inspect'),

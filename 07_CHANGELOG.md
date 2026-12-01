@@ -3,7 +3,93 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
-## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 5a: cotización de recepción (rama `feat/trade-in-quote`, sin fusionar ni desplegar)
+## 2026-11-30 — Ops: R17 candidata `d9500293` ensayada (sin desplegar)
+
+**Ops**
+- Kit `backups/release-r17/`: imágenes `rc-d950029` compiladas y fijadas; ensayo `R17_REHEARSAL_DONE fails=0`;
+  `PREFLIGHT OK` y `ROLLBACK PREFLIGHT OK`. Sin migraciones. Espera «GO despliegue d950029 prod-02».
+
+## 2026-11-30 — Ops: vista previa de stock real para R16
+
+**Ops**
+- Kit `backups/stockreal-preview-r16/` ensayado con archivos sintéticos: `VALIDATE_DONE mismatches=0`, producción sin
+  cambios. No registra stock.
+
+## 2026-11-30 — SUNAT C3b · guarda del ambiente fiscal (#476, abierto)
+
+**Changed**
+- Caja, conversión de cotizaciones y «Emitir» fijan el ambiente SUNAT al empezar y responden 409
+  `environment_changed` ante un cambio BETA↔PRODUCCIÓN a mitad de la operación, sin escribir nada; rechazo auditado.
+
+## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 8: pruebas de punta a punta (#473, en `master`, sin desplegar)
+
+**Added**
+- `frontend/e2e/trade-in.spec.ts` y `trade-in-support.ts`, con siete escenarios: recorrido completo con impresión
+  idempotente y página pública sin importes, NO ELEGIBLE, VENCIDA derivada, capacidades (403), aislamiento entre
+  empresas (404), 320 px y las pantallas de la fase 6. Datos sintéticos.
+- `.github/workflows/e2e-trade-in.yml`: el primer trabajo de CI que corre Playwright, en Chromium y WebKit, sobre
+  PostgreSQL desechable y Next en modo producción.
+
+## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 7: evaluación guiada y cotizaciones de recepción (#472, en `master`, sin desplegar)
+
+**Added**
+- `/admin/trade-in/assessments/new`: evaluación guiada en cinco pasos (identificación, procedencia y seguridad, checklist
+  técnico, resumen del cálculo, revisión); retoma con `?assessment=`; lista lo que está en curso y las comprobaciones
+  abiertas sin evaluación para retomarlas o cerrarlas.
+- `/admin/trade-in/quotes` y `/admin/trade-in/quotes/<id>`: lista por estado («Vencida» derivada), detalle de la
+  revisión exacta, acciones según `actions`, ticket por la cola con `Idempotency-Key`, PDF A4 y 80 mm, enlace público.
+- Menú «Parte de pago»: «Cotizaciones de recepción» y «Evaluar un equipo».
+- API: `GET admin/trade-in/assessments/context/`, `GET admin/trade-in/tariff/choices/` (sin precios), `actions.quote` y
+  `quote` en la evaluación, `public_url` y estado efectivo de las revisiones en la cotización.
+
+## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 5c: enlace público por QR (#471, en `master`, sin desplegar)
+
+**Added**
+- `GET /api/trade-in/status/<token>/`: estado y vigencia de una revisión emitida por el token de su QR (clave derivada
+  `trade-in-quote-status|`), sin sesión; lista cerrada sin importes ni identificadores; 404 idéntico para todo lo que no
+  abre; límite `trade_in_quote_status` 30/min por dirección; `no-store`, `no-referrer`, `noindex` en toda respuesta.
+- Página `/cotizacion-equipo/[token]` (noindex, no-referrer, sin medición), responsive desde 320 px.
+- QR de la propia revisión en A4, ticket de 80 mm y ESC/POS; `render_a4` acepta un bloque `qr` opcional.
+
+## 2026-11-29 — R16 desplegada (`fc8a9384`, migraciones 0194–0199)
+
+**Ops**
+- prod-02 pasa de R15 `af23e3b1` a R16 `fc8a9384` con «GO despliegue fc8a938 prod-02» (09:08–09:11 Lima). Backup
+  previo `db-20261129-090851`; `R16_REHEARSAL_DONE fails=0` (segundo intento: el primero falló sólo porque el ensayo no
+  montaba `backend/` para `store.test_preflight`; corregido en el kit, sin cambiar la release); preflights de
+  despliegue y de vuelta atrás OK; `R16POST_DONE fails=0`.
+- Incluye #457, #462–#466 (parte de pago fases 1–5b) y #468 (SUNAT C3a, apagado). No incluye #469.
+- Sin cambios en `deploy/.env.production`, Caddy, CRM ni crontab. Vuelta atrás de código hacia R15 preparada
+  (`backups/release-r16/rollback_r16_code.sh`); la de esquema necesita su propio GO.
+
+## 2026-11-29 — TRADE-IN VALUATION PRO · Fase 6: pantallas de tarifario, reglas y configuración (#469, en `master` `2766bb2b`, sin desplegar)
+
+**Added**
+- Panel › Ventas › «Parte de pago» (Tarifario, Reglas, Configuración), visible con cualquier capacidad
+  `sales.tradein.*`; cada pantalla pide sólo lo que su endpoint contesta a quien mira.
+- Tarifario: tabla con búsqueda, marca, estado y «sólo pendientes» (filtrados en el servidor), insignias «Pendiente de
+  aprobación», «Desactivado» y «Sin precio en vigor», ficha con historial de versiones y acciones según `actions`;
+  exportar .xlsx e importar con vista previa por filas. `file_too_large` (también el 413 del proxy), `preview_stale` y
+  `preview_expired` se explican y ofrecen subir el archivo otra vez.
+- Reglas: grupos y preguntas, versiones con sus reglas, borrador con condición según el tipo de respuesta, proponer,
+  aprobar, rechazar y retirar según `actions`, y «Probar un caso» que explica lo que no se cuenta dos veces.
+- Configuración: política (de sólo lectura sin `can.edit`; los bloqueos obligatorios no se apagan; bloqueos propios) y
+  fuentes de verificación (crear, editar, desactivar; se abren en pestaña nueva sin referer).
+- `AccessGuard` acepta `anyCapabilities` (sólo con empresa resuelta; ningún rol legacy las sustituye).
+
+**Changed**
+- `GET/PUT policy/`, `GET verification-sources/`, `GET rules/groups/` y `GET rules/factors/` devuelven `can`.
+  `H412bFrontendLegacyRoleParityTest.EXPECTED` gana las tres pantallas (`sales.tradein.tariff.view`, sin puente).
+
+## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 5b: papeles de la cotización de recepción (#466) — en producción con R16 `fc8a9384`, 2026-11-29
+
+**Added**
+- A4, ticket de 80 mm y ESC-POS con QR para la cotización de recepción; cola de impresión (`Idempotency-Key`) con
+  reimpresión de la revisión exacta; sin datos del cliente en los papeles.
+- `manage.py cancel_trade_in_quote_print_jobs` (simulación por omisión, `--apply` para cancelar).
+- Migración `0199_trade_in_quote_print` con guarda de vuelta atrás.
+
+## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 5a: cotización de recepción (#465) — en producción con R16 `fc8a9384`, 2026-11-29
 
 **Added**
 - Cotización de recepción (`CRE-000001`, revisiones `-R2`…) generada desde una evaluación calculada o aprobada y
@@ -19,10 +105,10 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
   al final).
 
 **Ops**
-- Al desplegar con GO hace falta una línea de crontab para `expire_trade_in_quotes`. Sin ella, la lectura ya muestra
-  «Vencida» y bloquea responder; sólo el estado guardado espera.
+- R16 se desplegó sin la línea de crontab de `expire_trade_in_quotes`; instalarla necesita su propio GO. Sin ella, la
+  lectura ya muestra «Vencida» y bloquea responder; sólo el estado guardado espera.
 
-## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 4: evaluación y cálculo (rama `feat/trade-in-assessment`, sin fusionar ni desplegar)
+## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 4: evaluación y cálculo (#464) — en producción con R16 `fc8a9384`, 2026-11-29
 
 **Added**
 - Evaluación de un equipo (`EVA-000001`) sobre su comprobación de identidad, una entrada del tarifario (por id o desde
@@ -36,7 +122,7 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
 - Migración `0197_trade_in_assessment` (dos tablas, una columna con `db_default`, reparación de instalación nueva,
   guarda al final).
 
-## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 3: elegibilidad y verificación asistida de identidad (rama `feat/trade-in-eligibility`, sin fusionar ni desplegar)
+## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 3: elegibilidad y verificación asistida de identidad (#463) — en producción con R16 `fc8a9384`, 2026-11-29
 
 **Added**
 - Comprobación de cada equipo ofrecido: identificadores sólo como resumen con clave propia y últimos 4 (nunca enteros en
@@ -49,7 +135,7 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
 - Capacidades de concesión explícita `sales.tradein.view` y `sales.tradein.value`; migración `0196_trade_in_eligibility`
   (cuatro tablas, tres columnas con `db_default` en la política, reparación de instalación nueva, guarda al final).
 
-## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 2: reglas de valorización (#462, fusionado en `master`, sin desplegar)
+## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 2: reglas de valorización (#462) — en producción con R16 `fc8a9384`, 2026-11-29
 
 **Added**
 - Grupos y preguntas de valorización de cada empresa (batería, estética, funcionamiento, reparaciones, accesorios u
@@ -61,7 +147,7 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
 - Migración `0195_trade_in_rules` (cuatro tablas nuevas, aditiva, guarda de vuelta atrás al final). Sin capacidades
   nuevas: usa las del tarifario.
 
-## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 1: tarifario de recepción por empresa (#457, fusionado en `master`, sin desplegar)
+## 2026-11-27 — TRADE-IN VALUATION PRO · Fase 1: tarifario de recepción por empresa (#457) — en producción con R16 `fc8a9384`, 2026-11-29
 
 **Added**
 - Tarifario de recepción de equipos usados por empresa: entradas con la identidad que usa la empresa (marca, modelo,

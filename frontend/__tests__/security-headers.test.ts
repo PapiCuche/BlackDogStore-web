@@ -69,7 +69,8 @@ describe('cabeceras de seguridad del frontend', () => {
   // `/seguimiento/<código>`: el código ES la credencial de la reparación. La
   // página ya lo pide con una etiqueta `meta`; la cabecera vale antes de que
   // el navegador haya leído el documento.
-  it.each(['/auth/verify-email', '/auth/reset-password', '/invitacion', '/seguimiento/:token'])(
+  // `/cotizacion-equipo/<código>` (TRADE-IN 5c): el QR de una cotización de recepción.
+  it.each(['/auth/verify-email', '/auth/reset-password', '/invitacion', '/seguimiento/:token', '/cotizacion-equipo/:token'])(
     '%s no entrega su token en el referente',
     async (source) => {
       const all = await rules();
