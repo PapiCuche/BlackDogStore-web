@@ -10,12 +10,14 @@ pinned here closes what it left open (`docs/sunat-estado-2026-11.md`, §6, C3b):
 - an environment the server cannot decide (production chosen and not usable) is a clear
   refusal before anything is written, never a 500;
 - converting a quote into a sale carries `expected_environment` with the same semantics as
-  the till, and in production a conversion that does not say it is refused;
+  the till: one that does not say it is refused, in BETA too (owner decision 2026-11-30,
+  `test_sunat_c3b_explicit_env.py`), and in production the real emission is confirmed;
 - a retry with the same key answers the sale already made, whatever the environment says
   now: never a second sale nor a second document;
 - the console switched in EITHER direction (BETA→PRODUCCIÓN, PRODUCCIÓN→BETA) between the
   confirmation and the document is a 409 that writes nothing, also when the switch is committed
-  by another database connection while the sale's transaction is open;
+  by another database connection while the sale's transaction is open, and also when it lands
+  between the series check and the number reservation (re-read under the series lock);
 - every refused mismatch is audited in the company that refused it, with no secret in the
   answer nor in the entry; another company's console never hands this one a document or a number.
 
@@ -108,12 +110,13 @@ class TheTillIssuesInTheEnvironmentItPinnedTest(Ip1PosBase):
         # Neither environment's numbering moved: BETA's F001/B001 nor production's B900.
         self.assertEqual(set(FiscalSeries.objects.values_list('next_number', flat=True)), {1})
 
-    def test_a_series_of_another_environment_after_the_check_is_a_409_even_when_the_screen_said_nothing(self):
+    def test_a_screen_that_says_nothing_issues_nothing_even_in_beta(self):
+        """Owner decision 2026-11-30: no environment is never read as BETA (409 `environment_missing`)."""
         before = self.stock()
         with mock.patch('store.fiscal_config.resolve_series', return_value=self.production_boleta):
             response = self.sell()
         self.assertEqual(response.status_code, 409, response.data)
-        self.assertEqual((response.data['code'], response.data['environment']), ('environment_changed', 'production'))
+        self.assertEqual((response.data['code'], response.data['environment']), ('environment_missing', 'beta'))
         self.assert_nothing_written(before)
 
     def test_a_series_of_another_environment_than_the_one_shown_is_the_same_409(self):
@@ -204,7 +207,7 @@ class AQuoteIsConvertedInTheEnvironmentShownTest(QuoteBase):
             company=self.company, document_type='03', series='B900', environment=FiscalEnvironment.PRODUCTION)
         before = self.counts()
         with mock.patch('store.fiscal_config.resolve_series', return_value=production):
-            response = self.convert(self.quote['id'], receipt_type='boleta')
+            response = self.convert(self.quote['id'], receipt_type='boleta', expected_environment='beta')
         self.assertEqual(response.status_code, 409, response.content)
         self.assertEqual(response.json()['code'], 'environment_changed')
         self.assertEqual(self.counts(), before)
@@ -231,7 +234,7 @@ class InProductionAConversionMustSayWhatItShowedTest(QuoteBase):
         response = self.convert(self.quote['id'], receipt_type='boleta')
         self.assertEqual(response.status_code, 409, response.content)
         self.assertEqual((response.json()['code'], response.json()['environment']),
-                         ('environment_changed', 'production'))
+                         ('environment_missing', 'production'))
         self.assertEqual(self.counts(), before)
         self.assertEqual(SalesQuote.objects.get(pk=self.quote['id']).status, SalesQuote.STATUS_APPROVED)
 
@@ -242,7 +245,8 @@ class InProductionAConversionMustSayWhatItShowedTest(QuoteBase):
         self.assertFalse(FiscalDocument.objects.exists())
 
     def test_saying_production_converts_into_a_production_receipt(self):
-        response = self.convert(self.quote['id'], receipt_type='boleta', expected_environment='production')
+        response = self.convert(self.quote['id'], receipt_type='boleta', expected_environment='production',
+                                confirm_real_emission=True)
         self.assertEqual(response.status_code, 201, response.content)
         document = FiscalDocument.objects.get(order_id=response.json()['sale']['order_id'])
         self.assertEqual(document.environment, FiscalEnvironment.PRODUCTION)
@@ -294,7 +298,7 @@ class TheConsoleSwitchesMidSaleTest(QuoteBase):
 
     def sell(self, expected, key='c3b-sale-000001'):
         return self.till.post(POS, self.sale_body(receipt_type='boleta', expected_environment=expected,
-                                                  idempotency_key=key), format='json')
+                                                  confirm_real_emission=True, idempotency_key=key), format='json')
 
     def assert_refused_and_audited(self, response, *, current, endpoint, before):
         self.assertEqual(response.status_code, 409, response.content)
@@ -338,7 +342,8 @@ class TheConsoleSwitchesMidSaleTest(QuoteBase):
         quote = self.approved()
         before = (self.counts(), self.numbers())
         with _switching_series(FiscalEnvironment.BETA):
-            response = self.convert(quote['id'], receipt_type='boleta', expected_environment='production')
+            response = self.convert(quote['id'], receipt_type='boleta', expected_environment='production',
+                                    confirm_real_emission=True)
         entry = self.assert_refused_and_audited(response, current='beta', endpoint='sales_quote_convert',
                                                 before=before)
         self.assertEqual((entry.target_type, entry.target_id), ('sales_quote', str(quote['id'])))
@@ -347,7 +352,8 @@ class TheConsoleSwitchesMidSaleTest(QuoteBase):
     def web_sell(self, expected, key='c3b-web-000001'):
         """The web till (`/api/admin/pos/sales/`), the one the panel's cash desk calls."""
         return self.client.post('/api/admin/pos/sales/', self.sale_body(
-            receipt_type='boleta', expected_environment=expected, idempotency_key=key), format='json')
+            receipt_type='boleta', expected_environment=expected, confirm_real_emission=True, idempotency_key=key),
+            format='json')
 
     def test_web_till_beta_to_production(self):
         self.start_in(FiscalEnvironment.BETA)
@@ -489,8 +495,8 @@ class ASwitchCommittedByAnotherTransactionTest(TransactionTestCase):
 
         before = self.stock()
         with mock.patch('store.fiscal_config.resolve_series', side_effect=held):
-            response = till.post(POS, self.sale_body(receipt_type='boleta', expected_environment=start),
-                                 format='json')
+            response = till.post(POS, self.sale_body(receipt_type='boleta', expected_environment=start,
+                                                     confirm_real_emission=True), format='json')
         self.assertEqual(response.status_code, 409, response.content)
         self.assertEqual((response.json()['code'], response.json()['environment']),
                          ('environment_changed', switch_to))
@@ -561,3 +567,107 @@ class IssuingAnExistingOrderIsPinnedTooTest(_ProductionBase):
         self.assertIn(again.status_code, (200, 201), again.data)
         self.assertEqual(again.data['id'], first.data['id'])
         self.assertEqual(FiscalDocument.objects.get().environment, FiscalEnvironment.PRODUCTION)
+
+
+# ---------------------------------------------------------------------------
+# The window between the environment check and the number reservation (coordinator review of #476)
+# ---------------------------------------------------------------------------
+
+def _in_the_window(test, switch_to):
+    """
+    `fiscal_logo.snapshot` runs AFTER the series' environment was compared with the pinned one and BEFORE the
+    series row is locked to reserve the number: exactly the window. Another connection switches the console there
+    and commits; the emission must notice it under the lock, in the transaction that would reserve the number.
+    """
+    from store import fiscal_logo
+
+    real = fiscal_logo.snapshot
+    done = {}
+
+    def other_transaction():
+        try:
+            _console_says(switch_to)
+            done['committed'] = True
+        finally:
+            connection.close()
+
+    def held(*args, **kwargs):
+        thread = threading.Thread(target=other_transaction)
+        thread.start()
+        thread.join(timeout=10)
+        test.assertTrue(done.get('committed'), 'the other transaction did not commit (blocked?)')
+        return real(*args, **kwargs)
+
+    return mock.patch('store.fiscal_logo.snapshot', side_effect=held)
+
+
+@override_settings(**NO_ENV, **READY)
+class ASwitchBetweenTheCheckAndTheNumberTest(TransactionTestCase):
+    """Real PostgreSQL, two connections: the till's sale (v1) with the console switched inside the window."""
+
+    setUp = Ip1PosBase.setUp
+    only_caps = Ip1PosBase.only_caps
+    sale_body = Ip1PosBase.sale_body
+    stock = Ip1PosBase.stock
+
+    def window(self, start, switch_to):
+        _company_is_the_issuer(self.company)
+        _series(self.company)
+        _series(self.company, environment=FiscalEnvironment.PRODUCTION)
+        _activate_production()
+        _console_says(start)
+        self.only_caps('sales.pos.use', 'sales.fiscal.issue', 'sales.notes.manage')
+        till = APIClient()
+        till.force_authenticate(self.staff)
+        before = self.stock()
+        with _in_the_window(self, switch_to):
+            response = till.post(POS, self.sale_body(receipt_type='boleta', expected_environment=start,
+                                                     confirm_real_emission=True), format='json')
+        self.assertEqual(response.status_code, 409, response.content)
+        self.assertEqual((response.json()['code'], response.json()['environment']),
+                         ('environment_changed', switch_to))
+        self.assertFalse(Order.objects.filter(company=self.company).exists())
+        self.assertFalse(FiscalDocument.objects.exists())
+        self.assertEqual(self.stock(), before)
+        self.assertEqual(set(FiscalSeries.objects.values_list('next_number', flat=True)), {1})
+
+    def test_beta_to_production(self):
+        self.window(FiscalEnvironment.BETA, FiscalEnvironment.PRODUCTION)
+
+    def test_production_to_beta(self):
+        self.window(FiscalEnvironment.PRODUCTION, FiscalEnvironment.BETA)
+
+
+@override_settings(**NO_ENV, **READY)
+class ASwitchBetweenTheCheckAndTheNumberOfAPaidOrderTest(TransactionTestCase):
+    """The same window for «Emitir» on a paid order (no outer transaction there): the paid sale stays as it was."""
+
+    def setUp(self):
+        _ProductionBase.setUp(self)
+
+    for _name in ('detail', 'save', 'run_test', 'activate', 'go_live', 'production_series', 'order'):
+        locals()[_name] = getattr(_ProductionBase, _name)
+    del _name
+
+    def window(self, start, switch_to):
+        self.production = self.production_series()
+        self.go_live(start)
+        order = self.order()
+        with _in_the_window(self, switch_to):
+            response = self.cashier.post(f'/api/admin/orders/{order.pk}/fiscal-document/', {
+                'expected_environment': start, 'confirm_real_emission': True}, format='json')
+        self.assertEqual(response.status_code, 409, response.content)
+        self.assertEqual((response.json()['code'], response.json()['environment']),
+                         ('environment_changed', switch_to))
+        self.assertFalse(FiscalDocument.objects.exists())
+        self.assertEqual(sorted(FiscalSeries.objects.values_list('environment', 'next_number')),
+                         [('beta', 500), ('production', 1)])
+        order.refresh_from_db()
+        self.assertEqual((order.status, order.paid), (Order.Status.PAID, True))
+        self.assertTrue(AdminAuditLog.objects.filter(action='fiscal_issue_refused', company=self.company).exists())
+
+    def test_beta_to_production(self):
+        self.window(FiscalEnvironment.BETA, FiscalEnvironment.PRODUCTION)
+
+    def test_production_to_beta(self):
+        self.window(FiscalEnvironment.PRODUCTION, FiscalEnvironment.BETA)

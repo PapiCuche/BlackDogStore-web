@@ -122,6 +122,23 @@ class FiscalEnvironmentChanged(FiscalError):
         self.expected, self.current = expected, current
 
 
+def _environment_still(company, series: FiscalSeries, expected_environment: str | None) -> None:
+    """
+    C3b: the environment the server operates NOW is still the series' one. Raises `FiscalEnvironmentChanged`
+    (409 for the callers that know it) or, if it cannot be decided any more, `FiscalError`. Looked up on the
+    module, like `resolve_series`, so the pin and this check are decided by the same resolver.
+    """
+    from . import fiscal_config
+
+    try:
+        now = fiscal_config.resolve_environment(company)
+    except fiscal_config.FiscalConfigError as exc:
+        raise FiscalError(str(exc)) from None
+    if now != series.environment:
+        shown = environment_word(expected_environment) if expected_environment else series.environment
+        raise FiscalEnvironmentChanged(shown, now)
+
+
 def keep_unreadable_zip(model, pk, result) -> bool:
     """
     Guarda el ZIP que SUNAT mandó y no se pudo abrir, con su hash. Nada más. (#179)
@@ -696,6 +713,13 @@ def get_or_create_fiscal_document(order: Order, *, expected_environment: str | N
             # before the number is reserved.
             _refuse_external_receipt(order)
             number = _reserve(series)
+            # C3b (review of #476): the series' environment was compared OUTSIDE this transaction, before the
+            # logo was copied. A console switched in that window would leave a number reserved, and a document
+            # created, in an environment the server no longer operates. Read again HERE, with the series row
+            # locked, in the transaction that reserves the number: a difference unwinds the reservation (the
+            # number goes back) and is the same 409 `environment_changed`. A switch committed after this read
+            # is ordered after this emission, like any other later switch.
+            _environment_still(order.company, series, expected_environment)
             data = _order_to_invoice_data(order, series, number)
             # Se traduce a `FiscalError` para que quien llame tenga UN tipo de
             # excepción. Dejar escapar `FiscalRuleError` hacía que una vista
