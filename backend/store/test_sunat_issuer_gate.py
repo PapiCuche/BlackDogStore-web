@@ -106,7 +106,9 @@ class _Base(TestCase):
         return order
 
     def issue(self, order):
-        return self.client.post(f'/api/admin/orders/{order.pk}/fiscal-document/')
+        # C3b (owner, 2026-11-30): a new document states the environment it was shown in, BETA too.
+        return self.client.post(f'/api/admin/orders/{order.pk}/fiscal-document/', {'expected_environment': 'beta'},
+                                format='json')
 
     def assert_refused(self, response, fragment):
         self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE, response.data)

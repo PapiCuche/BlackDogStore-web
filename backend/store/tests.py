@@ -20393,6 +20393,9 @@ def _c1_sale(**kwargs):
     # the ones that ARE about it pass their own amount and are not routed here.
     if kwargs.get('payment_method', PaymentMethod.CASH) == PaymentMethod.CASH:
         kwargs.setdefault('amount_received', Decimal('1000000.00'))
+    # C3b (owner, 2026-11-30): a fiscal receipt states the environment it was shown in. These tests sell in BETA.
+    if kwargs.get('receipt_type') in Order.ReceiptType.values:
+        kwargs.setdefault('expected_environment', 'beta')
     return _pos.create_pos_sale(**kwargs)
 
 
@@ -42194,7 +42197,7 @@ class Fiscal6ReceiptOptionsTest(Ip1PosBase):
             document_number='20000000001')
         response = client.post(
             '/api/v1/internal/ip1-tienda/sales/pos/sales/',
-            self.sale_body(receipt_type='factura', customer=ruc.pk,
+            self.sale_body(receipt_type='factura', customer=ruc.pk, expected_environment='beta',
                            payment_method='card', amount_received=None),
             format='json')
         self.assertEqual(response.status_code, 400, response.content)
@@ -42227,8 +42230,10 @@ class Fiscal6ReceiptOptionsTest(Ip1PosBase):
         self.assertEqual(set(options), {'sales_note', 'factura', 'boleta'})
         base = {'value', 'label', 'branches', 'enabled', 'disabled_code', 'disabled_reason'}
         for value, option in options.items():
-            # C3: a fiscal option also says which SUNAT environment it would be issued in.
-            self.assertEqual(set(option), base if value == 'sales_note' else base | {'environment'})
+            # C3: a fiscal option also says which SUNAT environment it would be issued in; C3b: a usable one
+            # also says who issues it (for the confirmation of a real emission).
+            fiscal = base | {'environment'} | ({'issuer'} if option['enabled'] else set())
+            self.assertEqual(set(option), base if value == 'sales_note' else fiscal)
         self.assertEqual(options['boleta']['environment'], 'beta')
         self.assertTrue(options['boleta']['enabled'])
         self.assertFalse(options['factura']['enabled'])
@@ -42240,6 +42245,8 @@ class Fiscal6ReceiptOptionsTest(Ip1PosBase):
 
 class StabilizationPosReceiptTest(Ip1PosBase):
     def sell(self, **over):
+        if over.get('receipt_type') in ('boleta', 'factura'):
+            over.setdefault('expected_environment', 'beta')    # C3b: stated explicitly, BETA too
         return self.client.post('/api/v1/internal/ip1-tienda/sales/pos/sales/',
                                 self.sale_body(**over), format='json')
 
@@ -51716,7 +51723,8 @@ class C22BFiscalApiTest(TestCase):
         with override_settings(FISCAL_CERT_PEM=self.cert_pem,
                                FISCAL_KEY_PEM=self.key_pem):
             return self._as(user or self.emisor).post(
-                f'/api/admin/orders/{(order or self.order).pk}/fiscal-document/')
+                f'/api/admin/orders/{(order or self.order).pk}/fiscal-document/',
+                {'expected_environment': 'beta'}, format='json')    # C3b: stated explicitly, BETA too
 
     # -- forma de la respuesta ------------------------------------------------
 
@@ -52298,7 +52306,8 @@ class C22BAdversarialTest(TestCase):
         with override_settings(FISCAL_CERT_PEM=cert.decode(),
                                FISCAL_KEY_PEM=key.decode()):
             return self._client().post(
-                f'/api/admin/orders/{order.pk}/fiscal-document/')
+                f'/api/admin/orders/{order.pk}/fiscal-document/',
+                {'expected_environment': 'beta'}, format='json')    # C3b: stated explicitly, BETA too
 
     def test_sabotage_4_two_issue_clicks_produce_one_correlativo(self):
         """Doble clic en «Emitir»."""

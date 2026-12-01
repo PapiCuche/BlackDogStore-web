@@ -81,11 +81,11 @@ class InProductionTheTillMustSayWhatItShowedTest(Ip1PosBase):
     def test_without_the_environment_it_is_a_409_and_nothing_is_written(self):
         response = self.sell()
         self.assertEqual(response.status_code, 409, response.data)
-        self.assertEqual(response.data['code'], 'environment_changed')
+        self.assertEqual(response.data['code'], 'environment_missing')     # C3b, owner decision 2026-11-30
         self.assertFalse(Order.objects.filter(company=self.company).exists())
 
     def test_saying_production_sells_a_production_receipt(self):
-        response = self.sell(expected_environment='production')
+        response = self.sell(expected_environment='production', confirm_real_emission=True)
         self.assertEqual(response.status_code, 201, response.data)
         document = FiscalDocument.objects.get(order_id=response.data['order_id'])
         self.assertEqual(document.environment, FiscalEnvironment.PRODUCTION)

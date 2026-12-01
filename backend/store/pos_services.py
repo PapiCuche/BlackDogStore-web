@@ -395,8 +395,9 @@ def receipt_options(company, branches, actor):
 
         options.append({
             'value': value, 'label': label, 'branches': allowed, 'environment': environment,
-            # C3b: who issues, for the explicit confirmation of a real emission (only to who may issue).
-            'issuer': issuer,
+            # C3b: who issues, for the explicit confirmation of a real emission (only to who may issue, and only
+            # on an option that can be used).
+            **({'issuer': issuer} if allowed else {}),
             'enabled': bool(allowed),
             'disabled_code': '' if allowed else (code or 'NO_SERIES_FOR_BRANCH'),
             'disabled_reason': '' if allowed else (

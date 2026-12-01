@@ -118,7 +118,8 @@ class IssuingSwitchedOffSpendsNothingTest(_Base):
     def test_the_order_endpoint_still_issues_when_issuing_is_on(self):
         order = self.order()
         with override_settings(**ON):
-            response = self.client_for().post(f'/api/admin/orders/{order.pk}/fiscal-document/')
+            response = self.client_for().post(f'/api/admin/orders/{order.pk}/fiscal-document/',
+                                              {'expected_environment': 'beta'}, format='json')
         self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
         self.assertEqual(response.data['identifier'], 'F001-1')
 
