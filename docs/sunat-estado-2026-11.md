@@ -354,6 +354,73 @@ sabe enviarlos, consultarlos ni conciliarlos: no se vuelve atrás sin decisión 
 - credenciales por empresa (G6): hoy la Clave SOL es de la instalación y sólo emite la empresa de su RUC;
 - código de anexo por serie: `AddressTypeCode` está fijo en `0000` en `fiscal/builder.py` y necesita migración.
 
+### 6.2 C3b — el ambiente de cada emisión es explícito (decisiones del propietario, 2026-11-30)
+
+PR #476 (primera parte de C3b). **No activa nada**: `FISCAL_PRODUCTION_ENABLED` sigue apagado, la consola sigue en BETA
+y no hay migraciones.
+
+**Decisiones del propietario (2026-11-30, definitivas).**
+
+1. **Toda operación NUEVA que pide emitir un comprobante dice BETA o PRODUCCIÓN expresamente** (`expected_environment`):
+   - venta de caja con boleta o factura (web `POST /api/admin/pos/sales/` y móvil `POST /api/v1/internal/<empresa>/sales/pos/sales/`);
+   - conversión de una cotización con boleta o factura (`POST /api/admin/sales/quotes/<id>/convert/`);
+   - «Emitir» sobre un pedido ya pagado (`POST /api/admin/orders/<id>/fiscal-document/`), cuando todavía no tiene comprobante.
+
+   **Sin ambiente se niega, también en BETA** (409 `environment_missing`). Antes, en BETA, el servidor fijaba BETA en
+   silencio; eso se quitó: la ausencia del ambiente nunca se lee como una autorización para BETA.
+2. **En PRODUCCIÓN se confirma expresamente la emisión real** (`confirm_real_emission: true`, sólo el booleano JSON
+   `true` cuenta), con el ambiente y los datos fiscales a la vista: tipo de documento, razón social y RUC del emisor.
+   Sin ella, 409 `production_confirmation_required`. Vale para la caja, la conversión de cotizaciones y «Emitir».
+3. **Un cambio de ambiente entre la confirmación y la emisión sigue siendo 409 `environment_changed`**, en los dos
+   sentidos. Además, el ambiente se vuelve a leer **con la fila de la serie bloqueada, en la misma transacción que
+   reserva el correlativo**: un cambio confirmado entre la comprobación y la reserva deshace la reserva y responde el
+   mismo 409 (revisión de #476). Un cambio confirmado después de esa lectura queda ordenado después de la emisión.
+4. **Qué se conserva al negar.**
+   - Una venta NUEVA negada no deja nada: ni pedido, ni pago, ni movimiento de stock, ni unidades, ni comisión, ni
+     correlativo, ni comprobante.
+   - Un pedido YA PAGADO conserva la venta; sólo se niega la emisión.
+   - Nada se duplica. La misma petición negada se niega igual. Una venta ya hecha se devuelve igual con la misma
+     clave, diga lo que diga ahora el ambiente. Tras un 409, la misma clave con el ambiente que se muestra (y la
+     confirmación en producción) vende **una** vez. Un comprobante que ya existe se devuelve sin pedir nada; si la
+     pantalla dice otro ambiente que el suyo, 409.
+5. **Caja móvil (API v1, hoy no manda ambiente).**
+   - La nota de venta interna (`receipt_type: "sales_note"`, no fiscal) sigue funcionando con su permiso actual
+     (`sales.notes.manage`), sin ambiente ni confirmación. Una venta sin comprobante, igual.
+   - Una boleta o factura sin ambiente confirmado se niega con 409 `environment_missing`, en BETA y en PRODUCCIÓN.
+   - Sin `sales.fiscal.issue`, una boleta o factura es 403 antes de mirar el ambiente: no se informa el ambiente a
+     quien no puede emitir.
+
+**Códigos de error estables** (contrato para la app móvil; ninguna ruta ni campo nuevo fuera de los de este PR).
+
+| HTTP | `code` | Cuándo | Cuerpo |
+|---|---|---|---|
+| 409 | `environment_missing` | Comprobante nuevo sin `expected_environment` (o vacío), en cualquier ambiente | `{detail, code, environment}` |
+| 409 | `environment_changed` | `expected_environment` distinto del ambiente actual, o la consola cambió entre la confirmación y el correlativo | `{detail, code, environment}` |
+| 409 | `production_confirmation_required` | En PRODUCCIÓN, comprobante nuevo sin `confirm_real_emission: true` | `{detail, code, environment}` |
+| 400 | `environment_unavailable` | Caja o cotización: PRODUCCIÓN elegida y no disponible para la empresa ahora (nunca se emite en BETA en su lugar) | `{detail, code}` |
+| 503 | `environment_unavailable` | «Emitir»: lo mismo, después de revisar las credenciales | `{detail, code}` |
+| 503 | `issuing_unavailable` | «Emitir» y demás vistas de emisión: emisión apagada, credenciales o certificado no utilizables | `{detail, code}` |
+| 403 | — | Sin el permiso del documento (`sales.fiscal.issue` o `sales.notes.manage`) | `{detail}` |
+
+- `environment` es siempre `beta` o `production`: el ambiente que opera el servidor ahora, para mostrarlo y volver a
+  pedir la confirmación. Nunca se repite un valor que mandó el cliente.
+- `detail` es un texto en español para la persona; los clientes deciden por `code`.
+- En la conversión de cotizaciones los tres 409 llevan el mismo `code` y `environment` (más los campos propios de la
+  cotización). La cotización queda aprobada.
+- Cada 409 queda en la bitácora de la empresa (`fiscal_issue_refused`, motivo `environment_missing`,
+  `environment_changed` o `production_not_confirmed`, y el endpoint). Sin secretos, importes ni datos del cliente.
+- Las opciones fiscales del contexto de la caja y de cotizaciones (`receipt_options`) traen `environment` y, cuando
+  se pueden usar, `issuer: {legal_name, tax_id}` para el texto de la confirmación. Sólo las recibe quien tiene
+  `sales.fiscal.issue`.
+
+**Pantallas.** La caja, «Convertir en venta» y el panel del comprobante mandan siempre el ambiente que mostraron.
+En PRODUCCIÓN muestran «Confirmo la emisión REAL ante SUNAT (PRODUCCIÓN) de esta <documento> a nombre de <razón
+social>, RUC <RUC>…» y no cobran ni emiten sin marcarlo. Ante cualquiera de los tres 409 aplican el ambiente que
+dice el servidor, desmarcan la confirmación y cobran sólo si se vuelve a pulsar, con la misma clave.
+
+**Fuera de esta parte:** notas de crédito y débito, Resumen Diario y bajas (documentos sobre comprobantes que ya
+tienen ambiente); el envío programado y sus alertas (fila 15); G6.
+
 ---
 
 ## 7. Qué queda BLOCKED y por qué
