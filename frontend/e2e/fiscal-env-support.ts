@@ -12,7 +12,7 @@ import { RUN, TAG, apiBase, shell } from "./inventory-first-support";
  *
  * TODO ES SINTÉTICO Y PROPIO DE LA CORRIDA: dos empresas nuevas con RUC inventados (once dígitos, nunca el de una
  * empresa real), sus usuarios, un artículo con stock, series BETA y de producción de A (filas separadas), series BETA de
- * B, dos cotizaciones aprobadas y un pedido web ya pagado de A. Las cotizaciones pasan por los servicios de la
+ * B, tres cotizaciones aprobadas y dos pedidos web ya pagados de A. Las cotizaciones pasan por los servicios de la
  * aplicación. El certificado nace de una CA de prueba creada en el momento (`store.fiscal.testing.ca_issued_pem`);
  * las claves son inventadas.
  *
@@ -50,7 +50,11 @@ export const STOCK = 50;
 export type FiscalSeed = {
   rucA: string;
   rucB: string;
-  a: { company: number; branch: number; product: number; quotes: { id: number; label: string }[]; order: number };
+  a: {
+    company: number; branch: number; product: number; quotes: { id: number; label: string }[]; order: number;
+    /** A second paid web order, for «Emitir» without an environment (owner decisions 2026-11-30). */
+    order2: number;
+  };
   b: { company: number; branch: number; product: number; order: number };
 };
 
@@ -147,13 +151,14 @@ with transaction.atomic():
     series(a, 'production')
     series(b, 'beta')
     made = []
-    for _ in range(2):
+    for _ in range(3):
         quote = quotes.create_quote(actor=cashier, company=a, data={
             'branch': branch_a.pk, 'items': [{'product': product_a.pk, 'quantity': 1}],
             'customer_name': 'Cliente Prueba', 'conditions': 'Pago al contado.'})
         quote = quotes.approve_quote(actor=boss, company=a, quote=quote)
         made.append({'id': quote.pk, 'label': quote.label})
     order_a = paid_web_order(a, branch_a, product_a)
+    order_a2 = paid_web_order(a, branch_a, product_a)
     order_b = paid_web_order(b, branch_b, product_b)
 
 # The installation's SUNAT console, ACTIVE in BETA, through the console's own services. A previous run may have left
@@ -176,7 +181,7 @@ draft = service.row('sunat', None, 'draft')
 word = service.describe(provider)['draft']['activation_confirmation']['word']
 service.activate(provider, None, actor=master, version=draft.version, payload={'confirm': word})
 
-out({'rucA': ruc_a, 'rucB': ruc_b, 'a': {'company': a.pk, 'branch': branch_a.pk, 'product': product_a.pk, 'quotes': made, 'order': order_a.pk},
+out({'rucA': ruc_a, 'rucB': ruc_b, 'a': {'company': a.pk, 'branch': branch_a.pk, 'product': product_a.pk, 'quotes': made, 'order': order_a.pk, 'order2': order_a2.pk},
      'b': {'company': b.pk, 'branch': branch_b.pk, 'product': product_b.pk, 'order': order_b.pk}})
 `, {
     users: USERS, password: PASSWORD, prefix, slug_a: SLUG_A, slug_b: SLUG_B, company_a: COMPANY_A,

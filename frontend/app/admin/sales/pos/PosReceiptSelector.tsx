@@ -15,9 +15,43 @@ export type ReceiptOption = {
   enabled?: boolean;
   disabled_code?: string;
   disabled_reason?: string;
-  /** C3 — el ambiente SUNAT que el servidor operaría («beta» o «production»). Sin él, BETA. */
+  /** C3 — el ambiente SUNAT que el servidor operaría («beta» o «production»). Sin él no se emite (C3b). */
   environment?: string;
+  /** C3b — quién emite, para confirmar expresamente una emisión real. */
+  issuer?: { legal_name: string; tax_id: string };
 };
+
+/**
+ * C3b (owner decision 2026-11-30) — a fiscal option that would issue a REAL receipt (PRODUCCIÓN) is confirmed
+ * expressly before charging; the server refuses it otherwise (409 `production_confirmation_required`).
+ */
+export function needsRealEmissionConfirmation(option?: { value: string; environment?: string } | null): boolean {
+  return Boolean(option && option.value !== "sales_note" && option.environment === "production");
+}
+
+/** The words of that confirmation: the document, the environment and who issues it. */
+export function realEmissionText(option: { label: string; issuer?: { legal_name: string; tax_id: string } }): string {
+  const noun = option.label.split(" · ")[0].toLowerCase();
+  const issuer = option.issuer?.legal_name
+    ? ` a nombre de ${option.issuer.legal_name}${option.issuer.tax_id ? `, RUC ${option.issuer.tax_id}` : ""}`
+    : "";
+  return `Confirmo la emisión REAL ante SUNAT (PRODUCCIÓN) de esta ${noun}${issuer}. Gasta un correlativo real y no se deshace.`;
+}
+
+/** The checkbox of that confirmation, shared by the till and «Convertir en venta». */
+export function RealEmissionConfirm({ option, checked, onChange, disabled = false }: {
+  option: { label: string; issuer?: { legal_name: string; tax_id: string } };
+  checked: boolean; onChange: (checked: boolean) => void; disabled?: boolean;
+}) {
+  return (
+    <label data-testid="real-emission-confirm"
+      className="flex items-start gap-2 rounded-lg border border-warning-border bg-warning-surface p-3 text-xs text-foreground">
+      <input type="checkbox" className="mt-0.5" checked={checked} disabled={disabled}
+        onChange={(event) => onChange(event.target.checked)} />
+      <span>{realEmissionText(option)}</span>
+    </label>
+  );
+}
 
 /** SUNAT-PROD-C3 — the badge of an electronic receipt, by the environment the server operates. */
 export function fiscalBadge(environment?: string): string {

@@ -4,7 +4,9 @@
  * with the error so the screen can show it before charging again.
  */
 import { isDefinitiveRefusal, keyAfterFailure } from '@/app/admin/lib/pos-in-flight';
-import { fiscalBadge, withEnvironment } from '@/app/admin/sales/pos/PosReceiptSelector';
+import {
+  fiscalBadge, needsRealEmissionConfirmation, realEmissionText, withEnvironment,
+} from '@/app/admin/sales/pos/PosReceiptSelector';
 
 const { posSale, PosConflictError, PosEnvironmentChangedError } =
   jest.requireActual('@/app/admin/lib/internal-api') as typeof import('@/app/admin/lib/internal-api');
@@ -59,4 +61,52 @@ it('the till relabels from the 409 itself and does not reload the context unguar
   const branch = page.slice(start, page.indexOf('} else if (err instanceof PosStockError)', start));
   expect(branch).toContain('withEnvironment(option, environment)');
   expect(branch).not.toContain('fetchPosContext');
+});
+
+describe('C3b — owner decisions 2026-11-30: the environment is explicit and a real emission is confirmed', () => {
+  function answer(body: Record<string, unknown>) {
+    document.cookie = 'csrftoken=csrf';
+    global.fetch = jest.fn(async () => ({
+      status: 409, ok: false, headers: { get: () => null }, clone() { return this; },
+      json: () => Promise.resolve(body),
+    })) as unknown as typeof fetch;
+  }
+
+  it.each(['environment_missing', 'production_confirmation_required'])(
+    '409 %s is an environment refusal carrying its code and the environment operated now', async (code) => {
+      answer({ detail: 'No se cobró nada.', code, environment: 'production' });
+      const failure = await posSale(3, { idempotency_key: 'clave-0002' } as never).catch((e: unknown) => e);
+      expect(failure).toBeInstanceOf(PosEnvironmentChangedError);
+      expect(failure).toMatchObject({ code, environment: 'production' });
+      expect(keyAfterFailure(failure, 'clave-0002')).toBe('clave-0002');   // nothing written: the same key again
+    });
+
+  it('only a fiscal option in PRODUCCIÓN needs the confirmation', () => {
+    expect(needsRealEmissionConfirmation({ value: 'boleta', environment: 'production' })).toBe(true);
+    expect(needsRealEmissionConfirmation({ value: 'boleta', environment: 'beta' })).toBe(false);
+    expect(needsRealEmissionConfirmation({ value: 'boleta', environment: 'production_unavailable' })).toBe(false);
+    expect(needsRealEmissionConfirmation({ value: 'sales_note', environment: 'production' })).toBe(false);
+    expect(needsRealEmissionConfirmation(null)).toBe(false);
+  });
+
+  it('the confirmation names the document, PRODUCCIÓN and the issuer', () => {
+    const text = realEmissionText({ label: 'Factura electrónica', issuer: { legal_name: 'EMPRESA SAC', tax_id: '20100066603' } });
+    expect(text).toContain('REAL ante SUNAT (PRODUCCIÓN)');
+    expect(text).toContain('factura electrónica a nombre de EMPRESA SAC, RUC 20100066603');
+  });
+
+  it('the till sends the confirmation, blocks «Cobrar» without it and asks again after any environment refusal', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { readFileSync } = require('fs') as typeof import('fs');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { join } = require('path') as typeof import('path');
+    const page = readFileSync(join(__dirname, '..', 'app', 'admin', 'sales', 'pos', 'page.tsx'), 'utf8');
+    expect(page).toContain('...(needsRealConfirmation ? { confirm_real_emission: realConfirmed } : {})');
+    expect(page).toContain('(needsRealConfirmation && !realConfirmed) ||');
+    const start = page.indexOf('err instanceof PosEnvironmentChangedError');
+    const branch = page.slice(start, page.indexOf('} else if (err instanceof PosStockError)', start));
+    expect(branch).toContain('setRealConfirmed(false)');
+    expect(branch).toContain('environment_missing');
+    expect(branch).toContain('production_confirmation_required');
+  });
 });

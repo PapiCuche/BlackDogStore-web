@@ -90,8 +90,9 @@ export async function fetchFiscalIssueContext(orderId: number): Promise<FiscalIs
 }
 
 /**
- * Un 409 al preparar: `environment_changed` (el ambiente no es el que se mostró) o
- * `production_confirmation_required`. No se emitió nada; `environment` es el que opera el servidor ahora.
+ * Un 409 al preparar: `environment_changed` (el ambiente no es el que se mostró), `environment_missing` (no se
+ * indicó: desde el 2026-11-30 nunca se lee como BETA) o `production_confirmation_required`. No se emitió nada;
+ * `environment` es el que opera el servidor ahora.
  */
 export class FiscalIssueRefused extends Error {
   code: string;

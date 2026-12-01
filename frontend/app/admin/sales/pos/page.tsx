@@ -43,7 +43,9 @@ import { PosInFlightNotice, usePosInFlight } from "./PosInFlight";
 import { retryPrintJob } from "../../lib/printing-api";
 import { notifyStockChanged } from "../../../lib/stock-events";
 import Link from "next/link";
-import { PosReceiptSelector, fiscalBadge, isSelectable, withEnvironment } from "./PosReceiptSelector";
+import {
+  PosReceiptSelector, RealEmissionConfirm, fiscalBadge, isSelectable, needsRealEmissionConfirmation, withEnvironment,
+} from "./PosReceiptSelector";
 import { PosSaleSteps } from "./PosSaleSteps";
 import { PosSoldUnits } from "./PosSoldUnits";
 import { PosReviewPanel } from "./PosReviewPanel";
@@ -160,7 +162,14 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
   const [branch, setBranch] = useState<number | null>(null);
   const [lines, setLines] = useState<Line[]>([]);
   const [payment, setPayment] = useState("cash");
-  const [receiptType, setReceiptType] = useState("");
+  const [receiptType, setReceiptTypeState] = useState("");
+  // C3b (owner, 2026-11-30): a REAL receipt (PRODUCCIÓN) is confirmed expressly, for THIS document and environment;
+  // choosing another document, or the server saying another environment, asks again.
+  const [realConfirmed, setRealConfirmed] = useState(false);
+  const setReceiptType = useCallback((value: string) => {
+    setReceiptTypeState(value);
+    setRealConfirmed(false);
+  }, []);
   const [feedback, setFeedback] = useState<Feedback>(null);
   // DC3: un producto escaneado sin estante que una oferta cubre — la opción, a la vista.
   const [onOrderOffer, setOnOrderOffer] = useState<PosProduct | null>(null);
@@ -531,8 +540,13 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
     setLines((prev) => withQuantity(prev, productId, quantity));
   }
 
+  // C3b: the fiscal option on screen, and whether it would issue a REAL receipt (to be confirmed expressly).
+  const chosenReceipt = (context?.receipt_options ?? []).find((o) => o.value === receiptType) ?? null;
+  const needsRealConfirmation = needsRealEmissionConfirmation(chosenReceipt);
+
   async function charge() {
     if (charging || !lines.length || branch === null || !terms) return;
+    if (needsRealConfirmation && !realConfirmed) return;
     const saleKey = keyRef.current;
     if (!saleKey) {
       setFeedback({
@@ -593,10 +607,13 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
         ...(preview && previewFor === currentInputs ? { expected_total: preview.total } : {}),
         receipt_type: receiptType,
         // C3: the SUNAT environment this screen showed; if the server would issue in another, it answers 409.
+        // C3b: a fiscal receipt ALWAYS says it (a missing one is refused, never read as BETA) and, in PRODUCCIÓN,
+        // carries the explicit confirmation of the real emission.
         ...((() => {
-          const shown = (context?.receipt_options ?? []).find((o) => o.value === receiptType)?.environment;
+          const shown = chosenReceipt?.environment;
           return receiptType !== "sales_note" && shown ? { expected_environment: shown } : {};
         })()),
+        ...(needsRealConfirmation ? { confirm_real_emission: realConfirmed } : {}),
         terms_confirmed: terms,
         coupon_code: couponCode.trim(),
         manual_discount_type: manualType,
@@ -610,6 +627,7 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
       setDone(result);
       setLines([]);
       setTerms(false);
+      setRealConfirmed(false);
       setCustomer(null);
       setCouponCode("");
       setManualType("");
@@ -657,9 +675,15 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
           ...current,
           receipt_options: current.receipt_options.map((option) => withEnvironment(option, environment)),
         });
+        // Whatever was confirmed was confirmed for what the screen said before: it is asked again.
+        setRealConfirmed(false);
         setFeedback({
           kind: "warn",
-          text: `El ambiente de SUNAT cambió y no se cobró nada. El comprobante se emitiría ahora como «${fiscalBadge(environment)}». Revísalo y vuelve a cobrar si es correcto.`,
+          text: err.code === "production_confirmation_required"
+            ? "Este comprobante sería REAL ante SUNAT y no se cobró nada: confirma la emisión real y vuelve a cobrar."
+            : err.code === "environment_missing"
+              ? `No se indicó el ambiente de SUNAT y no se cobró nada. El comprobante se emitiría como «${fiscalBadge(environment)}». Revísalo y vuelve a cobrar si es correcto.`
+              : `El ambiente de SUNAT cambió y no se cobró nada. El comprobante se emitiría ahora como «${fiscalBadge(environment)}». Revísalo y vuelve a cobrar si es correcto.`,
         });
       } else if (err instanceof PosStockError) {
         const extra = err.elsewhere.length
@@ -1718,6 +1742,10 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
                 política de garantía, y que fueron aceptadas.
               </span>
             </label>
+            {needsRealConfirmation && chosenReceipt ? (
+              <RealEmissionConfirm option={chosenReceipt} checked={realConfirmed} disabled={charging}
+                onChange={setRealConfirmed} />
+            ) : null}
 
             <button
               type="button"
@@ -1726,6 +1754,7 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
                 lines.length === 0 ||
                 branch === null ||
                 !terms ||
+                (needsRealConfirmation && !realConfirmed) ||
                 unitsMissing > 0 ||
                 unpriced > 0 ||
                 reasonsMissing > 0 ||

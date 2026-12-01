@@ -26,7 +26,12 @@ import {
  *      emisión real se confirma; un cambio en cualquier sentido es 409 y el pedido pagado queda intacto; reintentar
  *      devuelve el mismo comprobante.
  *   4  Otra empresa: no ve ni emite lo de A, y la consola de A no le da documento, número ni ambiente.
- *   5  Correlativos: sin duplicados, contiguos por serie y ambiente; ningún intento de envío a SUNAT.
+ *   5  Decisiones del propietario (2026-11-30): sin ambiente no se emite, en BETA ni en PRODUCCIÓN (caja, conversión
+ *      y «Emitir»); en PRODUCCIÓN la emisión real se confirma; la nota de venta interna no lo necesita; tras la
+ *      negativa, la misma clave con el ambiente vende UNA vez y reintentar devuelve lo mismo.
+ *   6  Correlativos: sin duplicados, contiguos por serie y ambiente; ningún intento de envío a SUNAT.
+ *
+ * En PRODUCCIÓN la caja y «Convertir en venta» piden marcar «Confirmo la emisión REAL ante SUNAT…» (C3b, 2026-11-30).
  */
 
 const sessions = new Map<Who, BrowserContext>();
@@ -61,10 +66,13 @@ async function basket(page: Page, receiptLabel: string) {
   await select.selectOption("boleta");
   await expect(select.locator("option:checked")).toHaveText(receiptLabel);
   await page.getByLabel(/Efectivo recibido/).fill("100");
-  await page.getByRole("checkbox").first().check();
+  await page.getByRole("checkbox", { name: /Confirmo que informé al cliente/ }).check();
 }
 
 const charge = (page: Page) => page.getByRole("button", { name: /^cobrar$/i }).click();
+/** C3b (2026-11-30): the explicit confirmation of a REAL emission, shown only when the receipt would be real. */
+const realEmission = (scope: Page | ReturnType<Page["getByRole"]>) =>
+  scope.getByRole("checkbox", { name: /Confirmo la emisión REAL ante SUNAT/ });
 
 function expectNothingNew(before: FiscalState, after: FiscalState) {
   expect(after.orders, "una negativa no deja venta").toBe(before.orders);
@@ -102,11 +110,17 @@ test.describe("SUNAT C3b · el ambiente confirmado", () => {
     expectNothingNew(before, estadoFiscal());
     // The option on screen now says what the next click does: no «BETA».
     await expect(page.getByLabel("Tipo de comprobante").locator("option:checked")).toHaveText("Boleta electrónica");
+    // It would be REAL now: «Cobrar» waits for the explicit confirmation, which names the issuer.
+    await expect(realEmission(page)).toBeVisible();
+    await expect(page.getByTestId("real-emission-confirm")).toContainText(seed.rucA);
+    await expect(page.getByRole("button", { name: /^cobrar$/i })).toBeDisabled();
+    await realEmission(page).check();
 
     const sent = page.waitForRequest((r) => r.method() === "POST" && /\/admin\/pos\/sales\//.test(r.url()));
     await charge(page);
     await expect(page.getByText(/Venta registrada/i)).toBeVisible({ timeout: 40_000 });
     const body = (await sent).postDataJSON();
+    expect(body).toMatchObject({ expected_environment: "production", confirm_real_emission: true });
     let state = estadoFiscal();
     expect(state.orders).toBe(before.orders + 1);
     expect(state.documents.map((d) => [d.series, d.number, d.environment])).toEqual([["B001", 1, "production"]]);
@@ -124,6 +138,7 @@ test.describe("SUNAT C3b · el ambiente confirmado", () => {
     // PRODUCCIÓN → BETA.
     expect(ambiente("production")).toBe("production");
     await basket(page, "Boleta electrónica");
+    await realEmission(page).check();
     const before2 = estadoFiscal();
     expect(ambiente("beta")).toBe("beta");
     await charge(page);
@@ -132,6 +147,7 @@ test.describe("SUNAT C3b · el ambiente confirmado", () => {
     await expect(back).toContainText("Comprobante electrónico · BETA");
     expectNothingNew(before2, estadoFiscal());
     await expect(page.getByLabel("Tipo de comprobante").locator("option:checked")).toHaveText("Boleta electrónica · BETA");
+    await expect(realEmission(page), "BETA no pide confirmar una emisión real").toHaveCount(0);
     await charge(page);
     await expect(page.getByText(/Venta registrada/i)).toBeVisible({ timeout: 40_000 });
     state = estadoFiscal();
@@ -158,7 +174,8 @@ test.describe("SUNAT C3b · el ambiente confirmado", () => {
       await expect(dialog.getByText(s.shown, { exact: true })).toBeVisible();
       const received = dialog.getByLabel("Efectivo recibido");
       if (await received.count()) await received.fill("100");
-      await dialog.getByRole("checkbox").check();
+      await dialog.getByRole("checkbox", { name: /Informé al cliente/ }).check();
+      if (s.start === "production") await realEmission(dialog).check();
       const before = estadoFiscal();
       expect(ambiente(s.switchTo)).toBe(s.switchTo);
       await dialog.getByRole("button", { name: new RegExp(`Cobrar S/ ${PRICE}`) }).click();
@@ -168,6 +185,13 @@ test.describe("SUNAT C3b · el ambiente confirmado", () => {
       expectNothingNew(before, estadoFiscal());
       expect(estadoFiscal().quotes[String(s.quote.id)], "la cotización no se tocó").toBe("approved");
       await expect(dialog.getByText(s.now, { exact: true })).toBeVisible();
+      if (s.switchTo === "production") {
+        // Real now: confirmed expressly before the next click.
+        await expect(dialog.getByRole("button", { name: new RegExp(`Cobrar S/ ${PRICE}`) })).toBeDisabled();
+        await realEmission(dialog).check();
+      } else {
+        await expect(realEmission(dialog)).toHaveCount(0);
+      }
 
       const sent = page.waitForRequest((r) => r.method() === "POST" && /\/convert\/?$/.test(new URL(r.url()).pathname));
       await dialog.getByRole("button", { name: new RegExp(`Cobrar S/ ${PRICE}`) }).click();
@@ -287,7 +311,85 @@ test.describe("SUNAT C3b · el ambiente confirmado", () => {
     await page.close();
   });
 
-  test("5 · correlativos sin duplicados y ningún envío a SUNAT", () => {
+  test("5 · sin ambiente no se emite (BETA ni PRODUCCIÓN), la nota interna sigue y recuperar no duplica", async ({ browser }) => {
+    await (await as(browser, "cashier")).close();
+    const sale = (key: string, extra: Record<string, unknown>) => call<{ code?: string; environment?: string; order_id?: number }>(
+      api("cashier"), "POST", `/admin/pos/sales/?company=${seed.a.company}`, {
+        branch: seed.a.branch, items: [{ product: seed.a.product, quantity: 1 }], payment_method: "cash",
+        amount_received: "100.00", idempotency_key: key, terms_confirmed: true, ...extra,
+      });
+    for (const mode of ["beta", "production"] as const) {
+      expect(ambiente(mode)).toBe(mode);
+      const before = estadoFiscal();
+      const key = `qafe-sin-${mode}-${Date.now()}`;
+      // A request that does not say the environment (an old tab, the mobile POS): refused, in BETA too.
+      const missing = await sale(key, { receipt_type: "boleta" });
+      expect(missing.status, JSON.stringify(missing.body)).toBe(409);
+      expect(missing.body).toMatchObject({ code: "environment_missing", environment: mode });
+      const again = await sale(key, { receipt_type: "boleta" });
+      expect(again.status).toBe(409);
+      expect(again.body, "la misma negativa, idéntica").toEqual(missing.body);
+      if (mode === "production") {
+        const unconfirmed = await sale(key, { receipt_type: "boleta", expected_environment: mode });
+        expect(unconfirmed.status).toBe(409);
+        expect(unconfirmed.body).toMatchObject({ code: "production_confirmation_required", environment: mode });
+      }
+      expectNothingNew(before, estadoFiscal());
+
+      // The internal note needs no environment (nor a confirmation): it is not a CPE.
+      const note = await sale(`qafe-nota-${mode}-${Date.now()}`, { receipt_type: "sales_note" });
+      expect(note.status, JSON.stringify(note.body)).toBe(201);
+
+      // Recovery: the SAME key, now saying the environment (and confirming in production), sells once.
+      const body = { receipt_type: "boleta", expected_environment: mode, ...(mode === "production" ? { confirm_real_emission: true } : {}) };
+      const sold = await sale(key, body);
+      expect(sold.status, JSON.stringify(sold.body)).toBe(201);
+      const retry = await sale(key, body);
+      expect(retry.status).toBe(200);
+      expect(retry.body.order_id).toBe(sold.body.order_id);
+      const after = estadoFiscal();
+      expect(after.orders, "la nota y una sola venta").toBe(before.orders + 2);
+      const issued = after.documents.filter((d) => d.order === sold.body.order_id);
+      expect(issued.map((d) => d.environment)).toEqual([mode]);
+      expect(after.documents.length).toBe(before.documents.length + 1);
+    }
+
+    // Converting a quote without the environment: refused in BETA, the quote stays approved; then once.
+    expect(ambiente("beta")).toBe("beta");
+    const quote = seed.a.quotes[2];
+    const convert = (extra: Record<string, unknown>) => call<{ code?: string; sale?: { order_id: number } }>(
+      api("cashier"), "POST", `/admin/sales/quotes/${quote.id}/convert/`, {
+        payment_method: "cash", amount_received: "100.00", terms_confirmed: true, receipt_type: "boleta", ...extra,
+      }, { "Idempotency-Key": `qafe-cot-${quote.id}-sin` });
+    const before = estadoFiscal();
+    const refused = await convert({});
+    expect(refused.status, JSON.stringify(refused.body)).toBe(409);
+    expect(refused.body.code).toBe("environment_missing");
+    expectNothingNew(before, estadoFiscal());
+    expect(estadoFiscal().quotes[String(quote.id)]).toBe("approved");
+    const converted = await convert({ expected_environment: "beta" });
+    expect(converted.status, JSON.stringify(converted.body)).toBe(201);
+    const reconverted = await convert({ expected_environment: "beta" });
+    expect(reconverted.status).toBe(200);
+    expect(reconverted.body.sale?.order_id).toBe(converted.body.sale?.order_id);
+    expect(estadoFiscal().documents.filter((d) => d.order === converted.body.sale?.order_id)).toHaveLength(1);
+
+    // «Emitir» on a paid order without the environment: refused in BETA, the paid sale stays; then once.
+    const issue = (body: Record<string, unknown>) => call<{ code?: string; id?: number; identifier?: string }>(
+      api("cashier"), "POST", `/admin/orders/${seed.a.order2}/fiscal-document/`, body);
+    const noEnvironment = await issue({});
+    expect(noEnvironment.status, JSON.stringify(noEnvironment.body)).toBe(409);
+    expect(noEnvironment.body.code).toBe("environment_missing");
+    expect(estadoFiscal().documents.filter((d) => d.order === seed.a.order2)).toHaveLength(0);
+    const issued = await issue({ expected_environment: "beta" });
+    expect(issued.status, JSON.stringify(issued.body)).toBe(201);
+    const reissued = await issue({ expected_environment: "beta" });
+    expect(reissued.status).toBe(200);
+    expect(reissued.body.id).toBe(issued.body.id);
+    expect(estadoFiscal().documents.filter((d) => d.order === seed.a.order2)).toHaveLength(1);
+  });
+
+  test("6 · correlativos sin duplicados y ningún envío a SUNAT", () => {
     const state = estadoFiscal();
     const keys = state.documents.map((d) => `${d.environment}:${d.series}-${d.number}`);
     expect(new Set(keys).size, `duplicados en ${keys.join(", ")}`).toBe(keys.length);

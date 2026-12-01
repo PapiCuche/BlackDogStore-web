@@ -20,7 +20,7 @@ import { useId, useMemo, useRef, useState } from "react";
 import { posUnitLookup } from "../../lib/internal-api";
 import {
   convertQuote,
-  environmentChangedOf,
+  environmentRefusalOf,
   formatMoney,
   linesNeedingDevices,
   newQuoteKey,
@@ -32,7 +32,9 @@ import {
   type QuoteDetail,
 } from "../../lib/sales-quotes-api";
 import { internalButtonClass, internalInputClass, internalPrimaryButtonClass } from "../internal-ui";
-import { fiscalBadge, withEnvironment } from "../../sales/pos/PosReceiptSelector";
+import {
+  RealEmissionConfirm, fiscalBadge, needsRealEmissionConfirmation, withEnvironment,
+} from "../../sales/pos/PosReceiptSelector";
 import { useModalBehaviour } from "../useModalBehaviour";
 
 type Device = { id: number; label: string; method: "scanner" | "manual" };
@@ -51,7 +53,10 @@ export function QuoteConvertDialog({
   const [payment, setPayment] = useState(context.payment_methods[0]?.value ?? "cash");
   const [received, setReceived] = useState("");
   const [reference, setReference] = useState("");
-  const [receipt, setReceipt] = useState("");
+  const [receipt, setReceiptState] = useState("");
+  // C3b: a REAL receipt (PRODUCCIÓN) is confirmed expressly, for THIS document and environment.
+  const [realConfirmed, setRealConfirmed] = useState(false);
+  const setReceipt = (value: string) => { setReceiptState(value); setRealConfirmed(false); };
   const [terms, setTerms] = useState(false);
   const [devices, setDevices] = useState<Record<number, Device[]>>({});
   const [codes, setCodes] = useState<Record<number, string>>({});
@@ -71,9 +76,10 @@ export function QuoteConvertDialog({
   const chosen = receipts.find((o) => o.value === receipt);
   const fiscal = chosen !== undefined && chosen.value !== "sales_note";
   const shownEnvironment = fiscal ? (serverEnvironment ?? chosen?.environment ?? "") : "";
+  const needsReal = needsRealEmissionConfirmation(fiscal ? { value: chosen.value, environment: shownEnvironment } : null);
   const missing = needing.some((item) => (devices[item.id]?.length ?? 0) !== item.quantity);
   const cashShort = payment === "cash" && (!received || Number(received) < Number(priceChange?.current_total ?? quote.total));
-  const blocked = !terms || missing || (payment === "cash" && !received) || busy;
+  const blocked = !terms || missing || (payment === "cash" && !received) || busy || (needsReal && !realConfirmed);
 
   async function identify(itemId: number, product: number) {
     const code = (codes[itemId] ?? "").trim();
@@ -117,16 +123,24 @@ export function QuoteConvertDialog({
         price_decision: decision,
         ...(decision === "current" && priceChange ? { expected_total: priceChange.current_total } : {}),
         ...(shownEnvironment ? { expected_environment: shownEnvironment } : {}),
+        ...(needsReal ? { confirm_real_emission: realConfirmed } : {}),
       }, key.current);
       onConverted(result);
     } catch (err) {
       const changed = priceChangedOf(err);
-      const environment = environmentChangedOf(err);
+      const refusal = environmentRefusalOf(err);
       if (changed) setPriceChange(changed);
-      else if (environment !== null) {
-        // Nothing was charged. The new environment is shown; the next click charges in it, knowingly.
+      else if (refusal !== null) {
+        // Nothing was charged. The new environment is shown; the next click charges in it, knowingly, and a real
+        // emission is confirmed again.
+        const environment = refusal.environment;
         setServerEnvironment(environment);
-        setError(`El ambiente de SUNAT cambió y no se cobró nada. El comprobante se emitiría ahora como «${fiscalBadge(environment)}». Revísalo y vuelve a cobrar si es correcto.`);
+        setRealConfirmed(false);
+        setError(refusal.code === "production_confirmation_required"
+          ? "Este comprobante sería REAL ante SUNAT y no se cobró nada: confirma la emisión real y vuelve a cobrar."
+          : refusal.code === "environment_missing"
+            ? `No se indicó el ambiente de SUNAT y no se cobró nada. El comprobante se emitiría como «${fiscalBadge(environment)}». Revísalo y vuelve a cobrar si es correcto.`
+            : `El ambiente de SUNAT cambió y no se cobró nada. El comprobante se emitiría ahora como «${fiscalBadge(environment)}». Revísalo y vuelve a cobrar si es correcto.`);
       } else setError(err instanceof Error ? err.message : "No se pudo convertir en venta.");
     } finally {
       setBusy(false);
@@ -257,6 +271,9 @@ export function QuoteConvertDialog({
             <input type="checkbox" checked={terms} onChange={(e) => setTerms(e.target.checked)} className="mt-1" />
             <span>Informé al cliente las condiciones de venta y la política de garantía.</span>
           </label>
+          {needsReal && chosen ? (
+            <RealEmissionConfirm option={chosen} checked={realConfirmed} disabled={busy} onChange={setRealConfirmed} />
+          ) : null}
         </div>
 
         {error ? <p role="alert" className="mt-4 rounded-lg border border-danger-border bg-danger-surface px-3 py-2 text-sm text-danger">{error}</p> : null}

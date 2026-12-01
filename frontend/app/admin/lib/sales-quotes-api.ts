@@ -176,6 +176,8 @@ export type QuoteContext = {
   /** `environment`: the SUNAT environment a fiscal option would issue in (C3); sent back on conversion. */
   receipt_options: {
     value: string; label: string; branches: number[]; enabled: boolean; disabled_reason: string; environment?: string;
+    /** C3b: who issues, for the explicit confirmation of a real emission. */
+    issuer?: { legal_name: string; tax_id: string };
   }[];
   can_manage: boolean;
   can_approve: boolean;
@@ -455,8 +457,10 @@ export type ConvertRequest = {
   units?: Record<number, { id: number; method: "scanner" | "manual" }[]>;
   price_decision?: "" | "current" | "quoted";
   expected_total?: string;
-  /** C3b: the SUNAT environment the dialog showed for a fiscal receipt; another one now is a 409. */
+  /** C3b: the SUNAT environment the dialog showed for a fiscal receipt; missing or another one now is a 409. */
   expected_environment?: string;
+  /** C3b: in PRODUCCIÓN, the explicit confirmation of a real emission (409 `production_confirmation_required`). */
+  confirm_real_emission?: boolean;
 };
 
 export type ConvertResult = { quote: QuoteDetail; sale: { order_id: number; total: string; created?: boolean } };
@@ -480,10 +484,15 @@ export function priceChangedOf(error: unknown): PriceChanged | null {
   };
 }
 
-/** C3b: the environment the server operates now, from a 409 `environment_changed`; null for any other failure. */
-export function environmentChangedOf(error: unknown): string | null {
-  if (!(error instanceof QuoteApiError) || error.code !== "environment_changed") return null;
-  return String(error.body.environment ?? "");
+const ENVIRONMENT_CODES = ["environment_changed", "environment_missing", "production_confirmation_required"];
+
+/**
+ * C3b: a 409 about the SUNAT environment (`environment_changed`, `environment_missing` or
+ * `production_confirmation_required`) with the environment the server operates now; null for any other failure.
+ */
+export function environmentRefusalOf(error: unknown): { code: string; environment: string } | null {
+  if (!(error instanceof QuoteApiError) || !ENVIRONMENT_CODES.includes(error.code)) return null;
+  return { code: error.code, environment: String(error.body.environment ?? "") };
 }
 
 export function convertQuote(id: number, request: ConvertRequest, key: string): Promise<ConvertResult> {
