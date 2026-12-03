@@ -9,7 +9,7 @@ documentación real, sin reemplazar su historial.
 - Producción comprobada sólo con lecturas (2026-11-30 y 2026-12-03): R16 `fc8a9384` sana, esquema
   `0199_trade_in_quote_print`, candado libre; imágenes `rc-d950029` de R17 presentes; R17 sigue esperando
   «GO despliegue d950029 prod-02».
-- Auditoría de RUC (P6), sólo lectura: una empresa con RUC, ningún duplicado.
+- Auditoría de RUC (P6), sólo lectura (2026-11-30): una empresa con RUC, ningún duplicado.
 - PR abiertos para R18 (ninguno fusionado): #476 C3b, #467 G5 (migración 0200), #478 G6-1 (migración 0201, interruptor
   apagado). Diseño G6-2 en #479 (no entra en R18).
 
