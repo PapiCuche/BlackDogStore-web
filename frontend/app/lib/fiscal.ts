@@ -39,6 +39,17 @@ export type FiscalDocument = {
   can_submit: boolean;
   can_retry: boolean;
   can_download_pdf: boolean;
+  /** Se consulta su constancia (`getStatusCdr`): un envío incierto o con error. */
+  can_reconcile?: boolean;
+  /** El último envío pudo llegar a SUNAT: nunca se reenvía, se consulta su constancia. */
+  submission_uncertain?: boolean;
+  /**
+   * SUNAT contestó 1033: tiene este número registrado con OTROS datos. Ningún
+   * veredicto se aplica solo; lo revisa una persona.
+   */
+  registered_with_other_data?: boolean;
+  /** Sólo en la respuesta de `reconcileFiscalDocument`: qué contestó la consulta. */
+  reconcile_action?: string;
 };
 
 async function readDetail(res: Response, fallback: string): Promise<string> {
@@ -153,6 +164,24 @@ export async function submitFiscalDocument(
   if (!res.ok) {
     // 409 significa que ya hay un envío en curso, no que algo haya fallado.
     throw new Error(await readDetail(res, "No se pudo enviar el comprobante."));
+  }
+  return res.json();
+}
+
+/**
+ * Consulta en SUNAT la constancia (CDR) del MISMO comprobante, ya emitido. No
+ * reenvía, no reserva otro correlativo: si SUNAT tiene un veredicto, el backend lo
+ * aplica; si no, el comprobante sigue igual y `reconcile_action` dice por qué.
+ */
+export async function reconcileFiscalDocument(
+  documentId: number,
+): Promise<FiscalDocument> {
+  const res = await fetchWithAuth(
+    `${API_BASE}/admin/fiscal-documents/${documentId}/reconcile/`,
+    { method: "POST" },
+  );
+  if (!res.ok) {
+    throw new Error(await readDetail(res, "No se pudo consultar la constancia en SUNAT."));
   }
   return res.json();
 }

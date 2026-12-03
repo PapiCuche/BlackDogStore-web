@@ -25,9 +25,18 @@ from store.models import (
     FiscalDocumentType, FiscalEnvironment, FiscalVoidCommunication,
 )
 
-#: Not yet with a verdict from SUNAT, and still owed to it.
+#: Not yet with a verdict from SUNAT, and still owed to it. An uncertain send (G5) too: SUNAT may have it, but
+#: until its CDR says so the deadline still runs for it.
 _UNSENT = (FiscalDocumentStatus.PENDING, FiscalDocumentStatus.GENERATED, FiscalDocumentStatus.SIGNED,
-           FiscalDocumentStatus.SUBMISSION_ERROR)
+           FiscalDocumentStatus.SUBMISSION_ERROR, FiscalDocumentStatus.SUBMISSION_UNKNOWN)
+
+
+def _uncertain(documents) -> int:
+    """How many may already be in SUNAT without a verdict here: reconciled by their CDR, never sent again."""
+    from store.fiscal_services import submission_uncertainty
+
+    owed = documents.filter(status__in=_UNSENT).only('pk', 'status')
+    return sum(1 for document in owed if submission_uncertainty(document))
 
 
 def _by_status(queryset) -> dict:
@@ -72,6 +81,7 @@ def production_state() -> dict:
         'fiscal_environment_setting_is_beta': getattr(settings, 'FISCAL_ENVIRONMENT', 'beta') == 'beta',
         'production_documents': _by_status(documents),
         'production_documents_owed': documents.filter(status__in=_UNSENT).count(),
+        'production_documents_uncertain': _uncertain(documents),
         'production_summaries': _by_status(FiscalDailySummary.objects.filter(environment=production)),
         'production_voids': _by_status(FiscalVoidCommunication.objects.filter(environment=production)),
         'earliest_deadline': deadline.isoformat() if deadline else None,

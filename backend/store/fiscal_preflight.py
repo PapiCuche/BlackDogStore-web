@@ -263,18 +263,24 @@ def _queue(company, target: str, now) -> list[Check]:
     documents = FiscalDocument.objects.filter(company=company, environment=target)
     production = target == FiscalEnvironment.PRODUCTION
 
-    errors = list(documents.filter(status=FiscalDocumentStatus.SUBMISSION_ERROR)
+    # G5 (0200): an uncertain send has its own status; a legacy SUBMISSION_ERROR row is
+    # still read from its last attempt.
+    errors = list(documents.filter(status__in=(FiscalDocumentStatus.SUBMISSION_ERROR,
+                                               FiscalDocumentStatus.SUBMISSION_UNKNOWN))
                   .only('pk', 'status', 'document_type', 'series', 'issued_at'))
     uncertain_pks = {document.pk for document in errors if submission_uncertainty(document)}
     if errors:
         checks.append(Check(NO_GO if production else WARN, 'cola', (
-            f'{len(errors)} comprobante(s) con error de envío; {len(uncertain_pks)} incierto(s): se reconcilian '
-            f'por su CDR, no se reenvían')))
+            f'{len(errors)} comprobante(s) con error de envío o envío incierto; {len(uncertain_pks)} incierto(s): '
+            f'se reconcilian por su CDR, no se reenvían')))
     attempts = FiscalSubmissionAttempt.objects.filter(
         document__company=company, document__environment=target, finished_at__isnull=True)
     stale = now - timedelta(minutes=STALE_ATTEMPT_MINUTES)
     abandoned_pks = set(attempts.filter(started_at__lt=stale).values_list('document_id', flat=True))
-    abandoned = len(abandoned_pks)
+    # An abandoned send whose document is already in `errors` (turned `submission_unknown` when somebody asked to
+    # send it or by `fiscal_submission_unknown --mark`, or left in `submission_error`) is counted there as
+    # uncertain; only the rest (a document still `signed`) is reported here.
+    abandoned = len(abandoned_pks - {document.pk for document in errors})
     running = attempts.filter(started_at__gte=stale).count()
     if abandoned:
         # The process died mid-send: SUNAT may have it. Same as an uncertain send.
@@ -283,22 +289,37 @@ def _queue(company, target: str, now) -> list[Check]:
     if running:
         checks.append(Check(WARN, 'cola', f'{running} envío(s) en curso'))
 
-    # Sent one by one: facturas and the notes of a factura. Not yet sent, or sent
-    # and refused before SUNAT received them (a SUBMISSION_ERROR that is not
-    # uncertain): the 3 days run for both. An uncertain one, or one whose send was
-    # abandoned mid-way, may already be in SUNAT, and is reported above instead.
+    # Sent one by one: facturas and the notes of a factura. The 3 days run for every one without a verdict from
+    # SUNAT, as `fiscal_production_state` counts them (G5, re-review of #467): not yet sent, refused before SUNAT
+    # received it, and uncertain or abandoned too (if SUNAT never got it, it is late as well). The uncertain ones
+    # are reported on their own line: their way out is the CDR, never a resend.
     individual = documents.filter(
         status__in=(FiscalDocumentStatus.PENDING, FiscalDocumentStatus.GENERATED, FiscalDocumentStatus.SIGNED,
-                    FiscalDocumentStatus.SUBMISSION_ERROR),
+                    FiscalDocumentStatus.SUBMISSION_ERROR, FiscalDocumentStatus.SUBMISSION_UNKNOWN),
     ).exclude(document_type=FiscalDocumentType.RECEIPT).exclude(
-        document_type__in=FISCAL_NOTE_TYPES, series__startswith='B').exclude(pk__in=uncertain_pks | abandoned_pks)
-    late = soon = 0
-    for issued_at in individual.values_list('issued_at', flat=True):
+        document_type__in=FISCAL_NOTE_TYPES, series__startswith='B')
+    doubtful = uncertain_pks | abandoned_pks
+    late = soon = late_doubtful = soon_doubtful = 0
+    for pk, issued_at in individual.values_list('pk', 'issued_at'):
         age = (today - timezone.localdate(issued_at)).days
         if age > INVOICE_DEADLINE_DAYS:
-            late += 1
+            if pk in doubtful:
+                late_doubtful += 1
+            else:
+                late += 1
         elif age >= INVOICE_WARNING_DAYS:
-            soon += 1
+            if pk in doubtful:
+                soon_doubtful += 1
+            else:
+                soon += 1
+    if late_doubtful:
+        checks.append(Check(NO_GO if production else WARN, 'plazos', (
+            f'{late_doubtful} factura(s) o nota(s) con envío incierto y más de {INVOICE_DEADLINE_DAYS} días: si '
+            f'SUNAT no las recibió, están fuera del plazo; se consulta su constancia, no se reenvían')))
+    if soon_doubtful:
+        checks.append(Check(WARN, 'plazos', (
+            f'{soon_doubtful} factura(s) o nota(s) con envío incierto a punto de vencer su plazo: consulte su '
+            f'constancia; no se reenvían')))
     if late:
         checks.append(Check(NO_GO, 'plazos', (
             f'{late} factura(s) o nota(s) sin enviar con más de {INVOICE_DEADLINE_DAYS} días: fuera del plazo '

@@ -74,6 +74,11 @@ class CdrRepresentation:
     response_code: str
     description: str
     observations: tuple[SunatObservation, ...]
+    #: El hash del comprobante al que responde, si el CDR lo trae
+    #: (`cac:DocumentReference/cac:Attachment/cac:ExternalReference/cbc:DocumentHash`,
+    #: hoja «CDR-OSE-Comprobante» de las validaciones de SUNAT). Es lo único del CDR
+    #: que prueba el CONTENIDO y no sólo el número (G5, revisión de #467).
+    document_hash: str = ''
 
 
 def _text(node, path: str) -> str:
@@ -117,6 +122,8 @@ def parse_cdr(xml) -> CdrRepresentation:
         document_type_code=document_type_code,
         response_code=_text(root, 'cac:DocumentResponse/cac:Response/cbc:ResponseCode'),
         description=_text(root, 'cac:DocumentResponse/cac:Response/cbc:Description'),
+        document_hash=_text(root, 'cac:DocumentResponse/cac:DocumentReference/cac:Attachment/'
+                                  'cac:ExternalReference/cbc:DocumentHash'),
         observations=observations,
     )
 

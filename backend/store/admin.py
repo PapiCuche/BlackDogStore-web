@@ -806,7 +806,13 @@ class FiscalSubmissionAttemptInline(admin.TabularInline):
     can_delete = False
     readonly_fields = ('attempt_number', 'environment', 'started_at', 'finished_at',
                        'result', 'response_code', 'safe_message',
-                       'request_sha256', 'response_sha256')
+                       'request_sha256', 'response_sha256', 'discarded_cdr_sha256')
+    #: Los bytes de un CDR descartado no se muestran: basta su huella.
+    exclude = ('discarded_cdr',)
+
+    def get_queryset(self, request):
+        # Ni se leen: hasta 256 KiB por intento, para una lista que sólo muestra la huella.
+        return super().get_queryset(request).defer('discarded_cdr')
 
     def has_add_permission(self, request, obj=None):
         return False
