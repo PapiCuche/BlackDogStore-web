@@ -54925,8 +54925,8 @@ class H412SelectedBranchWebTest(H412ScopeBase):
             company=self.company, document_type=_H412DocType.INVOICE,
             series='F001', next_number=1,
         )
-        doc_b, _ = _h412_issue(self.b1)
-        doc_a, _ = _h412_issue(self.a1)
+        doc_b, _ = _h412_issue(self.b1, expected_environment='beta')
+        doc_a, _ = _h412_issue(self.a1, expected_environment='beta')
         base = '/api/admin/fiscal-documents'
 
         submitted = self.web_send(self.selected_a, 'post', f'{base}/{doc_b.pk}/submit/')
