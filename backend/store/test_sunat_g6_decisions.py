@@ -227,10 +227,14 @@ class P1OnlyTheMasterGrantsTheCredentialsTest(_NoNetwork):
             accept_invitation(invitation, person)
         self.assertFalse(Membership.objects.filter(user=person).exists())
         self.assertFalse(has_capability(person, self.b, VIEW))
-        # And a resend by the service itself changes nothing: acceptance asks the role as it is now.
-        invitation, _ = resend_invitation(StaffInvitation.objects.get(pk=invitation.pk))
+        # Nor is a link that could only fail sent again: resending is refused too (re-review of #478, b).
+        token = StaffInvitation.objects.get(pk=invitation.pk).token_hash
+        again = _client(admin).post(f'/api/admin/staff/invitations/{invitation.pk}/resend/',
+                                    {'company': self.b.pk}, format='json')
+        self.assertEqual(again.status_code, 400, again.data)
+        self.assertEqual(StaffInvitation.objects.get(pk=invitation.pk).token_hash, token, 'no new link')
         with self.assertRaises(StaffError):
-            accept_invitation(invitation, person)
+            resend_invitation(StaffInvitation.objects.get(pk=invitation.pk))
 
     def test_the_designated_officer_reaches_only_their_company(self):
         officer, _ = _p2d_member(self.b, 'oficial_solo_b', ['company.view', MANAGE, VIEW])
@@ -324,6 +328,29 @@ class P2ProductionIsTheMastersTest(_NoNetwork):
         refusals = AdminAuditLog.objects.filter(company=self.a, metadata__detail='master_required')
         self.assertEqual(set(refusals.values_list('action', flat=True)),
                          {'fiscal_credential_activation_refused', 'fiscal_credential_revoke_refused'})
+
+    def test_a_production_decision_without_a_version_is_still_403_and_audited(self):
+        """Re-review (c): who may act is decided before anything else, a missing version included."""
+        manager = _client(self.manager)
+        draft = self.prepare(manager)
+        activate = manager.post(f'{URL}production/activate/?company={self.a.pk}',
+                                {'confirm': f'PRODUCCION {RUC_A}'}, format='json')
+        self.assertEqual(activate.status_code, 403, activate.data)
+        discard = manager.delete(f'{URL}production/draft/?company={self.a.pk}', {}, format='json')
+        self.assertEqual(discard.status_code, 403, discard.data)
+        fiscal_credentials.activate(self.a, 'production', actor=None, version=draft.row_version,
+                                    confirm=f'PRODUCCION {RUC_A}', platform_admin=True)
+        revoke = manager.post(f'{URL}production/revoke/?company={self.a.pk}', {'confirm': 'REVOCAR'}, format='json')
+        self.assertEqual(revoke.status_code, 403, revoke.data)
+        refusals = AdminAuditLog.objects.filter(company=self.a, metadata__detail='master_required')
+        self.assertEqual(set(refusals.values_list('action', flat=True)),
+                         {'fiscal_credential_activation_refused', 'fiscal_credential_revoke_refused'})
+        # The master without a version: a conflict, nothing revoked.
+        master = _client(self.master)
+        missing = master.post(f'{URL}production/revoke/?company={self.a.pk}', {'confirm': 'REVOCAR'}, format='json')
+        self.assertEqual(missing.status_code, 409, missing.data)
+        self.assertTrue(FiscalCredential.objects.filter(company=self.a, environment='production',
+                                                        status='active').exists())
 
     def test_beta_stays_with_the_holder_of_manage(self):
         manager = _client(self.manager)
@@ -597,6 +624,19 @@ class P6MigrationStopsOnDuplicatesTest(_NoNetwork):
         self.assertEqual(operations[0].code.__name__, 'refuse_duplicate_active_rucs')
 
 
+def _another_backend_waits_on_an_advisory_lock(timeout=60) -> bool:
+    """Whether another session of THIS database is seen queued on an advisory lock within `timeout` seconds."""
+    deadline = time.monotonic() + timeout
+    with connection.cursor() as cursor:
+        while time.monotonic() < deadline:
+            cursor.execute("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                           "AND pid <> pg_backend_pid() AND wait_event_type = 'Lock' AND wait_event = 'advisory'")
+            if cursor.fetchone()[0]:
+                return True
+            time.sleep(0.05)                          # a polling interval; the answer does not depend on it
+    return False
+
+
 @override_settings(**BASE_SETTINGS)
 class TwoClaimsOfOneRucAtOnceTest(TransactionTestCase):
     """P6 under concurrency: two companies take the same RUC at the same instant; the lock lets exactly one."""
@@ -610,15 +650,18 @@ class TwoClaimsOfOneRucAtOnceTest(TransactionTestCase):
 
     def test_one_wins_the_other_is_refused(self):
         start = threading.Barrier(2)
-        outcomes = []
+        outcomes, saw_the_other_waiting = [], []
 
         def claim(company):
             try:
-                start.wait(5)
+                start.wait(30)
                 with transaction.atomic():
                     problem = fiscal_credentials.claim_ruc_problem(company, tax_id=RUC_B, is_active=True)
                     if not problem:
-                        time.sleep(0.4)           # without the lock, the other one would check right here
+                        # A handshake with the database, not a sleep: write only once the OTHER claim is seen
+                        # queued on the RUC lock. Without the lock it never queues (it passes the check as well),
+                        # this returns False and both write, which the assertions below catch.
+                        saw_the_other_waiting.append(_another_backend_waits_on_an_advisory_lock())
                         Company.objects.filter(pk=company.pk).update(tax_id=RUC_B)
                 outcomes.append(problem or 'ok')
             except Exception as exc:  # noqa: BLE001 — the test reads it
@@ -630,7 +673,8 @@ class TwoClaimsOfOneRucAtOnceTest(TransactionTestCase):
         for thread in threads:
             thread.start()
         for thread in threads:
-            thread.join(30)
+            thread.join(120)
+        self.assertEqual(saw_the_other_waiting, [True], 'the second claim did not queue on the RUC lock')
         self.assertEqual(sorted(outcomes), sorted(['ok', fiscal_credentials.RUC_UNAVAILABLE]), outcomes)
         self.assertEqual(Company.objects.filter(tax_id=RUC_B, is_active=True).count(), 1)
 
@@ -638,7 +682,7 @@ class TwoClaimsOfOneRucAtOnceTest(TransactionTestCase):
         """The company lock is FOR NO KEY UPDATE: an insert that references the company does not wait on it."""
         from store.models import Branch
 
-        held, released = threading.Event(), threading.Event()
+        held, inserted = threading.Event(), threading.Event()
         finished_while_held = []
 
         def credential_operation():
@@ -646,18 +690,17 @@ class TwoClaimsOfOneRucAtOnceTest(TransactionTestCase):
                 with transaction.atomic():
                     fiscal_credentials.claim_ruc_problem(self.x, tax_id=RUC_B, is_active=True)
                     held.set()
-                    time.sleep(8)                     # far longer than an insert, even on a loaded server
-                    released.set()
+                    # Keeps the lock until the insert says it is done; a blocked insert never says so.
+                    finished_while_held.append(inserted.wait(60))
             finally:
                 connection.close()
 
         def insert_referencing_the_company():
             try:
-                held.wait(30)
+                held.wait(60)
                 with transaction.atomic():
                     Branch.objects.create(company=self.x, name='Mientras tanto', is_active=True)
-                # Ordering, not wall-clock time: the insert finished while the lock was still held.
-                finished_while_held.append(not released.is_set())
+                inserted.set()
             finally:
                 connection.close()
 
@@ -665,7 +708,7 @@ class TwoClaimsOfOneRucAtOnceTest(TransactionTestCase):
         for thread in threads:
             thread.start()
         for thread in threads:
-            thread.join(60)
+            thread.join(120)
         self.assertEqual(finished_while_held, [True], 'the insert waited for the credential lock')
 
     def test_a_claim_outside_a_transaction_is_a_programming_error(self):
@@ -832,12 +875,15 @@ class SealingAndParsingTest(_NoNetwork):
 
 @override_settings(**BASE_SETTINGS)
 class P6EverywhereTest(_NoNetwork):
-    def test_a_ruc_with_spaces_is_the_same_ruc(self):
-        """Review #9: compared trimmed, as the 0201 audit compares them."""
-        Company.objects.filter(pk=self.a.pk).update(tax_id=f' {RUC_A} ')
-        with transaction.atomic():
-            self.assertEqual(fiscal_credentials.claim_ruc_problem(self.b, tax_id=RUC_A, is_active=True),
-                             fiscal_credentials.RUC_UNAVAILABLE)
+    def test_a_ruc_with_surrounding_whitespace_is_the_same_ruc(self):
+        """Review #9 and re-review (d): spaces, tabs and newlines, as Python's strip() in the 0201 audit."""
+        for stored in (f' {RUC_A} ', f'\t{RUC_A}\n', f'\r\n {RUC_A}\t '):
+            with self.subTest(stored=repr(stored)):
+                Company.objects.filter(pk=self.a.pk).update(tax_id=stored)
+                self.assertTrue(fiscal_credentials.ruc_taken(self.b, RUC_A))
+                with transaction.atomic():
+                    self.assertEqual(fiscal_credentials.claim_ruc_problem(self.b, tax_id=f'\t{RUC_A} ', is_active=True),
+                                     fiscal_credentials.RUC_UNAVAILABLE)
 
     def test_the_django_admin_cannot_take_a_ruc_in_use(self):
         """Review #8."""
@@ -1023,12 +1069,13 @@ class ActivationAgainstIssuingTest(TransactionTestCase):
                                                   version=draft.row_version)['ok'])
         draft.refresh_from_db()
         order = self.gate.order()
-        held, released, finished_while_held, outcomes = threading.Event(), threading.Event(), [], []
+        held, issued, finished_while_held, outcomes = threading.Event(), threading.Event(), [], []
 
         def slow_local_problems(*args, **kwargs):
+            # Inside the activation, with every lock it takes held: wait for the invoice to be written. If issuing
+            # were blocked by these locks it would never say so, and this records False.
             held.set()
-            time.sleep(8)                             # the activation holds every lock it takes meanwhile
-            released.set()
+            finished_while_held.append(issued.wait(60))
             return []
 
         def activation():
@@ -1043,10 +1090,10 @@ class ActivationAgainstIssuingTest(TransactionTestCase):
 
         def issuing():
             try:
-                held.wait(30)
+                held.wait(60)
                 with transaction.atomic():
                     get_or_create_fiscal_document(order)
-                finished_while_held.append(not released.is_set())
+                issued.set()
             except Exception as exc:  # noqa: BLE001 — the test reads it
                 outcomes.append(repr(exc))
             finally:
@@ -1057,6 +1104,39 @@ class ActivationAgainstIssuingTest(TransactionTestCase):
             for thread in threads:
                 thread.start()
             for thread in threads:
-                thread.join(90)
+                thread.join(150)
         self.assertEqual(outcomes, ['activated'], (outcomes, [thread.is_alive() for thread in threads]))
         self.assertEqual(finished_while_held, [True], 'issuing waited for the activation')
+
+
+@override_settings(**installation_settings(**SWITCH_ON))
+class TheDjangoAdminAsksWhatThePanelAsksTest(_NoNetwork):
+    """Re-review (f): with the switch on, the installation's RUC is not moved from the Django admin either."""
+
+    def test_the_owner_of_the_installation_ruc_cannot_change_or_drop_it_there(self):
+        from django.contrib.admin.sites import AdminSite
+        from django.core.exceptions import PermissionDenied
+        from django.test import RequestFactory
+
+        from store.admin import CompanyAdmin, CompanyAdminForm
+
+        for new in ('20555555551', ''):
+            with self.subTest(new=new):
+                form = CompanyAdminForm(instance=Company.objects.get(pk=self.a.pk), data={
+                    'name': self.a.name, 'slug': self.a.slug, 'legal_name': self.a.legal_name, 'tax_id': new,
+                    'is_active': True})
+                self.assertFalse(form.is_valid())
+                self.assertIn('tax_id', form.errors)
+                request = RequestFactory().post('/')
+                request.user = User.objects.filter(is_superuser=True).first() or User.objects.create_superuser(
+                    'admin_dj_g6f', 'djf@example.invalid', 'Pass123!')
+                company = Company.objects.get(pk=self.a.pk)
+                company.tax_id = new
+                with self.assertRaises(PermissionDenied):
+                    CompanyAdmin(Company, AdminSite()).save_model(request, company, form, change=True)
+                self.assertEqual(Company.objects.get(pk=self.a.pk).tax_id, RUC_A)
+        # Any other company's change that is not a claim of a RUC in use still goes through.
+        form = CompanyAdminForm(instance=Company.objects.get(pk=self.b.pk), data={
+            'name': self.b.name, 'slug': self.b.slug, 'legal_name': self.b.legal_name, 'tax_id': '20555555551',
+            'is_active': True})
+        self.assertTrue(form.is_valid(), form.errors)

@@ -85,14 +85,16 @@ class _Base(APIView):
         return (managed, None) if managed is not None else (None, error)
 
     @staticmethod
-    def credential_id(data) -> int | None:
-        """The id of the version on the caller's screen (with `version`, its row_version): required to decide."""
+    def credential_id(data):
+        """
+        The id of the version on the caller's screen (with `version`, its row_version), or `svc.NO_ID` when the
+        request named none. The SERVICE refuses a missing one, after deciding who may act at all: a non-master
+        asking about PRODUCTION hears 403 (and is audited) whether or not they named a version.
+        """
         raw = _version(data.get('id'))
         if raw is False:
             raise svc.CredentialError({'id': 'Tiene que ser un número entero.'})
-        if raw is None:
-            raise svc.Conflict('Falta la versión que tienes en pantalla. Vuelve a cargarla.')
-        return raw
+        return svc.NO_ID if raw is None else raw
 
     @staticmethod
     def version(data) -> int | None:

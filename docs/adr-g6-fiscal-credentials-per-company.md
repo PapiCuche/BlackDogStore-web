@@ -128,8 +128,8 @@ fiscal de Black Dog Store**. Se conserva por `issuer_problems` (apagado) y por e
 puede crear, editar, asignar ni reactivar un rol con esos códigos, **aunque los tenga** (`MASTER_GRANT_ONLY_CODES` en
 `capabilities.py`, comprobado en `tenancy.can_delegate_capabilities`, que guarda crear y editar un rol, asignarlo,
 reactivar un rol o una asignación, conceder un rol heredado y crear una invitación de personal). **Ninguna invitación
-de personal lleva esos códigos**, la cree quien la cree (también el MASTER): se niega al crearla y otra vez al
-aceptarla, con el rol tal como está entonces. Una invitación sobrevive a quien la envió (cualquiera con
+de personal lleva esos códigos**, la cree quien la cree (también el MASTER): se niega al crearla, al **reenviarla**
+(no sale un enlace que sólo podría fallar) y otra vez al aceptarla, con el rol tal como está en cada momento. Una invitación sobrevive a quien la envió (cualquiera con
 `memberships.manage` la reenvía, y su rol puede ganar códigos antes de aceptarse), así que no se confía en quién
 invitó. El MASTER concede el rol a la persona **ya dentro**, en un acto aparte. Desactivar a una persona retira sus asignaciones; reactivarla no las devuelve. Nunca se conceden solos: no están en ningún
 preset (`PRESET_ROLES`), en la matriz heredada (`LEGACY_ROLE_CAPABILITIES`) ni en `DEFAULT_ADMIN_CAPABILITY_CODES`.
@@ -301,9 +301,11 @@ versión activa). `reseal_all` (rotación de la clave raíz) sigue el mismo orde
 sus filas por `(empresa, pk)`.
 - «En uso» = otra empresa **activa** con ese RUC en su ficha, o **cualquier** otra empresa (activa o no) con una
   credencial activa de ese RUC. El RUC de una empresa desactivada queda libre cuando se revocan sus credenciales.
-- También el **admin de Django** (`CompanyAdmin`): el formulario lo comprueba y `save_model` lo vuelve a comprobar
-  bajo el bloqueo, con la escritura (si se adelantó otra, 403 sin escribir).
-- Los RUC se comparan **sin espacios** (`Trim`), igual que la auditoría de 0201.
+- También el **admin de Django** (`CompanyAdmin`): hace las mismas dos preguntas que el panel y la API de empresas
+  (`tax_id_change_problem`, que con el interruptor encendido no deja mover el RUC de la instalación, y P6). El
+  formulario las hace y `save_model` las repite bajo el bloqueo, con la escritura (403 sin escribir).
+- Los RUC se comparan sin espacios, tabuladores ni saltos de línea alrededor (en SQL con `REGEXP_REPLACE` y
+  `[[:space:]]`; `TRIM` sólo quita espacios), igual que `strip()` en la auditoría de 0201.
 - La negativa es **genérica** (`RUC_UNAVAILABLE`, código `ruc_unavailable`, 409 en la ficha y en empresas, error de
   campo `ruc` al activar, auditado como `fiscal_credential_activation_refused`): no nombra a la otra empresa, ni sus
   datos, ni repite el RUC.
@@ -340,7 +342,11 @@ de su RUC. Hay tres diferencias deliberadas, y ninguna emite con otra identidad:
    resolvieron y los firmantes se niegan si no es el del documento. Si la consola cambia de ambiente justo entre
    resolver las credenciales (antes de reservar el número) y crear el documento, la respuesta es **503 con el número
    ya reservado**. El documento queda creado y sin firmar; **el reintento firma ESE documento con ESE número** y no
-   crea otro (`SwitchOffDifferencesStayHarmlessTest`). Antes se habría firmado con las reglas del ambiente anterior.
+   crea otro (`SwitchOffDifferencesStayHarmlessTest`), **mientras el servidor siga en el ambiente nuevo**. Si la
+   consola vuelve al ambiente anterior, ese documento (del ambiente nuevo) sigue negado: no se firma en otro ambiente
+   (`refuse_signing_in_another_environment`), y queda sin firmar hasta que el servidor vuelva a su ambiente. Es lo
+   correcto: nunca se firma un comprobante con lo de otro ambiente. Antes se habría firmado con las reglas del
+   ambiente anterior.
 2. **P6 se aplica siempre**: tomar un RUC que usa otra empresa activa responde 409 `ruc_unavailable` con el
    interruptor encendido o apagado.
 3. **P1 se aplica siempre**: los códigos de credenciales sólo los concede el MASTER, y ninguna invitación los lleva.

@@ -31,7 +31,7 @@ import re
 
 from django.conf import settings
 from django.db import IntegrityError, connection, transaction
-from django.db.models.functions import Trim
+from django.db.models import F, Func, Value
 from django.utils import timezone
 
 from .models import AdminAuditLog, Company, FiscalCredential, FiscalCredentialStatus, FiscalEnvironment
@@ -190,6 +190,11 @@ def _lock_ruc(ruc: str) -> None:
         cursor.execute('SELECT pg_advisory_xact_lock(%s)', [int.from_bytes(digest, 'big', signed=True)])
 
 
+def _stripped(field):
+    """`field` without leading or trailing whitespace (POSIX class: space, tab, newline, CR, FF, VT)."""
+    return Func(F(field), Value(r'^[[:space:]]+|[[:space:]]+$'), Value(''), Value('g'), function='REGEXP_REPLACE')
+
+
 def ruc_taken(company, ruc) -> bool:
     """
     Whether `ruc` already belongs, in this installation, to ANOTHER company: an active one with it on
@@ -199,8 +204,10 @@ def ruc_taken(company, ruc) -> bool:
     if not ruc:
         return False
     pk = getattr(company, 'pk', None)
-    # Compared trimmed, as the 0201 audit compares them: ' 20…' and '20…' are the same RUC.
-    companies = Company.objects.annotate(trimmed_tax_id=Trim('tax_id')).filter(is_active=True, trimmed_tax_id=ruc)
+    # Compared without surrounding whitespace of ANY kind (spaces, tabs, newlines), as Python's `strip()` does in
+    # the 0201 audit and in `claim_ruc_problem`: SQL `TRIM` alone only drops spaces.
+    companies = Company.objects.annotate(trimmed_tax_id=_stripped('tax_id')).filter(is_active=True,
+                                                                                    trimmed_tax_id=ruc)
     running = FiscalCredential.objects.filter(status=ACTIVE, ruc=ruc)
     if pk is not None:
         companies = companies.exclude(pk=pk)
@@ -431,12 +438,19 @@ def save_draft(company, environment, *, actor, sol_user=None, secrets=None, vers
     return draft
 
 
+#: What the API passes when a request named no version: never the row, whatever `required` says.
+NO_ID = object()
+
+
 def _same_row(row, *, credential_id, version, required: bool) -> bool:
     """
     Whether `row` is the one the caller saw: its id AND its row_version. row_version alone is per row, so a
     newer row can reach the same number; the id tells them apart. `credential_id=None` is accepted only where
-    `required` is False (internal callers of activate and discard, which name the row_version).
+    `required` is False (internal callers of activate and discard, which name the row_version); `NO_ID` (an
+    API request that named none) never matches. Always asked AFTER `_master_only`.
     """
+    if credential_id is NO_ID:
+        return False
     if credential_id is None and not required:
         return version == row.row_version
     return credential_id == row.pk and version == row.row_version

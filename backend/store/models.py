@@ -12600,7 +12600,7 @@ class FiscalCredential(models.Model):
     anything else): the history keeps who, when and which certificate, never a key.
 
     WHAT IS NOT HERE: a secret in the clear. `sealed_secrets` is what the secret store sealed
-    for THIS row (its context names the company and `seal_id`), `secret_meta` says only
+    for THIS row (its context names the company, the environment and `seal_id`), `secret_meta` says only
     that each secret exists, since when and by whom, and the `certificate_*` columns are the
     certificate's public metadata.
 

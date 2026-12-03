@@ -250,6 +250,8 @@ def resend_invitation(invitation: StaffInvitation, *, ttl_days=None
     """
     if invitation.status != StaffInvitation.STATUS_PENDING:
         raise StaffError('Sólo se puede reenviar una invitación pendiente.')
+    # G6 P1: a link that could only fail on acceptance is not sent (the role gained master-only codes).
+    _refuse_master_only_role(invitation.role)
 
     raw = make_raw_token()
     invitation.token_hash = hash_token(raw)
