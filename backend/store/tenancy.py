@@ -46,6 +46,7 @@ from .capabilities import (
     ALL_CAPABILITY_CODES,
     ASSIGNABLE_CAPABILITY_CODES,
     DEFAULT_ADMIN_CAPABILITY_CODES,
+    MASTER_GRANT_ONLY_CODES,
 )
 from .models import Branch, Company, Membership, UserProfile
 
@@ -516,9 +517,15 @@ def can_delegate_capabilities(user, company, codes) -> bool:
     Anti-escalation rule: a company administrator may only delegate capabilities
     they themselves hold. Otherwise a limited admin could author a powerful role,
     assign it to themselves and escalate. A platform master is exempt.
+
+    `MASTER_GRANT_ONLY_CODES` (G6: the company's own SUNAT credentials) are never
+    delegated by anybody but the master, whatever the caller holds.
     """
     if is_platform_admin(user):
         return True
+    # G6 P1: the company's SUNAT credentials are granted by the master alone, to a person it designates.
+    if set(codes) & MASTER_GRANT_ONLY_CODES:
+        return False
     return set(codes) <= set(resolve_capabilities(user, company))
 
 

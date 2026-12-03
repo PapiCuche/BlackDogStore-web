@@ -33,7 +33,11 @@ function IntegrationsContent({ ctx }: { ctx: InternalContext }) {
               <Link href="/admin/settings/fiscal-series" className="font-medium text-foreground underline">
                 Series fiscales
               </Link>
-              .
+              ; la Clave SOL y el certificado propios de cada empresa, en{" "}
+              <Link href="/admin/settings/fiscal-credentials" className="font-medium text-foreground underline">
+                Credenciales SUNAT
+              </Link>
+              {" "}(la empresa elegida en el panel).
             </p>
             <IntegrationsConsole />
           </>

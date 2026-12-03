@@ -223,6 +223,11 @@ class AdminCompanyListView(APIView):
         # failure is silent and only shows up when someone tries to use it.
         try:
             with transaction.atomic():
+                # G6 P6: one RUC, one active company — checked under the lock, with the write.
+                problem = _ruc_claim_problem(None, ser.validated_data)
+                if problem:
+                    return Response({'detail': problem, 'code': 'ruc_unavailable'},
+                                    status=status.HTTP_409_CONFLICT)
                 company = ser.save()
                 provisioning = provision_company_access_defaults(
                     company, actor=request.user,
@@ -248,6 +253,15 @@ class AdminCompanyListView(APIView):
             company=company,
         )
         return Response(CompanySerializer(company).data, status=status.HTTP_201_CREATED)
+
+
+def _ruc_claim_problem(company, validated: dict) -> str:
+    """G6 P6: the company this write leaves (RUC and active flag) may not share its RUC. Inside the write's transaction."""
+    from .fiscal_credentials import claim_ruc_problem
+
+    tax_id = validated['tax_id'] if 'tax_id' in validated else getattr(company, 'tax_id', '')
+    is_active = validated['is_active'] if 'is_active' in validated else getattr(company, 'is_active', True)
+    return claim_ruc_problem(company, tax_id=tax_id, is_active=is_active)
 
 
 def _fiscal_issuer_problem(company, validated: dict) -> str:
@@ -303,7 +317,12 @@ class AdminCompanyDetailView(APIView):
         problem = _fiscal_issuer_problem(company, ser.validated_data)
         if problem:
             return Response({'detail': problem, 'code': 'fiscal_issuer_locked'}, status=status.HTTP_409_CONFLICT)
-        updated = ser.save()
+        with transaction.atomic():
+            # G6 P6: taking a RUC or coming back to life with one, under the lock, with the write.
+            problem = _ruc_claim_problem(company, ser.validated_data)
+            if problem:
+                return Response({'detail': problem, 'code': 'ruc_unavailable'}, status=status.HTTP_409_CONFLICT)
+            updated = ser.save()
 
         AdminAuditLog.log(
             actor=request.user,

@@ -16,6 +16,24 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
 - `docs/NEXT_ACTION.md`: decisiones P1–P7 de G6, ambiente explícito de C3b, caja móvil, pruebas obligatorias, orden
   R17 → R18 y GO separados; estado de #467, #476, #478 y #479; preguntas abiertas nuevas.
 
+## 2026-11-30 — SUNAT G6-1: credenciales SUNAT por empresa (PR abierto, sin fusionar ni desplegar)
+
+**Added**
+- `FiscalCredential` y migración `0201_fiscal_credential` (aditiva, con guarda de reversa).
+- `store/fiscal_credentials.py`, `store/fiscal_credential_views.py` y las rutas `admin/fiscal-credentials/…`.
+- Capacidades `sales.fiscal.credentials.view` y `sales.fiscal.credentials.manage` (concesión explícita).
+- Interruptor `FISCAL_COMPANY_CREDENTIALS_ENABLED` (apagado), en `settings.py`, `deploy/.env.production.example` y
+  `deploy/preflight.py`.
+- Comando `fiscal_credentials_from_installation` (ensayo por defecto; sólo crea un borrador).
+- Pantalla «Credenciales SUNAT» y su entrada de menú.
+- `docs/adr-g6-fiscal-credentials-per-company.md`.
+
+**Changed**
+- `fiscal_config.resolve_credentials` admite `environment=` y, con el interruptor encendido, resuelve por empresa;
+  apagado, sin cambios. `fiscal_preflight` sigue la misma resolución (`console_only` para la consola).
+- `tax_id_change_problem`: con el interruptor encendido, el RUC de la instalación no se asigna ni se quita.
+- `reseal_integration_secrets` vuelve a sellar también las credenciales por empresa.
+
 ## 2026-11-30 — Ops: R17 candidata `d9500293` ensayada (sin desplegar)
 
 **Ops**

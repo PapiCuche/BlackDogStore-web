@@ -23,6 +23,26 @@ documentación real, sin reemplazar su historial.
 - PR abiertos para R18 (ninguno fusionado): #476 C3b, #467 G5 (migración 0200), #478 G6-1 (migración 0201, interruptor
   apagado). Diseño G6-2 en #479 (no entra en R18).
 
+## 2026-11-30 — SUNAT G6-1 · credenciales SUNAT por empresa · PR abierto, sin fusionar ni desplegar · migración 0201
+
+Decisión del propietario D2. ADR: `docs/adr-g6-fiscal-credentials-per-company.md`. **PARCIAL**: la fase G6-1 está en
+rama, con el interruptor **apagado por defecto**; nada se activó, no se tocó producción, no se llamó a SUNAT y no se
+copió ninguna credencial real.
+- Modelo `FiscalCredential` (migración `0201_fiscal_credential`, aditiva; 0200 queda para #467): una fila por versión de
+  la identidad SUNAT de una empresa y ambiente, con la Clave SOL y el PKCS#12 sellados con `APP_CONFIG_ENCRYPTION_KEY`
+  y atados a su fila. Rotación con historial; una versión reemplazada o revocada pierde sus secretos (restricción de base
+  de datos). La reversa se niega mientras quede una credencial con secretos.
+- Interruptor de instalación `FISCAL_COMPANY_CREDENTIALS_ENABLED` (0). Apagado: `resolve_credentials` hace lo de
+  siempre. Encendido: cada empresa con su versión activa del ambiente (el del documento al enviar o consultar); las de la
+  instalación, sólo de respaldo para la única empresa activa con su RUC, y ese RUC no se asigna ni se quita.
+- Panel `/admin/settings/fiscal-credentials` y API `admin/fiscal-credentials/`: secretos sólo de escritura, usuario
+  enmascarado, comprobación local sin red, activar/revocar con texto, «Probar conexión con SUNAT» deshabilitado.
+  Capacidades de concesión explícita `sales.fiscal.credentials.view` y `.manage`; PRODUCCIÓN, sólo el MASTER y sólo para
+  la emisora de la consola. Auditoría de cada cambio y negativa.
+- `manage.py fiscal_credentials_from_installation`: ensayo por defecto; con `--apply --confirm "MIGRAR <RUC>"` crea sólo
+  un BORRADOR para la empresa dueña del RUC. `reseal_integration_secrets` también vuelve a sellar estas credenciales.
+- Release propia (no R17), con su SHA, kit y ensayo. Decisiones P1–P7 del propietario (2026-11-30) en el ADR §9.
+
 ## 2026-11-30 — R17 candidata `d9500293` ENSAYADA en prod-02 · sin migraciones · NO desplegada (espera «GO despliegue d950029 prod-02»)
 
 - Autorización del propietario (2026-11-30): compilar y ensayar R17 sobre copias aisladas; no autoriza desplegar.

@@ -757,7 +757,7 @@ def refuse_signing_in_another_environment(document: FiscalDocument) -> None:
 
 
 def sign_fiscal_document(document: FiscalDocument, *, key_pem: bytes,
-                         cert_pem: bytes) -> FiscalDocument:
+                         cert_pem: bytes, credentials_environment: str | None = None) -> FiscalDocument:
     """
     Genera el XML, lo firma y lo guarda. Valida contra el esquema antes de nada.
 
@@ -767,6 +767,9 @@ def sign_fiscal_document(document: FiscalDocument, *, key_pem: bytes,
     if document.signed_xml:
         return document
     refuse_signing_in_another_environment(document)
+    # G6: and only with credentials resolved for THIS document's environment.
+    from .fiscal_config import refuse_credentials_of_another_environment
+    refuse_credentials_of_another_environment(credentials_environment, document.environment)
 
     data = _order_to_invoice_data(document.order, document.series_ref,
                                   document.number)

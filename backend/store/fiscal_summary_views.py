@@ -155,7 +155,8 @@ class AdminFiscalSummaryListView(APIView):
             # las boletas vuelven a estar disponibles (revisión de #176).
             signed = generate_and_sign_daily_summaries(
                 company, reference_date, environment,
-                key_pem=credentials['key_pem'], cert_pem=credentials['cert_pem'])
+                key_pem=credentials['key_pem'], cert_pem=credentials['cert_pem'],
+                credentials_environment=credentials.get('environment'))
         except FiscalConfigError as exc:
             return Response(
                 {'detail': str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)

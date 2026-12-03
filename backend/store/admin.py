@@ -1,3 +1,4 @@
+from django import forms
 from django.contrib import admin
 from .models import (
     AccountToken, AdminAuditLog, Category, Product,
@@ -292,6 +293,46 @@ class BranchInline(admin.TabularInline):
     show_change_link = True
 
 
+class CompanyAdminForm(forms.ModelForm):
+    """G6 P6 in the Django admin too: a company never takes (or comes back to life with) a RUC another uses."""
+
+    class Meta:
+        model = Company
+        fields = '__all__'
+
+    def clean(self):
+        from django.db import transaction
+
+        from .fiscal_credentials import claim_ruc_problem
+
+        data = super().clean()
+        problem = _company_ruc_problem(self.instance if self.instance.pk else None,
+                                       tax_id=data.get('tax_id', ''), is_active=data.get('is_active', True))
+        if problem:
+            raise forms.ValidationError({'tax_id': problem})
+        return data
+
+
+def _company_ruc_problem(company, *, tax_id, is_active) -> str:
+    """
+    The same two questions the panel and the companies API ask before a company's RUC changes: C3/G6
+    (`tax_id_change_problem`: the issuer's and the installation's RUC are not moved) and P6 (`claim_ruc_problem`,
+    under the lock, inside the caller's transaction when it has one). `company` is None while being created;
+    otherwise it is read from the database, whatever the form already changed on the object.
+    """
+    from django.db import transaction
+
+    from .fiscal_config import tax_id_change_problem
+    from .fiscal_credentials import claim_ruc_problem
+
+    stored = Company.objects.get(pk=company.pk) if company is not None and company.pk else None
+    problem = tax_id_change_problem(stored, tax_id)
+    if problem:
+        return problem
+    with transaction.atomic():
+        return claim_ruc_problem(stored, tax_id=tax_id, is_active=is_active)
+
+
 @admin.register(Company)
 class CompanyAdmin(admin.ModelAdmin):
     """
@@ -304,6 +345,7 @@ class CompanyAdmin(admin.ModelAdmin):
     readonly_fields = ('created_at', 'updated_at')
     prepopulated_fields = {'slug': ('name',)}
     inlines = [BranchInline]
+    form = CompanyAdminForm
 
     def has_delete_permission(self, request, obj=None):
         # Never remove a tenant from the admin; deactivate it.
@@ -318,9 +360,17 @@ class CompanyAdmin(admin.ModelAdmin):
         every Company write anywhere (including migration 0015's historical
         model, and fixtures), which is both surprising and hard to test.
         """
+        from django.core.exceptions import PermissionDenied
+        from django.db import transaction
+
         from .company_provisioning import provision_company_access_defaults
 
-        super().save_model(request, obj, form, change)
+        with transaction.atomic():
+            # Again UNDER THE LOCK, with the write: the form's answer could have been overtaken.
+            problem = _company_ruc_problem(obj if change else None, tax_id=obj.tax_id, is_active=obj.is_active)
+            if problem:
+                raise PermissionDenied(problem)
+            super().save_model(request, obj, form, change)
         if not change:
             provision_company_access_defaults(obj, actor=request.user)
 
