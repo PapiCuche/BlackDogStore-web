@@ -3,6 +3,16 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-03 — Decisiones definitivas G6 + C3b registradas · R18 en preparación · nada fusionado ni desplegado
+
+- Decisiones del propietario (2026-11-30) P1–P7 de G6 y ambiente explícito de C3b, en `docs/NEXT_ACTION.md`.
+- Producción comprobada sólo con lecturas (2026-11-30 y 2026-12-03): R16 `fc8a9384` sana, esquema
+  `0199_trade_in_quote_print`, candado libre; imágenes `rc-d950029` de R17 presentes; R17 sigue esperando
+  «GO despliegue d950029 prod-02».
+- Auditoría de RUC (P6), sólo lectura (2026-11-30): una empresa con RUC, ningún duplicado.
+- PR abiertos para R18 (ninguno fusionado): #476 C3b, #467 G5 (migración 0200), #478 G6-1 (migración 0201, interruptor
+  apagado). Diseño G6-2 en #479 (no entra en R18).
+
 ## 2026-11-30 — SUNAT C3b, primera parte: guardas de ambiente · PR abierto, sin fusionar ni desplegar · sin migraciones
 
 Una venta de caja o una conversión de cotización no emite nunca un comprobante en un ambiente de SUNAT distinto del que
