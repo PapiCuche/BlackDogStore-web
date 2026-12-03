@@ -390,6 +390,14 @@ y no hay migraciones.
      candado porque hay emisiones en curso, el cambio no se aplica y responde 409 «Hay emisiones de comprobantes en
      curso… Reintenta», auditado como `integration_change_blocked`. Esperar en cola haría que PostgreSQL pusiera
      detrás a todas las ventas nuevas, de todas las empresas.
+   - Una **pausa de emergencia** que recibe ese 409 se reintenta de inmediato: se aplica en cuanto terminan las
+     emisiones en curso. Límite conocido: con ventas que se solapan sin hueco (siempre alguna con el candado
+     compartido), un cambio de consola puede no encontrarlo libre y negarse en cada intento; las ventas nunca se
+     detienen por él. Un candado por empresa (G6-2) lo acota.
+   - Las **notas de crédito y débito** se numeran bajo el mismo candado y releen allí la pausa, el apagado y el
+     ambiente (`issuing_paused`, `issuing_unavailable`, `environment_changed`).
+   - Si la consola **desaparece** mientras una emisión está en curso (revocada) y la emisión está apagada en la
+     configuración del servidor, la emisión se detiene (`issuing_unavailable`).
    - El candado es uno por instalación, como la consola (una Clave SOL). Cuando la consola sea por empresa (G6-2),
      tendrá que ser uno por empresa. En SQLite de desarrollo no hay candado.
    - Un documento que ya existe, o que otra petición crea a la vez (carrera de «uno vivo por venta»), de **otro**

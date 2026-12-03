@@ -346,6 +346,30 @@ describe('C3b — the conversion issues in the SUNAT environment the dialog show
     expect(screen.getByRole('checkbox', { name: /Confirmo la emisión REAL ante SUNAT/ })).not.toBeChecked();
   });
 
+  test('only the last re-read of the context counts: an earlier one answering late is ignored', async () => {
+    let lateAnswer: (value: Response) => void = () => undefined;
+    const late = new Promise<Response>((resolve) => { lateAnswer = resolve; });
+    const STALE = { ...PRODUCTION, receipt_options: [PRODUCTION.receipt_options[0], { ...PRODUCTION.receipt_options[1],
+      issuer: { legal_name: 'EMISOR VIEJO SAC', tax_id: '20999999991' }, series: { '3': 'B777' } }] };
+    const contexts: Promise<Response>[] = [late, Promise.resolve(reply(200, PRODUCTION))];
+    const converts = [
+      reply(409, { detail: 'Sin ambiente', code: 'environment_missing', environment: 'beta' }),
+      reply(409, { detail: 'Cambió', code: 'environment_changed', environment: 'production' }),
+    ];
+    send.mockImplementation(async (url: string) => (String(url).endsWith('/context/') ? contexts.shift() : converts.shift()));
+    render(<QuoteConvertDialog quote={detail()} context={FISCAL} onClose={jest.fn()} onConverted={jest.fn()} />);
+    chargeWith('boleta');
+    await screen.findByText(/No se indicó el ambiente de SUNAT y no se cobró nada/);
+    // The first re-read has not answered; the second refusal asks again and gets the fresh options.
+    fireEvent.click(screen.getByRole('button', { name: /Cobrar S\/ 100.00/ }));
+    await screen.findByText(/El ambiente de SUNAT cambió y no se cobró nada/);
+    expect(await screen.findByRole('checkbox', { name: /serie B001, a nombre de EMPRESA PRUEBA SAC/ })).toBeInTheDocument();
+    lateAnswer(reply(200, STALE));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.getByTestId('real-emission-confirm')).not.toHaveTextContent('EMISOR VIEJO SAC');
+    expect(screen.getByTestId('real-emission-confirm')).toHaveTextContent('serie B001');
+  });
+
   test('a 409 environment_missing or production_confirmation_required charges nothing and says why', async () => {
     route([
       reply(409, { detail: 'Sin ambiente', code: 'environment_missing', environment: 'beta' }),

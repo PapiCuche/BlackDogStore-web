@@ -69,6 +69,8 @@ export function QuoteConvertDialog({
   // C3b (re-review of #476): the receipt options read again after that 409 (branches, series, issuer of NOW).
   const [freshOptions, setFreshOptions] = useState<QuoteContext["receipt_options"] | null>(null);
   const open = useRef(true);
+  // Only the LAST re-read counts: an earlier one that answers late is ignored (re-review of #476).
+  const refreshes = useRef(0);
   useEffect(() => { open.current = true; return () => { open.current = false; }; }, []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -146,8 +148,12 @@ export function QuoteConvertDialog({
         setRealConfirmed(false);
         // Then the options of NOW (the till does the same); a failed read keeps the relabelled ones, without the
         // old issuer and series, so a real emission cannot be confirmed on stale data.
+        const asked = ++refreshes.current;
         void fetchQuoteContext().then((fresh) => {
-          if (open.current) { setFreshOptions(fresh.receipt_options); setRealConfirmed(false); }
+          if (open.current && asked === refreshes.current) {
+            setFreshOptions(fresh.receipt_options);
+            setRealConfirmed(false);
+          }
         }).catch(() => undefined);
         setError(environmentRefusalText(refusal.code, environment));
       } else setError(err instanceof Error ? err.message : "No se pudo convertir en venta.");
