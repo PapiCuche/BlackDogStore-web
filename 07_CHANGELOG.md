@@ -7,7 +7,8 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
 
 **Ops**
 - «GO despliegue d950029 prod-02»: despliegue 16:09–16:11 (Lima) `D_DONE fails=0`, R17POST `fails=0`. Sin migraciones.
-  Parte de pago fases 5c–8 en producción, sin capacidades concedidas ni cron de vencimiento.
+  Parte de pago fases 5c, 6 y 7 en producción (la fase 8 son pruebas y CI), sin capacidades concedidas ni cron de
+  vencimiento.
 
 ## 2026-12-03 — Docs: decisiones definitivas G6 + C3b
 

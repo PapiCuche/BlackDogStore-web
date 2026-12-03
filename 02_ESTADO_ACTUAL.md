@@ -5,9 +5,9 @@ documentación real, sin reemplazar su historial.
 
 ## 2026-12-03 — R17 `d9500293` DESPLEGADA en prod-02 · sin migraciones · R17POST sin fallos
 
-- GO del propietario: «GO despliegue d950029 prod-02» (2026-12-03). Ejecutor: Claude (sesión principal), bajo el candado.
-- Preflights repetidos antes de lanzar (16:02–16:03): `PREFLIGHT OK` y `ROLLBACK PREFLIGHT OK`.
-- Despliegue lanzado 16:09:00, fin 16:11:41: `D_DONE fails=0`. Backup previo `db-20261203-160939`. Plan de migración
+- GO del propietario: «GO despliegue d950029 prod-02» (2026-12-03). Ejecutor: Claude (sesión principal), bajo el candado (`LOCK_TAKEN`/`LOCK_RELEASED rc=0`).
+- Preflights repetidos antes de lanzar (16:01:55–16:03:44): `PREFLIGHT OK` y `ROLLBACK PREFLIGHT OK`.
+- Despliegue lanzado 16:09:00, fin 16:11:41: `D_DONE fails=0`. Backup previo `backups/db-20261203-160939.sql.gz`. Plan de migración
   vacío; esquema sigue en `0199_trade_in_quote_print`; postura fiscal igual (SUNAT producción apagado).
 - R17POST 16:12–16:19: `R17POST_DONE fails=0` (sondas R14–R17, simulación de stock 19/19, humo, escaneo, proveedores).
 - No concede capacidades de parte de pago ni instala el cron `expire_trade_in_quotes` (cada uno con su propio GO).

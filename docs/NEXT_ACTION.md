@@ -1,32 +1,32 @@
 # NEXT ACTION — 2026-12-03
 
-## PRODUCCIÓN (prod-02) — R17 `d9500293` desde 2026-12-03 16:11 (Lima), esquema `0199_trade_in_quote_print`; sana
+## PRODUCCIÓN (prod-02) — R17 `d9500293` desde 2026-12-03 16:09:49 (Lima, cambio de imágenes; despliegue terminado 16:11:41), esquema `0199_trade_in_quote_print`; sana
 Imágenes `rc-d950029` (backend `sha256:8093e588…`, frontend `sha256:4f8b0c13…`). Vuelta atrás sólo de código preparada
 hacia R16 `fc8a9384` (`release-fc8a938`, backend `4f43cc6d…`, frontend `fa156dfe…`) con
 `backups/release-r17/rollback_r17_code.sh`, lanzado desacoplado como dice `RUNBOOK-r17-prod02.md` (los QR impresos de
-parte de pago responderían 404 con R16; hoy no hay ninguno emitido). R17 no tiene migraciones: no hay vuelta atrás de
-esquema que hacer. La vuelta atrás de esquema 0199 de R16 sigue necesitando su propio GO
-(«GO vuelta atrás esquema 0199 prod-02»).
+parte de pago responderían 404 con R16; 0 emitidas al 2026-12-03 16:09). R17 no tiene migraciones: no hay vuelta atrás
+de esquema propia. La vuelta atrás del esquema 0199 (`rollback_r16_schema.sh`) borra los datos de parte de pago, exige
+volver antes al código de R15 y necesita su propio GO («GO vuelta atrás esquema 0199 prod-02»).
 
 ## R17 DESPLEGADA (2026-12-03) — «GO despliegue d950029 prod-02»
 Candidata `d9500293b051f07ff84b5a478de9903b01ab07bf` (parte de pago fases 5c, 6, 7 y 8; #469, #471–#474). Sin
 migraciones (esquema sigue en 0199), sin cambios en `deploy/`, compose ni archivos de compilación; 69 archivos.
 Autorización del propietario del 2026-11-30 para compilar y ensayar; GO de despliegue escrito por el propietario el
-2026-12-03. Ejecutor: Claude (sesión principal), bajo `backups/ops/prod_lock.sh`. Kit `backups/release-r17/`,
+2026-12-03. Ejecutor: Claude (sesión principal), bajo `backups/ops/prod_lock.sh` (`LOCK_TAKEN` y `LOCK_RELEASED rc=0` en el log). Kit `backups/release-r17/`,
 `RUNBOOK-r17-prod02.md`.
 
-| Paso | Hora (Lima, 2026-11-30) | Resultado |
+| Paso | Fecha y hora (Lima) | Resultado |
 |---|---|---|
-| Compilación `rc-d950029` | 13:08–13:10 | Bajo el candado; backend `sha256:8093e588…`, frontend `sha256:4f8b0c13…`; etiquetas de producción sin tocar. Ids fijados con `pin_r17.sh --from-docker` (69 archivos, diff de `deploy/` vacío) |
-| Ensayo | 13:11–13:42 | `R17_REHEARSAL_DONE fails=0`: plan de migración vacío con los dos códigos; 568 pruebas focales en la imagen OK; sondas R14–R17; simulación de stock 19/19; vuelta atrás de código a R16 en la misma copia; copia de identidad igual antes y después |
-| Preflights (sólo lectura) | 13:44–13:45 | `PREFLIGHT OK` y `ROLLBACK PREFLIGHT OK` (destino `release-fc8a938`) |
-| Preflights repetidos (sólo lectura, 2026-12-03) | 16:02–16:03 | Antes de lanzar: kit igual a su MANIFEST, candado libre, `PREFLIGHT OK` (plan vacío, `ROUTES_UNEXPECTED 0`) y `ROLLBACK PREFLIGHT OK` (0 cotizaciones emitidas). Logs `r17-preflight-20261203.log`, `r17-rollback-preflight-20261203.log` |
-| Despliegue (2026-12-03) | lanzado 16:09:00; cambio de imágenes 16:09:49, sanos ~12 s después; fin 16:11:41 | `D_DONE fails=0`, `D_END rc=0`. Backup previo `db-20261203-160939`. Plan de migración vacío; sólo backend y frontend recreados, sanos en ~12 s; huella de datos igual antes y después; postura fiscal igual (BETA=GO, producción=NO-GO por el interruptor apagado); `deploy/preflight.py` idéntico; 0 errores desde el cambio. 0 capacidades de parte de pago concedidas; cron `expire_trade_in_quotes` NO instalado; Caddy, CRM y crontab sin cambios. Log `backups/d-r17-go.log` |
-| R17POST (2026-12-03) | 16:12–16:19 | `R17POST_DONE fails=0`. Escrituras sólo en copias desechables: sondas R14, R15, R16 y R17 OK, simulación de stock 19/19, humo profundo, escaneo, listas de proveedor y comprobación cruzada OK; copia de identidad sin cambios. Producción después: HEAD `d9500293`, imágenes `rc-d950029`, esquema 0199, candado libre. Log `backups/release-r17/r17post-run.log` |
+| Compilación `rc-d950029` | 2026-11-30 13:08–13:10 | Bajo el candado; backend `sha256:8093e588…`, frontend `sha256:4f8b0c13…`; etiquetas de producción sin tocar. Ids fijados con `pin_r17.sh --from-docker` (69 archivos, diff de `deploy/` vacío) |
+| Ensayo | 2026-11-30 13:11–13:42 | `R17_REHEARSAL_DONE fails=0`: plan de migración vacío con los dos códigos; 568 pruebas focales en la imagen OK; sondas R14–R17; simulación de stock 19/19; vuelta atrás de código a R16 en la misma copia; copia de identidad igual antes y después |
+| Preflights (sólo lectura) | 2026-11-30 13:44–13:45 | `PREFLIGHT OK` y `ROLLBACK PREFLIGHT OK` (destino `release-fc8a938`) |
+| Preflights repetidos (sólo lectura) | 2026-12-03 16:01:55–16:03:44 | Antes de lanzar: kit igual a su MANIFEST, candado libre, `PREFLIGHT OK` (`migrate --plan` vacío, `makemigrations --check` sin cambios, `ROUTES_UNEXPECTED 0`, despliegue permitido por la ventana) y `ROLLBACK PREFLIGHT OK` (0/0 cotizaciones emitidas). Logs `r17-preflight-20261203.log`, `r17-rollback-preflight-20261203.log` |
+| Despliegue | 2026-12-03, lanzado 16:09:00; cambio de imágenes 16:09:49; fin 16:11:41 | `D_DONE fails=0`, `D_END rc=0`. Backup previo `backups/db-20261203-160939.sql.gz`. Plan de migración vacío; sólo backend y frontend recreados, sanos ~12 s después del cambio; huella de datos igual antes y después; postura fiscal igual (BETA=GO, producción=NO-GO como antes, con el interruptor apagado entre las causas); `deploy/preflight.py` idéntico; 0 errores desde el cambio. 0 capacidades de parte de pago concedidas; cron `expire_trade_in_quotes` NO instalado (0 líneas antes y después); `VERDICT edges unchanged (routing, caddy, crm, crontab)`. Log `backups/d-r17-go.log` |
+| R17POST | 2026-12-03 16:12–16:19 | `R17POST_DONE fails=0`. Escrituras sólo en copias desechables: sondas R14, R15, R16 y R17 OK, simulación de stock 19/19, humo profundo, escaneo, listas de proveedor y comprobación cruzada OK; copia de identidad sin cambios. `PRODUCTION UNCHANGED (… routing, Caddy, CRM, crontab, tags): yes`. Después: HEAD `d9500293`, imágenes `rc-d950029`, esquema 0199, candado libre. Log `backups/release-r17/r17post-run.log` |
 
 Cómo se lanzó: la sesión principal con `/tmp/d_deploy_r17.sh` desacoplado, en las ventanas :54–:58 o :09–:13
 (nunca :30–:50 ni 03:10–03:59). Vuelta atrás: sólo de código, `rollback_r17_code.sh` hacia R16 (los QR impresos de
-parte de pago responderían 404 con R16; `rollback_r17_code.sh --preflight` contó 0 emitidas el 2026-11-30 13:45). Después, R17POST (`r17post_driver.sh`). El despliegue no
+parte de pago responderían 404 con R16; `rollback_r17_code.sh --preflight` contó 0/0 emitidas el 2026-12-03 16:03 y GUARDS `issued_quotes=0/0` a las 16:09:32). Después, R17POST (`r17post_driver.sh`). El despliegue no
 concede capacidades de parte de pago ni instala el cron `expire_trade_in_quotes`: cada cosa con su propio GO.
 
 ## R16 DESPLEGADA (2026-11-29) — «GO despliegue fc8a938 prod-02»
@@ -91,8 +91,9 @@ Kit `backups/stockreal-preview-r16/` (acepta sólo R16 `fc8a9384`), ensayado el 
 kit. R17 se desplegó el 2026-12-03: el kit R16 ya no se puede usar; se readapta a R17 y se reensaya con archivos
 sintéticos antes de cualquier carga.
 
-## EN DESARROLLO (nada desplegado)
-- **Parte de pago fases 5c–8** (en `master`, candidata R17 `d9500293` ensayada; ver arriba):
+## EN DESARROLLO
+- **Parte de pago fases 5c–8** (desplegadas con R17 el 2026-12-03; la fase 8 son pruebas y CI; sin capacidades
+  concedidas ni cron; V1–V7 y D1–D12 abiertas):
   - Fase 6 (#469 `2766bb2b`): pantallas de tarifario, reglas y configuración.
   - Fase 5c (#471): página pública del QR (`/cotizacion-equipo/[token]`), sin importes, equipo, IMEI ni cliente.
   - Fase 7 (#472 `7c86a5db`): evaluación guiada en 5 pasos (`/admin/trade-in/assessments/new`) y cotizaciones de
@@ -140,7 +141,8 @@ sintéticos antes de cualquier carga.
 - **D3:** antes de fusionar C3b, pruebas de navegador (Chromium y WebKit): caja, conversión de cotización y «Emitir»
   con cambio de ambiente en los dos sentidos, 409 comprensible, reversión de la venta nueva, venta pagada intacta, sin
   correlativos duplicados, reintentos con la misma identidad fiscal, aislamiento entre empresas.
-- **D4:** R17 congelada en `d9500293`; #476 no se fusiona mientras R17 esté pendiente.
+- **D4:** R17 congelada en `d9500293`; #476 no se fusiona mientras R17 esté pendiente. Cumplida: R17 desplegada el
+  2026-12-03.
 - **D5:** después de R17: C3b y G6 en la candidata R18 con revisión, CI, ensayo, preflight y vuelta atrás; SUNAT
   producción sigue sin activar.
 
@@ -188,7 +190,7 @@ sintéticos antes de cualquier carga.
 - **GO separados**, ninguno sustituye a otro: despliegue; migración de secretos; interruptor G6; activación SUNAT
   producción; interruptor productivo SUNAT; emisión de comprobantes reales.
 
-## PREGUNTAS ABIERTAS PARA EL PROPIETARIO (ninguna bloquea R17)
+## PREGUNTAS ABIERTAS PARA EL PROPIETARIO (ninguna bloquea R18)
 - C3b (#476): la confirmación expresa en PRODUCCIÓN (decidida para toda emisión nueva) se aplica en caja y
   conversión de cotización con una casilla que deja «Cobrar» desactivado hasta marcarla, igual que en «Emitir».
   ¿Basta esa forma (casilla), o se prefiere escribir un texto como en la consola?
