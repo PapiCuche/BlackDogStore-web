@@ -1,4 +1,4 @@
-# NEXT ACTION — 2026-11-30
+# NEXT ACTION — 2026-12-03
 
 ## PRODUCCIÓN (prod-02) — R16 `fc8a9384` desde 2026-11-29 09:11 (Lima), esquema `0199_trade_in_quote_print`; sana
 Imágenes `release-fc8a938` (backend `4f43cc6d…`, frontend `fa156dfe…`). Vuelta atrás de código preparada hacia R15
@@ -90,12 +90,25 @@ kit. Si R17 se despliega antes de la carga, hay que readaptar el kit a R17 y ree
     de CI nuevo `e2e-trade-in.yml` (6 min en la ejecución de #473; corre en PR y en push a `master`
     que tocan `backend/**` o `frontend/app/**`).
   - Decisiones V1–V7 (ADR §13) y D1–D12 abiertas; sin ellas no hay liquidación real.
-- **SUNAT C3b, primera parte (#476, abierto, CI verde, revisado; no se fusiona mientras R17 esté pendiente, irá en
-  R18 — decisiones D4/D5 del propietario, 2026-11-30):**
-  caja, conversión de cotizaciones y «Emitir» fijan el ambiente; un cambio BETA↔PRODUCCIÓN a mitad responde 409 sin
-  escribir nada y queda auditado. Sin migraciones.
-- **SUNAT C3b, siguientes:** envío programado de facturas y Resumen Diario con alertas; #467 (G5; su migración necesita un número nuevo después de 0199, a coordinar con G6; #476 no la toca); G6 (credenciales
-  por empresa); `AddressTypeCode` (migración); releer las reglas de validación de SUNAT (xlsx del 26.08.2026, descargado a mano).
+- **Candidata R18 en preparación (nada fusionado; ninguno entra en R17; se fusionan después de desplegar R17 y su R17POST):**
+  - **#476 SUNAT C3b** (`8f96a0f6`, CI 10/10 verde; revisión independiente en curso): toda emisión nueva fija BETA o
+    PRODUCCIÓN; sin ambiente, 409 `environment_missing` también en BETA; en PRODUCCIÓN, casilla de confirmación de
+    emisión real en caja, conversión de cotización y «Emitir»; el ambiente se vuelve a leer con la serie bloqueada
+    dentro de la transacción que reserva el número (cerraba una ventana real, reproducida con dos conexiones). Caja
+    móvil v1: notas internas sí; boleta o factura sin ambiente, no. Pruebas de navegador 6/6 en Chromium y WebKit.
+    Sin migraciones.
+  - **#467 SUNAT G5** (migración renumerada a `0200_fiscal_submission_unknown`, sobre `0199_trade_in_quote_print`;
+    CI verde en `1875fc9a`): revisión independiente sin bloqueos; sus correcciones (la migración pasa a ser sólo de
+    esquema y el marcado se hace con un comando después del cambio de imágenes; códigos SUNAT 1032/1033 a
+    consulta; botón «Consultar constancia en SUNAT») están en curso.
+  - **#478 SUNAT G6-1** (migración `0201_fiscal_credential`, interruptor `FISCAL_COMPANY_CREDENTIALS_ENABLED`
+    apagado; `b0db5723`, CI verde): decisiones P1–P7 implementadas; revisión independiente sin bloqueos, sus
+    correcciones en curso. Cuando #467 se fusione, 0201 pasa a depender de 0200 y repite su guarda de vuelta atrás.
+  - **#479 ADR G6-2** (sólo diseño, no entra en R18): revisado y corregido; se fusiona cuando #476 y #478 publiquen
+    su versión final y se confirmen sus referencias.
+- **SUNAT C3b, siguientes:** envío programado de facturas y Resumen Diario con alertas; `AddressTypeCode`
+  (migración); releer las reglas de validación de SUNAT (xlsx); contrato de integración de la app móvil (después de
+  fusionar el backend).
 - **Cron horario `expire_trade_in_quotes`:** necesita su propio GO (`docs/despliegue-produccion.md` §6.1.3f).
 
 ## DECISIONES FISCALES DEL PROPIETARIO (2026-11-30) — C3b y plan R18
@@ -115,7 +128,53 @@ kit. Si R17 se despliega antes de la carga, hay que readaptar el kit a R17 y ree
 - **D5:** después de R17: C3b y G6 en la candidata R18 con revisión, CI, ensayo, preflight y vuelta atrás; SUNAT
   producción sigue sin activar.
 
+## DECISIONES DEFINITIVAS DEL PROPIETARIO (2026-11-30) — G6, C3b y continuidad R17/R18
+- **P1 Gestión:** el MASTER gestiona las credenciales fiscales de las empresas y puede conceder una a una
+  `sales.fiscal.credentials.view` y `.manage` al responsable fiscal designado. Nunca automáticamente a roles, presets
+  ni administradores existentes. Aislamiento por empresa y capacidad explícita.
+- **P2 Producción:** en G6-1 sólo el MASTER activa, revoca o descarta credenciales de PRODUCCIÓN. La delegación con
+  aprobación reforzada y auditoría se diseña en G6-2. #478 no amplía permisos productivos.
+- **P3 Rotación:** al rotar se destruyen los secretos anteriores; se conservan historial, metadatos, huella y
+  responsables. Validar la versión nueva antes de rotar. Recuperación sólo por backup cifrado de acceso restringido,
+  sin restauración automática ni secretos en la aplicación.
+- **P4 Migración de Black Dog Store:** no ahora. Orden: (1) desplegar R17; (2) integrar y ensayar R18 con G6-1;
+  (3) desplegar R18 con el interruptor nuevo apagado; (4) comprobar el flujo fiscal anterior; (5) diagnóstico de
+  credenciales y entorno; (6) migrar las credenciales actuales a un borrador de Black Dog Store; (7) validar ese
+  borrador; (8) GO específico para activar sus credenciales propias; (9) verificar que no cambian el RUC, el
+  certificado autorizado, las series ni la identidad fiscal de los documentos.
+- **P5 G6-2:** aprobada como fase aparte (interruptor, ambiente y pausa por empresa; estado y diagnóstico; series y
+  credenciales propias; concurrencia; auditoría; permisos; idempotencia), con interruptor global como defensa
+  adicional, ADR propio (#479) y pruebas multiempresa. No entra en la candidata R18 sin revisión, estimación y
+  ensayo nuevos.
+- **P6 RUC único:** dos empresas emisoras activas no pueden usar el mismo RUC en una instalación. Auditoría previa de
+  sólo lectura en prod-02 (2026-11-30): una empresa con RUC, ningún duplicado. Nunca modificar, fusionar ni
+  desactivar registros históricos automáticamente; validación transaccional y restricción de base de datos; errores
+  sin datos de la otra empresa.
+- **P7 Proveedor:** emisión directa SUNAT primero; PSE y OSE a futuro; se conserva la abstracción de proveedor; sin
+  adaptadores ficticios.
+- **C3b ambiente explícito:** toda emisión nueva fija BETA o PRODUCCIÓN; en BETA tampoco se asume; en PRODUCCIÓN,
+  confirmación expresa del ambiente y los datos fiscales; 409 si el ambiente cambia entre confirmación y emisión;
+  venta nueva rechazada se revierte entera; venta pagada se conserva y sólo se rechaza la emisión; nada duplicado.
+- **Caja móvil:** hasta adaptarla, notas internas según sus permisos; ningún comprobante sin ambiente confirmado; la
+  ausencia de ambiente nunca autoriza BETA; flujos no fiscales compatibles; errores claros y documentados. Contrato de
+  integración después de fusionar el backend, sin anticipar rutas ni campos no fusionados.
+- **Pruebas obligatorias** (E2E): caja con ambiente fijado; cambio concurrente en los dos sentidos; conversión de
+  cotización; emisión de pedido pagado; 409; reintentos idempotentes; falta de ambiente; notas internas móviles;
+  permisos fiscales; rotación y revocación; aislamiento por empresa; RUC duplicado; recuperación ante errores; panel
+  G6 en navegador de escritorio y móvil. Nunca con credenciales reales fuera de un procedimiento autorizado.
+- **Orden:** R17 congelada en `d9500293` → GO de despliegue → R17POST → #476 y #478 → migraciones 0200/0201 sin
+  ramas divergentes → pruebas, revisión y CI → candidata R18 con SHA, imágenes, backup, ensayo y vuelta atrás → GO de
+  despliegue R18 → después, activación controlada de credenciales propias y SUNAT real.
+- **GO separados**, ninguno sustituye a otro: despliegue; migración de secretos; interruptor G6; activación SUNAT
+  producción; interruptor productivo SUNAT; emisión de comprobantes reales.
+
 ## PREGUNTAS ABIERTAS PARA EL PROPIETARIO (ninguna bloquea R17)
+- C3b (#476): la casilla de confirmación de emisión real en PRODUCCIÓN se extendió de «Emitir» a la caja y a la
+  conversión de cotización (lectura más segura de «toda emisión nueva»). ¿Se mantiene?
+- G5 (#467): un documento con resultado incierto que SUNAT dice no tener (`not_available`) queda incierto; no hay
+  acción manual «confirmar que no llegó y permitir reenviar» (sería tratar lo incierto como rechazo). ¿Se diseña un
+  procedimiento con aprobación, o se resuelve fuera del sistema? En BETA no hay servicio de consulta.
+- G6-2 (#479): preguntas Q1–Q16 del ADR §19.
 - Escaneo: D-SCAN-2 (si el escaneo registra como entrada de compra) y la prueba en iPad o Android de que el teclado no
   aparece al escanear. D-SCAN-1, D-SCAN-3 y D-SCAN-4 están decididos (2026-11-27, `docs/adr-scan-to-stock.md` §5).
 - Selector: valores fijados por el texto de la lista, colores marcados a mano, piezas que nombran otro modelo, límite
