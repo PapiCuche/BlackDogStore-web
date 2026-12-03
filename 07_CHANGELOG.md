@@ -3,6 +3,12 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-03 — Docs: decisiones definitivas G6 + C3b
+
+**Docs**
+- `docs/NEXT_ACTION.md`: decisiones P1–P7 de G6, ambiente explícito de C3b, caja móvil, pruebas obligatorias, orden
+  R17 → R18 y GO separados; estado de #467, #476, #478 y #479; preguntas abiertas nuevas.
+
 ## 2026-11-30 — Ops: R17 candidata `d9500293` ensayada (sin desplegar)
 
 **Ops**
