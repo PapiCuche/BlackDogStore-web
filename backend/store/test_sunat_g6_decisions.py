@@ -1140,3 +1140,34 @@ class TheDjangoAdminAsksWhatThePanelAsksTest(_NoNetwork):
             'name': self.b.name, 'slug': self.b.slug, 'legal_name': self.b.legal_name, 'tax_id': '20555555551',
             'is_active': True})
         self.assertTrue(form.is_valid(), form.errors)
+
+
+class TheDiscardedCdrGuardTravelsWithTheChainTest(SimpleTestCase):
+    """0201 asks 0200's question on reverse, the same way, before dropping its table."""
+
+    def test_the_copy_refuses_like_the_original_and_names_this_node(self):
+        from django.db.models import Q
+
+        copy = import_module(MIGRATION).refuse_reverse_with_discarded_cdrs
+        original = import_module('store.migrations.0200_fiscal_submission_unknown').refuse_reverse_with_discarded_cdrs
+        for guard, node in ((copy, '0201'), (original, '0200')):
+            with self.subTest(node=node):
+                apps = mock.Mock()
+                model = apps.get_model.return_value
+                model.objects.filter.return_value.count.return_value = 1
+                with self.assertRaises(RuntimeError) as caught:
+                    guard(apps, None)
+                self.assertIn(node, str(caught.exception))
+                apps.get_model.assert_called_once_with('store', 'FiscalSubmissionAttempt')
+                (condition,), _kwargs = model.objects.filter.call_args
+                self.assertEqual(condition, Q(discarded_cdr__isnull=False) | ~Q(discarded_cdr_sha256=''))
+                model.objects.filter.return_value.count.return_value = 0
+                self.assertIsNone(guard(apps, None))
+
+    def test_0201_is_the_one_leaf_and_depends_on_0200(self):
+        from django.db.migrations.loader import MigrationLoader
+
+        loader = MigrationLoader(None, ignore_no_migrations=True)
+        self.assertEqual([name for app, name in loader.graph.leaf_nodes() if app == 'store'], ['0201_fiscal_credential'])
+        self.assertIn(('store', '0200_fiscal_submission_unknown'),
+                      loader.disk_migrations[('store', '0201_fiscal_credential')].dependencies)

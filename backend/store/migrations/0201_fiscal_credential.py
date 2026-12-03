@@ -5,22 +5,15 @@ Schema, additive: the table `store_fiscalcredential` and its constraints. No dat
 integrations console or from the `FISCAL_*` variables (that is `manage.py fiscal_credentials_from_installation`, a
 manual procedure with its own GO). With `FISCAL_COMPANY_CREDENTIALS_ENABLED` off (the default) nothing reads it.
 
-NUMBERED 0201, NOT 0200: 0200 is RESERVED for #467 (G5, `0200_fiscal_submission_unknown`, which depends on
-`0199_trade_in_quote_print`). Master has no 0200 yet, so this node depends on 0199 for now. WHEN #467 MERGES FIRST,
-this branch takes it with `git merge origin/master` and re-points the dependency below to
-`('store', '0200_fiscal_submission_unknown')`, so the graph keeps ONE leaf (`makemigrations --check` and
-`test_migration_reverse_guards` catch two). If this one merges first, #467 re-points 0200 to 0201 instead.
+DEPENDS ON 0200 (#467, G5, `0200_fiscal_submission_unknown`), so the store graph keeps ONE leaf: this node. It was
+written on 0199 while #467 was open and re-pointed when #467 reached master.
 
-AT RE-POINT TIME (review of #478): once 0201 depends on 0200, a reverse to 0199 runs 0201's reverse (dropping
-`store_fiscalcredential`) BEFORE it reaches 0200's own guard `refuse_reverse_with_discarded_cdrs`, so a refusal
-there would leave the chain half reversed. The same commit that re-points therefore:
-  1. copies 0200's `refuse_reverse_with_discarded_cdrs` into this file and adds
-     `RunPython(noop, refuse_reverse_with_discarded_cdrs)` right BEFORE this node's own guard (so on reverse it runs
-     after the quote/trade-in guards and before anything is dropped);
-  2. merges `NODES` / `TRADE_IN_NODES` of `test_migration_reverse_guards.py` (both 0200 and 0201);
-  3. relies on `test_sunat_g6_decisions.SubmissionUnknownGuardTest`, which turns on by itself as soon as 0200 is in
-     the graph and asserts that every node depending on 0200 carries that guard ahead of any schema operation's
-     reverse.
+0200's REVERSE GUARD, CARRIED HERE TOO (review of #478). A reverse to 0199 undoes this node first (dropping
+`store_fiscalcredential`) and only then reaches 0200, whose reverse refuses while a discarded CDR is kept as
+evidence. Refused there, the chain would stop half reversed: the credentials table already gone. So this node runs
+the same question (`refuse_reverse_with_discarded_cdrs`, its 0200 copy) on reverse BEFORE undoing anything of its
+own: right before its own guard in the list, which on reverse runs after the quote and trade-in guards and before the
+table is dropped. `test_sunat_g6_decisions.SubmissionUnknownGuardTest` pins it on every node that depends on 0200.
 
 P6 — ONE RUC, ONE ACTIVE ISSUING COMPANY (owner, 2026-11-30). Before anything else this node AUDITS the companies:
 two active companies with the same non-blank RUC stop it (`refuse_duplicate_active_rucs`), with a message that names
@@ -107,6 +100,20 @@ def refuse_reverse_with_fiscal_credentials(apps, schema_editor):
             '(docs/adr-g6-fiscal-credentials-per-company.md §8).')
 
 
+def refuse_reverse_with_discarded_cdrs(apps, schema_editor):
+    """Reverse guard of the chain (0200), asked here before this node drops anything: see 0200_fiscal_submission_unknown."""
+    from django.db.models import Q
+
+    FiscalSubmissionAttempt = apps.get_model('store', 'FiscalSubmissionAttempt')
+    kept = FiscalSubmissionAttempt.objects.filter(
+        Q(discarded_cdr__isnull=False) | ~Q(discarded_cdr_sha256='')).count()
+    if kept:
+        raise RuntimeError(
+            f'0201: hay {kept} CDR descartado(s) guardado(s) como evidencia en store_fiscalsubmissionattempt; la '
+            'reversa de 0200 los perdería. Vuelva atrás sólo con el código (la versión anterior ignora las columnas) o '
+            'expórtelos antes (docs/despliegue-produccion.md §6.1.3h).')
+
+
 def refuse_reverse_with_trade_in_tickets(apps, schema_editor):
     """Reverse guard of the chain (0199): see 0199_trade_in_quote_print."""
     PrintJob = apps.get_model('store', 'PrintJob')
@@ -132,8 +139,7 @@ def refuse_reverse_with_quote_tickets(apps, schema_editor):
 class Migration(migrations.Migration):
 
     dependencies = [
-        # Re-point to ('store', '0200_fiscal_submission_unknown') when #467 (G5) is on master: ONE leaf.
-        ('store', '0199_trade_in_quote_print'),
+        ('store', '0200_fiscal_submission_unknown'),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
@@ -181,6 +187,9 @@ class Migration(migrations.Migration):
             },
         ),
         migrations.RunPython(strip, migrations.RunPython.noop),
+        # 0200's guard, before anything of this node is undone (on reverse: after the two chain guards and this
+        # node's own, before the table is dropped).
+        migrations.RunPython(migrations.RunPython.noop, refuse_reverse_with_discarded_cdrs),
         # On reverse these run first, in this order: quote tickets, trade-in tickets, then the credentials.
         migrations.RunPython(migrations.RunPython.noop, refuse_reverse_with_fiscal_credentials),
         migrations.RunPython(migrations.RunPython.noop, refuse_reverse_with_trade_in_tickets),

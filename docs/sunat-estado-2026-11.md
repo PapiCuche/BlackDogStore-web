@@ -374,8 +374,8 @@ preguntas P1–P7 el 2026-11-30 (ADR §9).
   se detiene si ya hay duplicados (producción auditada el 2026-11-30: ninguno).
 - **Ambiente**: las credenciales se resuelven y se juzgan con UN solo ambiente (el del documento, o el del servidor
   leído una vez) y quien firma un comprobante, nota, resumen o baja se niega si no es el suyo.
-- **Numeración**: 0200 está reservado para #467 (G5). 0201 depende hoy de `0199_trade_in_quote_print`; si #467 se
-  fusiona antes, 0201 se re-apunta a 0200 (una sola hoja).
+- **Numeración**: 0201 depende de `0200_fiscal_submission_unknown` (#467, G5, ya en master) y es la única hoja; lleva
+  también la guarda de reversa de 0200, para que una vuelta atrás nunca quede a medias.
 - **Migración de Black Dog Store**: no ahora; orden de 9 pasos del propietario en el ADR §7.
 - **Modalidad (P7)**: SEE del contribuyente (envío directo); PSE/OSE quedan para el futuro, sin adaptadores falsos.
 

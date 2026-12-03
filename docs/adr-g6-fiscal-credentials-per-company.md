@@ -194,20 +194,23 @@ se toca en ningún paso.
 
 - **No entra en R17** (`d9500293`, congelada, sin migraciones). G6-1 va en una release propia (R18 o la que decida el
   propietario) con **su SHA, su kit y su ensayo**.
-- Migración `0201_fiscal_credential`: aditiva (tabla nueva, sin datos de credenciales). **0200 está reservado** para
-  #467 (G5, `0200_fiscal_submission_unknown`, que depende de `0199_trade_in_quote_print`). Mientras master no tenga
-  0200, 0201 depende de `0199_trade_in_quote_print`. **Si #467 se fusiona antes**, esta rama trae master con
-  `git merge origin/master` y re-apunta su dependencia a `('store', '0200_fiscal_submission_unknown')`, para dejar
-  **una sola hoja**; si ésta se fusiona antes, #467 re-apunta 0200 a 0201.
-- **Al re-apuntar a 0200** (revisión de #478): una reversa a 0199 desharía 0201 (borra `store_fiscalcredential`) antes
-  de llegar a la guarda de 0200 (`refuse_reverse_with_discarded_cdrs`); si ésta se negara, la cadena quedaría a medio
-  deshacer. Por eso, en el mismo commit que re-apunta: (1) se copia esa guarda en 0201, antes de su propia guarda (en
-  la reversa corre antes de borrar nada); (2) se fusionan `NODES`/`TRADE_IN_NODES` de `test_migration_reverse_guards`;
-  (3) `test_sunat_g6_decisions.SubmissionUnknownGuardTest`, hoy inerte, se enciende solo en cuanto 0200 está en el
-  grafo y exige la guarda en todo nodo que dependa de 0200.
+- Migración `0201_fiscal_credential`: aditiva (tabla nueva, sin datos de credenciales). **Depende de
+  `0200_fiscal_submission_unknown`** (#467, G5, fusionado en master `cc408a38`): se escribió sobre 0199 mientras #467
+  estaba abierto y se re-apuntó al fusionarse #467. El grafo de `store` tiene **una sola hoja**: 0201.
+- **La guarda de 0200 viaja también en 0201** (revisión de #478): una reversa a 0199 deshace 0201 (borra
+  `store_fiscalcredential`) antes de llegar a 0200, cuya reversa se niega mientras se guarde un CDR descartado como
+  evidencia; negada allí, la cadena quedaría a medio deshacer. Por eso 0201 hace la misma pregunta
+  (`refuse_reverse_with_discarded_cdrs`, su copia) **antes de deshacer nada propio**: en la lista va justo antes de su
+  propia guarda, así que en la reversa corre después de las guardas de cotizaciones y de parte de pago y antes de
+  borrar la tabla. `NODES`/`TRADE_IN_NODES` de `test_migration_reverse_guards` incluyen 0200 y 0201, y
+  `test_sunat_g6_decisions.SubmissionUnknownGuardTest` exige esa guarda en todo nodo que dependa de 0200.
+- **Ensayo de ida y vuelta** (2026-12-03, base desechable en PostgreSQL local): 0201 → 0199 → 0201 vacía, bien; con
+  una credencial con secretos, la reversa se niega en 0201 (su propia guarda); sin secretos pero con un CDR descartado
+  (bytes, o sólo su hash), se niega en 0201 con la copia de la guarda de 0200, **con la tabla de credenciales
+  intacta**; sin nada que proteger, vuelve a 0199 y avanza otra vez a 0201.
 - Orden de 0201: (1) **auditoría P6** `refuse_duplicate_active_rucs`, que se detiene si dos empresas activas comparten
-  RUC (§12); (2) la tabla con sus restricciones; (3) el ajuste de instalación nueva `strip` (§5); (4) las guardas de
-  reversa.
+  RUC (§12); (2) la tabla con sus restricciones; (3) el ajuste de instalación nueva `strip` (§5); (4) la guarda de 0200
+  (`refuse_reverse_with_discarded_cdrs`); (5) las guardas de reversa propia y de la cadena.
 - Termina con las guardas de reversa de la cadena (`refuse_reverse_with_trade_in_tickets`,
   `refuse_reverse_with_quote_tickets`) y una propia: **no se deshace mientras exista una credencial con secretos**
   (borrar la tabla destruiría credenciales); nombra el comando para revocarlas antes.
