@@ -76,7 +76,7 @@ class _Base(TestCase):
         return order
 
     def signed(self, order):
-        document, _ = get_or_create_fiscal_document(order)
+        document, _ = get_or_create_fiscal_document(order, expected_environment='beta')
         return sign_fiscal_document(document, key_pem=KEY, cert_pem=CERT)
 
     def accepted(self):
@@ -221,7 +221,7 @@ class TestPaymentNeverGetsAProductionDocumentTest(_Base):
         order = self.paid_with('test')
         with self.production():
             with self.assertRaisesMessage(FiscalError, 'pruebas'):
-                get_or_create_fiscal_document(order)
+                get_or_create_fiscal_document(order, expected_environment='beta')
         self.assertEqual(self.production_numbers(), 1)
         self.assertFalse(FiscalDocument.objects.filter(order=order).exists())
 
@@ -230,25 +230,25 @@ class TestPaymentNeverGetsAProductionDocumentTest(_Base):
         order = self.paid_with('')
         with self.production():
             with self.assertRaises(FiscalError):
-                get_or_create_fiscal_document(order)
+                get_or_create_fiscal_document(order, expected_environment='beta')
         self.assertEqual(self.production_numbers(), 1)
 
     def test_a_production_payment_gets_its_production_document(self):
         order = self.paid_with('production')
         with self.production():
-            document, created = get_or_create_fiscal_document(order)
+            document, created = get_or_create_fiscal_document(order, expected_environment='beta')
         self.assertTrue(created)
         self.assertEqual(document.environment, FiscalEnvironment.PRODUCTION)
 
     def test_a_till_sale_without_a_gateway_attempt_is_not_affected(self):
         order = self.order()
         with self.production():
-            document, _ = get_or_create_fiscal_document(order)
+            document, _ = get_or_create_fiscal_document(order, expected_environment='beta')
         self.assertEqual(document.environment, FiscalEnvironment.PRODUCTION)
 
     def test_in_beta_a_test_payment_still_gets_its_beta_document(self):
         order = self.paid_with('test')
-        document, created = get_or_create_fiscal_document(order)
+        document, created = get_or_create_fiscal_document(order, expected_environment='beta')
         self.assertTrue(created)
         self.assertEqual(document.environment, FiscalEnvironment.BETA)
 

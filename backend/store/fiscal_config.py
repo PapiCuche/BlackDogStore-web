@@ -163,6 +163,30 @@ def console_environment(public: dict | None) -> str:
     return FiscalEnvironment.PRODUCTION if word == FiscalEnvironment.PRODUCTION else FiscalEnvironment.BETA
 
 
+#: The SUNAT environment of the installation, held still while an emission reads it (C3b, review 2 of #476).
+_ENVIRONMENT_LOCK = 0x73756e31            # 'sun1'
+
+
+def lock_environment(*, exclusive: bool) -> None:
+    """
+    Hold the SUNAT environment still until this transaction ends.
+
+    A change of the console (activate, switch on or off, pause, revoke: `SunatProvider.lock_changes`) takes it
+    EXCLUSIVE; an emission takes it SHARED right before it reads the environment under the series lock and keeps it
+    until its transaction commits. So a switch waits for the emissions that already read the old environment, and an
+    emission that comes after a switch reads the new one. Emissions do not wait for each other.
+
+    PostgreSQL only. Elsewhere (the SQLite of a development machine) it does nothing, like the payments lock.
+    """
+    from django.db import connection
+
+    if connection.vendor != 'postgresql':
+        return
+    function = 'pg_advisory_xact_lock' if exclusive else 'pg_advisory_xact_lock_shared'
+    with connection.cursor() as cursor:
+        cursor.execute(f'SELECT {function}(%s)', [_ENVIRONMENT_LOCK])
+
+
 def intended_environment() -> str:
     """
     El ambiente que se QUIERE operar, sin comprobar si se puede.

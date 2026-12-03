@@ -89,6 +89,12 @@ class SunatProvider(Provider):
               help='La que protege el archivo .p12. Vacía si no tiene.'),
     )
 
+    def lock_changes(self) -> None:
+        """C3b: a change of the console waits for the emissions that already read the environment (and they for it)."""
+        from ... import fiscal_config
+
+        fiscal_config.lock_environment(exclusive=True)
+
     def mode(self, public, secrets):
         from ... import fiscal_config
 

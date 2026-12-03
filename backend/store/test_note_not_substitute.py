@@ -78,7 +78,7 @@ class CoverageBase(TestCase):
 
     def accepted_document(self, order):
         """A factura the fake SUNAT accepts — in BETA, the only environment this version operates."""
-        document, _ = get_or_create_fiscal_document(order)
+        document, _ = get_or_create_fiscal_document(order, expected_environment='beta')
         document = sign_fiscal_document(document, key_pem=KEY, cert_pem=CERT)
         document = submit_fiscal_document(document, _FakeProvider(_accepted()))
         self.assertTrue(document.is_accepted)
@@ -139,7 +139,7 @@ class CoverageStateTest(CoverageBase):
     @override_settings(**FISCAL_ON)
     def test_a_production_boleta_signed_but_not_reported_is_not_evidence(self):
         order = self.order()
-        document, _ = get_or_create_fiscal_document(order)
+        document, _ = get_or_create_fiscal_document(order, expected_environment='beta')
         sign_fiscal_document(document, key_pem=KEY, cert_pem=CERT)
         FiscalDocument.objects.filter(pk=document.pk).update(environment=FiscalEnvironment.PRODUCTION)
         self.assertEqual(receipt_coverage.coverage(order)['state'], 'pending')
@@ -391,7 +391,7 @@ class ExternalReceiptTest(CoverageBase):
 
     @override_settings(**FISCAL_ON)
     def test_a_number_the_system_issued_in_production_is_refused_a_beta_one_is_not(self):
-        document, _ = get_or_create_fiscal_document(self.order(receipt=Order.ReceiptType.FACTURA))
+        document, _ = get_or_create_fiscal_document(self.order(receipt=Order.ReceiptType.FACTURA), expected_environment='beta')
         same = dict(document_type=document.document_type, series=document.series, number=str(document.number))
         FiscalDocument.objects.filter(pk=document.pk).update(environment=FiscalEnvironment.PRODUCTION)
         response = self.register(**same)
@@ -528,7 +528,7 @@ class ReviewFindingsTest(CoverageBase):
         series = FiscalSeries.objects.get(company=self.company, document_type=FiscalDocumentType.RECEIPT)
         before = series.next_number
         with self.assertRaises(FiscalError) as caught:
-            get_or_create_fiscal_document(order)
+            get_or_create_fiscal_document(order, expected_environment='beta')
         self.assertIn('emitido fuera del sistema', str(caught.exception))
         series.refresh_from_db()
         self.assertEqual(series.next_number, before)              # no number spent
@@ -536,7 +536,7 @@ class ReviewFindingsTest(CoverageBase):
         # Voided, the system may issue again.
         from store.external_receipts import void
         void(row, 'Registrado por error en esta venta', actor=self.staff)
-        document, created = get_or_create_fiscal_document(order)
+        document, created = get_or_create_fiscal_document(order, expected_environment='beta')
         self.assertTrue(created)
 
     @override_settings(**FISCAL_ON)
@@ -544,7 +544,7 @@ class ReviewFindingsTest(CoverageBase):
         from store.external_receipts import ExternalReceiptError
 
         order = self.order()
-        document, _ = get_or_create_fiscal_document(order)
+        document, _ = get_or_create_fiscal_document(order, expected_environment='beta')
         sign_fiscal_document(document, key_pem=KEY, cert_pem=CERT)
         FiscalDocument.objects.filter(pk=document.pk).update(environment=FiscalEnvironment.PRODUCTION)
         with self.assertRaises(ExternalReceiptError) as caught:
@@ -575,7 +575,7 @@ class ReviewFindingsTest(CoverageBase):
         from store.models import FiscalDocumentStatus
 
         order = self.order()
-        document, _ = get_or_create_fiscal_document(order)
+        document, _ = get_or_create_fiscal_document(order, expected_environment='beta')
         FiscalDocument.objects.filter(pk=document.pk).update(
             environment=FiscalEnvironment.PRODUCTION, status=FiscalDocumentStatus.REJECTED)
         _external(order, self.staff)
@@ -589,7 +589,7 @@ class ReviewFindingsTest(CoverageBase):
     @override_settings(**FISCAL_ON)
     def test_a_beta_test_receipt_does_not_hide_the_external_one(self):
         order = self.order()
-        get_or_create_fiscal_document(order)              # BETA: a test, not a receipt
+        get_or_create_fiscal_document(order, expected_environment='beta')              # BETA: a test, not a receipt
         # Registered before the BETA document existed would be the same; here the
         # guard of the system issuance is not in the way because BETA came first.
         _external(order, self.staff)

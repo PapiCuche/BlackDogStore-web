@@ -122,21 +122,34 @@ class FiscalEnvironmentChanged(FiscalError):
         self.expected, self.current = expected, current
 
 
+class FiscalEnvironmentUnavailable(FiscalError):
+    """
+    C3b: the environment cannot be decided any more (production chosen and not usable) at the moment the number is
+    reserved. Nothing is issued, never in BETA instead: `environment_unavailable` (400 at the till, 503 in «Emitir»).
+    """
+
+
 def _environment_still(company, series: FiscalSeries, expected_environment: str | None) -> None:
     """
     C3b: the environment the server operates NOW is still the series' one. Raises `FiscalEnvironmentChanged`
-    (409 for the callers that know it) or, if it cannot be decided any more, `FiscalError`. Looked up on the
-    module, like `resolve_series`, so the pin and this check are decided by the same resolver.
+    (409 for the callers that know it) or, if it cannot be decided any more, `FiscalEnvironmentUnavailable`. Looked
+    up on the module, like `resolve_series`, so the pin and this check are decided by the same resolver.
     """
     from . import fiscal_config
 
     try:
         now = fiscal_config.resolve_environment(company)
     except fiscal_config.FiscalConfigError as exc:
-        raise FiscalError(str(exc)) from None
+        raise FiscalEnvironmentUnavailable(str(exc)) from None
     if now != series.environment:
         shown = environment_word(expected_environment) if expected_environment else series.environment
         raise FiscalEnvironmentChanged(shown, now)
+
+
+def _same_environment(document: FiscalDocument, expected_environment: str | None) -> None:
+    """C3b: an existing document is handed to a request that confirmed an environment only if it is of that one."""
+    if expected_environment is not None and document.environment != expected_environment:
+        raise FiscalEnvironmentChanged(environment_word(expected_environment), document.environment)
 
 
 def keep_unreadable_zip(model, pk, result) -> bool:
@@ -603,10 +616,15 @@ def _refuse_external_receipt(order: Order) -> None:
             f'Si ese registro es un error, anúlalo con su motivo antes de emitir otro.')
 
 
-def get_or_create_fiscal_document(order: Order, *, expected_environment: str | None = None
+def get_or_create_fiscal_document(order: Order, *, expected_environment: str | None
                                   ) -> tuple[FiscalDocument, bool]:
     """
     El comprobante de esta venta, creándolo si no existe. IDEMPOTENTE.
+
+    `expected_environment` es OBLIGATORIO y con nombre (C3b, decisión del propietario 2026-11-30): el ambiente de
+    SUNAT que se confirmó. Con él, un documento nuevo sale en ése o no sale, y uno que ya existe (o que otra petición
+    crea a la vez) de OTRO ambiente se niega con `FiscalEnvironmentChanged`: nunca se entrega bajo un clic que
+    confirmó otro ambiente. `None` dice «sólo el que ya existe» (firmar o reintentar): sin documento, no se crea.
 
     Dos clics en «Emitir» producen UN documento con UN correlativo. La
     restricción de base de datos es la que lo garantiza de verdad —la
@@ -638,6 +656,7 @@ def get_or_create_fiscal_document(order: Order, *, expected_environment: str | N
 
     existing = original_fiscal_documents(order).order_by('-pk').first()
     if existing is not None and existing.status != FiscalDocumentStatus.REJECTED:
+        _same_environment(existing, expected_environment)
         return existing, False
 
     if existing is not None:
@@ -657,6 +676,10 @@ def get_or_create_fiscal_document(order: Order, *, expected_environment: str | N
             f'y emita explícitamente: volver a pulsar «Emitir» gastaría otro '
             f'correlativo sin resolver la causa del rechazo.'
         )
+
+    if expected_environment is None:
+        # C3b: a NEW document is issued only in an environment somebody confirmed.
+        raise FiscalError('No se indicó el ambiente de SUNAT (BETA o PRODUCCIÓN): no se emite un comprobante nuevo.')
 
     # C3: en pausa no nace ningún comprobante NUEVO. Antes de la serie y del número.
     from .fiscal_config import FiscalConfigError as _PausedError, refuse_new_document_while_paused
@@ -712,6 +735,11 @@ def get_or_create_fiscal_document(order: Order, *, expected_environment: str | N
             # order lock that `external_receipts.register` also takes, and
             # before the number is reserved.
             _refuse_external_receipt(order)
+            # C3b (review 2 of #476): the environment is held still from the read below until this transaction
+            # (or the sale's, at the till) commits; a console change takes the same lock exclusively and waits.
+            from . import fiscal_config as _environment
+
+            _environment.lock_environment(exclusive=False)
             number = _reserve(series)
             # C3b (review of #476): the series' environment was compared OUTSIDE this transaction, before the
             # logo was copied. A console switched in that window would leave a number reserved, and a document
@@ -768,6 +796,8 @@ def get_or_create_fiscal_document(order: Order, *, expected_environment: str | N
             .order_by('-pk').first()
         )
         if existing is not None:
+            # C3b (review 2 of #476): the winner of the race may be of another environment than this click's.
+            _same_environment(existing, expected_environment)
             return existing, False
         raise
     return document, True

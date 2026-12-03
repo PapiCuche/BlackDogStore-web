@@ -382,10 +382,11 @@ def receipt_options(company, branches, actor):
 
         document_type = fiscal_services.RECEIPT_TYPE_TO_DOCUMENT_TYPE[value]
         allowed, code, reason = [], '', ''
+        series_by_branch = {}
         for branch in branches:
             try:
-                fiscal_config.resolve_series(
-                    company, branch=branch, document_type=document_type)
+                series_by_branch[str(branch.pk)] = fiscal_config.resolve_series(
+                    company, branch=branch, document_type=document_type).series
             except fiscal_config.FiscalConfigError:
                 if not code:
                     code, reason = _series_diagnosis(
@@ -395,9 +396,9 @@ def receipt_options(company, branches, actor):
 
         options.append({
             'value': value, 'label': label, 'branches': allowed, 'environment': environment,
-            # C3b: who issues, for the explicit confirmation of a real emission (only to who may issue, and only
-            # on an option that can be used).
-            **({'issuer': issuer} if allowed else {}),
+            # C3b: who issues and with which series in each branch, for the explicit confirmation of a real
+            # emission (D1: company, RUC, environment, type and series). Only to who may issue, only when usable.
+            **({'issuer': issuer, 'series': series_by_branch} if allowed else {}),
             'enabled': bool(allowed),
             'disabled_code': '' if allowed else (code or 'NO_SERIES_FOR_BRANCH'),
             'disabled_reason': '' if allowed else (
@@ -1534,6 +1535,13 @@ def create_pos_sale(
     existing = _existing_for_key(company, idempotency_key)
     if existing is not None:
         if existing.pos_request_fingerprint == fingerprint:
+            if receipt_type is not None:
+                # C3b (review 2 of #476): the sale answered again still needs the permission its receipt needs,
+                # like the first time (a key does not outlive the capability that charged it).
+                from .tenancy import has_capability
+                capability = 'sales.notes.manage' if receipt_type == 'sales_note' else 'sales.fiscal.issue'
+                if not has_capability(actor, company, capability):
+                    raise PosPermissionError('No tienes permiso para emitir este documento.')
             return existing, False
         raise PosIdempotencyConflict(existing)
 
@@ -1740,11 +1748,15 @@ def create_pos_sale(
         except (SalesNoteError, SequenceError) as exc:
             raise PosValidationError(str(exc)) from exc
     elif receipt_type is not None:
-        from .fiscal_services import get_or_create_fiscal_document, FiscalEnvironmentChanged, FiscalError
+        from .fiscal_services import (
+            FiscalEnvironmentChanged, FiscalEnvironmentUnavailable, FiscalError, get_or_create_fiscal_document,
+        )
         try:
             document, _ = get_or_create_fiscal_document(order, expected_environment=pinned_environment)
         except FiscalEnvironmentChanged as exc:
             raise PosEnvironmentChanged(exc.expected, exc.current) from None
+        except FiscalEnvironmentUnavailable as exc:
+            raise PosEnvironmentUnavailable(str(exc)) from None
         except FiscalError as exc:
             raise PosValidationError(str(exc)) from exc
 

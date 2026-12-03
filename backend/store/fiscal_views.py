@@ -32,7 +32,8 @@ from .fiscal_config import (
     FiscalConfigError, resolve_consult_provider, resolve_credentials, resolve_provider,
 )
 from .fiscal_services import (
-    FiscalEnvironmentChanged, FiscalError, FiscalSubmissionInProgress, FiscalSubmissionUncertain,
+    FiscalEnvironmentChanged, FiscalEnvironmentUnavailable, FiscalError, FiscalSubmissionInProgress,
+    FiscalSubmissionUncertain,
     get_or_create_fiscal_document, reconcile_fiscal_document, sign_fiscal_document,
     submission_uncertainty, submit_fiscal_document, original_fiscal_documents,
 )
@@ -338,6 +339,29 @@ class AdminOrderFiscalDocumentView(APIView):
         if error:
             return error
 
+        # Looked up on the module, like `resolve_series` inside the fiscal service: the pin and the series
+        # are decided by the same resolver (a by-name import would freeze another one under a test patch).
+        from . import fiscal_config
+
+        def environment_now():
+            try:
+                return fiscal_config.resolve_environment(company), None
+            except FiscalConfigError as exc:
+                audit_refusal(request, company, action='fiscal_issue_refused', reason='environment_unavailable',
+                              endpoint='order_fiscal_document', detail=str(exc), target_type='order',
+                              target_id=order.pk)
+                return None, Response({'detail': str(exc), 'code': 'environment_unavailable'},
+                                      status=status.HTTP_503_SERVICE_UNAVAILABLE)
+
+        # C3b (review 2 of #476): the environment on both sides of the credential check, like the till. The issuer
+        # checks run for the environment that is then pinned; a switch while they ran is a 409.
+        # TODO(G6, #478): once per-company credentials are merged, pin the environment the credentials were
+        # resolved for (`credentials['environment']`) instead of reading the console twice.
+        try:
+            before_credentials = fiscal_config.resolve_environment(company)
+        except FiscalConfigError:
+            before_credentials = None        # undecidable: the credential check below says why, or the read after
+
         # H-01: el interruptor y las credenciales, antes de reservar el número.
         credentials, refused = issuing_credentials(
             request, company, endpoint='order_fiscal_document', target_type='order', target_id=order.pk)
@@ -345,32 +369,28 @@ class AdminOrderFiscalDocumentView(APIView):
             return refused
 
         # C3b: the environment is PINNED here, after the credentials were vetted, and the document is issued
-        # in it or not at all: a console switched before the series is reserved is a 409, never a document in
+        # in it or not at all: a console switched before the number is reserved is a 409, never a document in
         # an environment nobody issued for.
-        # Looked up on the module, like `resolve_series` inside the fiscal service: the pin and the series
-        # are decided by the same resolver (a by-name import would freeze another one under a test patch).
-        from . import fiscal_config
-
-        try:
-            pinned = fiscal_config.resolve_environment(company)
-        except FiscalConfigError as exc:
-            audit_refusal(request, company, action='fiscal_issue_refused', reason='issuing_unavailable',
-                          endpoint='order_fiscal_document', detail=str(exc), target_type='order', target_id=order.pk)
-            return Response({'detail': str(exc), 'code': 'environment_unavailable'},
-                            status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        pinned, refused = environment_now()
+        if refused:
+            return refused
+        if pinned != before_credentials:
+            return _environment_refused(request, company, order, before_credentials or '', pinned)
         # D1 (owner, 2026-11-30): a NEW document is issued only in the environment the screen showed and, in
         # PRODUCTION, only with the explicit confirmation of a real emission. An existing one (signing it, a
         # retry) keeps its identity and asks nothing: it already has its environment and its number.
         data = request.data if isinstance(request.data, dict) else {}
         expected = data.get('expected_environment')
+        expected = None if expected in (None, '') else expected
         existing = (original_fiscal_documents(order).exclude(status=FiscalDocumentStatus.REJECTED)
                     .order_by('-pk').first())
-        if existing is not None and expected not in (None, '') and expected != existing.environment:
+        if existing is not None and expected is not None and expected != existing.environment:
             # The screen showed one environment and the sale already has a document of another (created meanwhile
-            # by somebody else): it is not signed under this person's click (review 2 of #476).
-            return _environment_refused(request, company, order, expected, existing.environment)
+            # by somebody else): it is not signed under this person's click. The 409 says what the server
+            # operates now, as every other one (review 2 of #476).
+            return _environment_refused(request, company, order, expected, pinned)
         if existing is None:
-            if expected in (None, ''):
+            if expected is None:
                 # C3b, owner decision 2026-11-30: a NEW document says which environment it was shown in, BETA too.
                 # Silence (an old tab, a client that does not send it) is never an authorization for BETA, nor
                 # «whatever the server operates» for a real receipt.
@@ -385,12 +405,25 @@ class AdminOrderFiscalDocumentView(APIView):
                                'emisión real antes de emitir.'),
                     'code': 'production_confirmation_required', 'environment': pinned,
                 }, status=status.HTTP_409_CONFLICT)
+        # A new document: in the pinned environment, and an existing one met meanwhile (another click, the
+        # one-live-per-order race) only if it is of that environment. An existing one seen here: itself, compared
+        # with what the screen said if it said something.
+        confirmed = pinned if existing is None else expected
         try:
-            document, created = get_or_create_fiscal_document(order, expected_environment=pinned)
+            document, created = get_or_create_fiscal_document(order, expected_environment=confirmed)
         except FiscalEnvironmentChanged as exc:
-            return _environment_refused(request, company, order, exc.expected, exc.current)
+            current, _ = environment_now()
+            return _environment_refused(request, company, order, exc.expected, current or exc.current)
+        except FiscalEnvironmentUnavailable as exc:
+            audit_refusal(request, company, action='fiscal_issue_refused', reason='environment_unavailable',
+                          endpoint='order_fiscal_document', detail=str(exc), target_type='order', target_id=order.pk)
+            return Response({'detail': str(exc), 'code': 'environment_unavailable'},
+                            status=status.HTTP_503_SERVICE_UNAVAILABLE)
         except FiscalError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        if confirmed is not None and document.environment != confirmed:
+            # Defence in depth: never sign, under this click, a document of an environment it did not confirm.
+            return _environment_refused(request, company, order, confirmed, document.environment)
 
         if created:
             AdminAuditLog.log(

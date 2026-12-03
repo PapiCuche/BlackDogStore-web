@@ -79,7 +79,7 @@ class EcommerceToPrinterTest(TestCase):
 
     def issue(self, order):
         """Lo que hace «Preparar» en el panel, con un certificado de pruebas."""
-        document, _created = get_or_create_fiscal_document(order)
+        document, _created = get_or_create_fiscal_document(order, expected_environment='beta')
         key, cert = self_signed_pem(ISSUER_RUC)
         return sign_fiscal_document(document, key_pem=key, cert_pem=cert)
 
@@ -199,7 +199,7 @@ class EcommerceToPrinterTest(TestCase):
                 order = Order.objects.get(pk=attempt.order_id)
                 self.assertFalse(order.paid)
                 with self.assertRaises(FiscalError):
-                    get_or_create_fiscal_document(order)
+                    get_or_create_fiscal_document(order, expected_environment='beta')
                 self.assertEqual(FiscalDocument.objects.count(), 0)
                 self.assertEqual(PrintJob.objects.count(), 0)
                 self.assertEqual(self.agent().run_once(), 'idle')

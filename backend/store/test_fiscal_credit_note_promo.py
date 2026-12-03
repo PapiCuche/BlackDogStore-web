@@ -101,7 +101,7 @@ class PromotedCreditNoteBase(TestCase):
         return order
 
     def issue(self, order, *, accept=True):
-        document, _ = get_or_create_fiscal_document(order)
+        document, _ = get_or_create_fiscal_document(order, expected_environment='beta')
         document = sign_fiscal_document(document, key_pem=self.key, cert_pem=self.cert)
         if accept:
             document = submit_fiscal_document(document, _FakeProvider(_accepted()))
