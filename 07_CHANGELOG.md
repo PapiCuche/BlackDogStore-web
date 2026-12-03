@@ -3,6 +3,12 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-03 — Ops: R17 `d9500293` desplegada en prod-02
+
+**Ops**
+- «GO despliegue d950029 prod-02»: despliegue 16:09–16:11 (Lima) `D_DONE fails=0`, R17POST `fails=0`. Sin migraciones.
+  Parte de pago fases 5c–8 en producción, sin capacidades concedidas ni cron de vencimiento.
+
 ## 2026-12-03 — Docs: decisiones definitivas G6 + C3b
 
 **Docs**
