@@ -189,6 +189,10 @@ def lock_environment(*, exclusive: bool) -> None:
       `FISCAL_ENVIRONMENT_LOCK_WAIT_SECONDS` (5 by default) and then raises `EnvironmentBusy`; the console answers
       409 «hay emisiones en curso, reintenta» and nothing changes.
 
+    KNOWN LIMITATION: with one key per installation, sales that overlap without pause (one always holding the shared
+    lock) can keep a console change from ever finding the lock free; it is refused each time and retried. Bounded
+    by design (sales never stall); a per-company key (G6-2) narrows it.
+
     PostgreSQL only. Elsewhere (the SQLite of a development machine) it does nothing, like the payments lock.
     """
     import time
@@ -209,7 +213,8 @@ def lock_environment(*, exclusive: bool) -> None:
             if time.monotonic() >= deadline:
                 raise EnvironmentBusy(
                     'Hay emisiones de comprobantes en curso: el cambio de la consola SUNAT no se aplicó. '
-                    'Reintenta en unos segundos.')
+                    'Reintenta en unos segundos; una pausa de emergencia, de inmediato: se aplica en cuanto '
+                    'terminen las emisiones en curso.')
             time.sleep(0.05)
 
 

@@ -150,13 +150,14 @@ def create_fiscal_note(original: FiscalDocument, *, note_type: str,
         tax = tax_amount
         total = taxable + tax
 
-    from .fiscal_config import FiscalConfigError, refuse_new_document_while_paused, resolve_note_series
-    try:
-        # C3: en pausa no nace ninguna nota nueva. Antes de la serie y del número.
-        refuse_new_document_while_paused()
-    except FiscalConfigError as exc:
-        raise FiscalError(str(exc)) from None
-    series = resolve_note_series(
+    from . import fiscal_config
+    from .fiscal_services import FiscalIssuingStopped, _environment_still, issuing_still_running
+
+    # C3: en pausa no nace ninguna nota nueva. Antes de la serie y del número (y otra vez bajo el candado).
+    if fiscal_config.new_documents_paused():
+        raise FiscalIssuingStopped(fiscal_config.PAUSED, code='issuing_paused')
+    had_console = fiscal_config._console_row() is not None
+    series = fiscal_config.resolve_note_series(
         original.company, branch=original.order.fulfillment_branch,
         note_type=note_type, original_type=original.document_type)
     if series.environment != original.environment:
@@ -168,7 +169,13 @@ def create_fiscal_note(original: FiscalDocument, *, note_type: str,
 
     try:
         with transaction.atomic():
+            # C3b (before merging #476): a note is numbered under the same environment lock as an invoice or a
+            # receipt. A pause or switch-off committed after the check above refuses here and nothing is reserved;
+            # a console switched to another environment meanwhile is `environment_changed`.
+            fiscal_config.lock_environment(exclusive=False)
+            issuing_still_running(had_console=had_console)
             number = _reserve(series)
+            _environment_still(original.company, series, None)
             note = FiscalDocument.objects.create(
                 order=original.order, company=original.company, series_ref=series,
                 document_type=note_type, series=series.series, number=number,

@@ -149,15 +149,20 @@ class FiscalIssuingStopped(FiscalError):
         self.code = code
 
 
-def issuing_still_running() -> None:
+def issuing_still_running(*, had_console: bool) -> None:
     """
     Raises `FiscalIssuingStopped` if the console was switched off or paused. Only the console can change while a
-    request runs: without a console row the server's settings decide, they were checked before and do not move.
+    request runs: without a console row the server's settings decide, they were checked before and do not move —
+    unless the console was there when the emission started and has DISAPPEARED (revoked) since: then the settings
+    decide again, and issuing off in them stops the emission (its absence is never read as «carry on»).
     """
     from . import fiscal_config
 
     active = fiscal_config._console_row()
     if active is None:
+        if had_console and not fiscal_config.fiscal_enabled():
+            raise FiscalIssuingStopped('La emisión electrónica no está habilitada en este servidor.',
+                                       code='issuing_unavailable')
         return
     if not active.enabled:
         raise FiscalIssuingStopped('La emisión electrónica no está habilitada en este servidor.',
@@ -723,6 +728,7 @@ def get_or_create_fiscal_document(order: Order, *, expected_environment: str | N
 
     if _console.new_documents_paused():
         raise FiscalIssuingStopped(_console.PAUSED, code='issuing_paused')
+    had_console = _console._console_row() is not None
 
     # LA SERIE LA ELIGE UN RESOLVER, no `order_by('pk').first()`.
     #
@@ -782,7 +788,7 @@ def get_or_create_fiscal_document(order: Order, *, expected_environment: str | N
             _environment.lock_environment(exclusive=False)
             # C3b (re-review of #476): a pause or a switch-off leaves the environment as it was, so it is checked
             # again here too: one that committed after the checks above refuses, and the reservation unwinds.
-            issuing_still_running()
+            issuing_still_running(had_console=had_console)
             number = _reserve(series)
             # C3b (review of #476): the series' environment was compared OUTSIDE this transaction, before the
             # logo was copied. A console switched in that window would leave a number reserved, and a document

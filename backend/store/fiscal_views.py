@@ -600,6 +600,22 @@ class _AdminFiscalNoteView(APIView):
                 reason_description=reason_description, request_key=request_key,
                 taxable_amount=taxable, tax_amount=tax,
             )
+        except FiscalIssuingStopped as exc:
+            # C3b: paused or switched off, also between the first check and the number (read under the lock).
+            audit_refusal(request, original.company, action='fiscal_issue_refused', reason=exc.code,
+                          endpoint='fiscal_note', target_type='fiscal_document', target_id=original.pk)
+            return Response({'detail': str(exc), 'code': exc.code},
+                            status=(status.HTTP_400_BAD_REQUEST if exc.code == 'issuing_paused'
+                                    else status.HTTP_503_SERVICE_UNAVAILABLE))
+        except FiscalEnvironmentChanged as exc:
+            audit_refusal(request, original.company, action='fiscal_issue_refused', reason='environment_changed',
+                          endpoint='fiscal_note', detail=f'{exc.expected} -> {exc.current}',
+                          target_type='fiscal_document', target_id=original.pk)
+            return Response({'detail': str(exc), 'code': 'environment_changed', 'environment': exc.current},
+                            status=status.HTTP_409_CONFLICT)
+        except FiscalEnvironmentUnavailable as exc:
+            return Response({'detail': str(exc), 'code': 'environment_unavailable'},
+                            status=status.HTTP_503_SERVICE_UNAVAILABLE)
         except FiscalError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         except FiscalConfigError as exc:

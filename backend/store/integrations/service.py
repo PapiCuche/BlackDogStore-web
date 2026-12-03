@@ -562,12 +562,17 @@ def _set_paused(provider, company, *, actor, paused: bool, request=None, payload
     """
     Stop taking anything NEW, at once — or take it again.
 
-    Pausing asks nothing and waits for nobody: no word, no guard, no call to a
-    third party. It cannot be refused because of what is in flight, because it
-    does not touch what is in flight: the configuration stays the one that
-    runs, so whatever was already open is still answered with it. It is the
-    thing a master can always do; switching off, revoking or replacing can then
-    wait for what is open to finish.
+    Pausing asks nothing: no word, no guard, no call to a third party. It does
+    not touch what is in flight: the configuration stays the one that runs, so
+    whatever was already open is still answered with it. It is the thing a
+    master can always do; switching off, revoking or replacing can then wait
+    for what is open to finish.
+
+    For SUNAT (C3b) it waits, at most `FISCAL_ENVIRONMENT_LOCK_WAIT_SECONDS`,
+    for the emissions that already read the console to commit, so none of them
+    numbers a document after the pause. If they do not finish in time it is
+    refused with 409 and nothing changes: an emergency pause is simply retried
+    (`lock_changes`, `fiscal_config.lock_environment`).
 
     Resuming is starting to take new operations again: it asks what activating
     asked (the word for production).

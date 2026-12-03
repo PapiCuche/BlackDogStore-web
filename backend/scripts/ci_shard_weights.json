@@ -70,6 +70,7 @@
   "store.test_sunat_c3b_review3.APauseOrASwitchOffInTheWindowIssuesNothingTest",
   "store.test_sunat_c3b_review3.TheConsoleDoesNotQueueBehindASlowSaleTest",
   "store.test_sunat_c3b_review3.TheTillAfterAPauseInTheWindowTest",
+  "store.test_sunat_c3b_review4.ANoteAfterAPauseInTheWindowTest",
   "store.test_supplier_offer_reimport_race.ApplyAgainstPaymentTest",
   "store.test_supplier_offer_reimport_race.TwoIdenticalAppliesTest",
   "store.test_supplier_offer_reimport_race.TwoMessageDatesTest",
