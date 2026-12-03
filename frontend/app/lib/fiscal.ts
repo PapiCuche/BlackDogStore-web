@@ -97,11 +97,15 @@ export async function fetchFiscalIssueContext(orderId: number): Promise<FiscalIs
 export class FiscalIssueRefused extends Error {
   code: string;
   environment: string;
-  constructor(message: string, code: string, environment: string) {
+  /** C3b: the sale already has a document of ANOTHER environment (its identifier and environment), if that is why. */
+  document: { id: number; identifier: string; environment: string } | null;
+  constructor(message: string, code: string, environment: string,
+    document: { id: number; identifier: string; environment: string } | null = null) {
     super(message);
     this.name = "FiscalIssueRefused";
     this.code = code;
     this.environment = environment;
+    this.document = document;
   }
 }
 
@@ -120,10 +124,14 @@ export async function issueFiscalDocument(
     confirm ? { method: "POST", body: JSON.stringify(confirm) } : { method: "POST" },
   );
   if (res.status === 409) {
-    const body = await res.json().catch(() => null) as { detail?: unknown; code?: unknown; environment?: unknown } | null;
+    const body = await res.json().catch(() => null) as {
+      detail?: unknown; code?: unknown; environment?: unknown;
+      document?: { id: number; identifier: string; environment: string } | null;
+    } | null;
     if (body && typeof body.code === "string") {
       throw new FiscalIssueRefused(
-        typeof body.detail === "string" ? body.detail : "No se emitió nada.", body.code, String(body.environment ?? ""));
+        typeof body.detail === "string" ? body.detail : "No se emitió nada.", body.code, String(body.environment ?? ""),
+        body.document && typeof body.document.identifier === "string" ? body.document : null);
     }
     throw new Error(typeof body?.detail === "string" ? body.detail : "No se pudo emitir la factura.");
   }

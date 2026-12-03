@@ -44,7 +44,7 @@ import { retryPrintJob } from "../../lib/printing-api";
 import { notifyStockChanged } from "../../../lib/stock-events";
 import Link from "next/link";
 import {
-  PosReceiptSelector, RealEmissionConfirm, isSelectable, needsRealEmissionConfirmation,
+  PosReceiptSelector, RealEmissionConfirm, isSelectable, needsRealEmissionConfirmation, realEmissionComplete,
 } from "./PosReceiptSelector";
 import { environmentRefusalText, freshReceiptOptions, relabelledOptions } from "../../lib/pos-environment";
 import { PosSaleSteps } from "./PosSaleSteps";
@@ -547,10 +547,12 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
   // C3b: the fiscal option on screen, and whether it would issue a REAL receipt (to be confirmed expressly).
   const chosenReceipt = (context?.receipt_options ?? []).find((o) => o.value === receiptType) ?? null;
   const needsRealConfirmation = needsRealEmissionConfirmation(chosenReceipt);
+  // Only a confirmation made with the issuer and the series on screen counts (re-review of #476).
+  const realConfirmedNow = realConfirmed && chosenReceipt !== null && realEmissionComplete(chosenReceipt, branch);
 
   async function charge() {
     if (charging || !lines.length || branch === null || !terms) return;
-    if (needsRealConfirmation && !realConfirmed) return;
+    if (needsRealConfirmation && !realConfirmedNow) return;
     const saleKey = keyRef.current;
     if (!saleKey) {
       setFeedback({
@@ -617,7 +619,7 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
           const shown = chosenReceipt?.environment;
           return receiptType !== "sales_note" && shown ? { expected_environment: shown } : {};
         })()),
-        ...(needsRealConfirmation ? { confirm_real_emission: realConfirmed } : {}),
+        ...(needsRealConfirmation ? { confirm_real_emission: realConfirmedNow } : {}),
         terms_confirmed: terms,
         coupon_code: couponCode.trim(),
         manual_discount_type: manualType,
@@ -1760,7 +1762,7 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
                 lines.length === 0 ||
                 branch === null ||
                 !terms ||
-                (needsRealConfirmation && !realConfirmed) ||
+                (needsRealConfirmation && !realConfirmedNow) ||
                 unitsMissing > 0 ||
                 unpriced > 0 ||
                 reasonsMissing > 0 ||

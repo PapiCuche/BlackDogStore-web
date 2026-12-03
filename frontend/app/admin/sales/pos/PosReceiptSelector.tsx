@@ -37,6 +37,11 @@ type ConfirmedOption = { label: string; issuer?: { legal_name: string; tax_id: s
  * The words of that confirmation (owner D1): the document and its series, the environment, and who issues it
  * (razón social and RUC). `branch` picks the series of the branch that sells.
  */
+/** Whether the confirmation has what D1 asks to show: issuer, RUC and the series of the selling branch. */
+export function realEmissionComplete(option: ConfirmedOption, branch?: number | null): boolean {
+  return Boolean(option.issuer?.legal_name && option.issuer.tax_id && branch != null && option.series?.[String(branch)]);
+}
+
 export function realEmissionText(option: ConfirmedOption, branch?: number | null): string {
   const noun = option.label.split(" · ")[0].toLowerCase();
   const series = branch != null ? option.series?.[String(branch)] : undefined;
@@ -51,12 +56,17 @@ export function RealEmissionConfirm({ option, branch, checked, onChange, disable
   option: ConfirmedOption; branch?: number | null;
   checked: boolean; onChange: (checked: boolean) => void; disabled?: boolean;
 }) {
+  const complete = realEmissionComplete(option, branch);
   return (
     <label data-testid="real-emission-confirm"
       className="flex items-start gap-2 rounded-lg border border-warning-border bg-warning-surface p-3 text-xs text-foreground">
-      <input type="checkbox" className="mt-0.5" checked={checked} disabled={disabled}
+      <input type="checkbox" className="mt-0.5" checked={checked && complete} disabled={disabled || !complete}
         onChange={(event) => onChange(event.target.checked)} />
-      <span>{realEmissionText(option, branch)}</span>
+      <span>
+        {complete
+          ? realEmissionText(option, branch)
+          : "Emisión REAL ante SUNAT (PRODUCCIÓN): faltan los datos del emisor o la serie para confirmarla. Espera a que se actualicen o vuelve a abrir la pantalla."}
+      </span>
     </label>
   );
 }
@@ -78,7 +88,13 @@ export function withEnvironment<T extends { value: string; label: string; enviro
 ): T {
   if (option.value === "sales_note") return option;
   const noun = option.label.split(" · ")[0];
-  return { ...option, environment, label: environment === "production" ? noun : `${noun} · BETA` };
+  const relabelled = { ...option, environment, label: environment === "production" ? noun : `${noun} · BETA` };
+  if (option.environment === environment) return relabelled;
+  // Another environment: the issuer and the series read for the old one are not this one's (re-review of #476).
+  // They are dropped until the fresh options arrive, so a real emission cannot be confirmed on stale data.
+  const { issuer: _issuer, series: _series, ...rest } = relabelled as T & { issuer?: unknown; series?: unknown };
+  void _issuer; void _series;
+  return rest as T;
 }
 
 /**

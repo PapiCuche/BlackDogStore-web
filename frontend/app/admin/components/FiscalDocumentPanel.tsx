@@ -112,9 +112,13 @@ export function FiscalDocumentPanel({ orderId, isPaid, receiptType, canIssue = f
         setConfirmed(false);
         setIssueContext(null);
         setContextTick((tick) => tick + 1);
-        setError(err.code === "environment_changed"
-          ? `El ambiente de SUNAT cambió y no se emitió nada: ahora es ${err.environment === "production" ? "PRODUCCIÓN" : "BETA"}. Revisa los datos y vuelve a confirmar.`
-          : err.message);
+        // C3b: a document of another environment already exists — the server names it, and the context read
+        // again shows THAT document instead of «Preparar».
+        setError(err.document
+          ? `Esta venta ya tiene el comprobante ${err.document.identifier} de ${err.document.environment === "production" ? "PRODUCCIÓN" : "BETA"}: no se emitió ni se firmó nada bajo tu confirmación.`
+          : err.code === "environment_changed"
+            ? `El ambiente de SUNAT cambió y no se emitió nada: ahora es ${err.environment === "production" ? "PRODUCCIÓN" : "BETA"}. Revisa los datos y vuelve a confirmar.`
+            : err.message);
       } else {
         setError(err instanceof Error ? err.message : "No se pudo completar la acción.");
       }

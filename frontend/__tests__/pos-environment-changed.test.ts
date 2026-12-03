@@ -105,11 +105,38 @@ describe('C3b — owner decisions 2026-11-30: the environment is explicit and a 
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { join } = require('path') as typeof import('path');
     const page = readFileSync(join(__dirname, '..', 'app', 'admin', 'sales', 'pos', 'page.tsx'), 'utf8');
-    expect(page).toContain('...(needsRealConfirmation ? { confirm_real_emission: realConfirmed } : {})');
-    expect(page).toContain('(needsRealConfirmation && !realConfirmed) ||');
+    expect(page).toContain('...(needsRealConfirmation ? { confirm_real_emission: realConfirmedNow } : {})');
+    expect(page).toContain('(needsRealConfirmation && !realConfirmedNow) ||');
     const start = page.indexOf('err instanceof PosEnvironmentChangedError');
     const branch = page.slice(start, page.indexOf('} else if (err instanceof PosStockError)', start));
     expect(branch).toContain('setRealConfirmed(false)');
     expect(branch).toContain('environmentRefusalText(err.code, environment)');
+  });
+});
+
+describe('C3b — re-review of #476: nothing of the old environment survives a 409', () => {
+  it('another environment drops the issuer and the series read for the old one; the same keeps them', () => {
+    const boleta = { value: 'boleta', label: 'Boleta electrónica', branches: [4], environment: 'production',
+      issuer: { legal_name: 'EMPRESA SAC', tax_id: '20100066603' }, series: { '4': 'B001' } };
+    const beta = withEnvironment(boleta, 'beta');
+    expect(beta).not.toHaveProperty('issuer');
+    expect(beta).not.toHaveProperty('series');
+    expect(withEnvironment(boleta, 'production')).toMatchObject({ issuer: boleta.issuer, series: boleta.series });
+  });
+
+  it('a 409 for a document of another environment carries that document', async () => {
+    const { issueFiscalDocument, FiscalIssueRefused } =
+      jest.requireActual('@/app/lib/fiscal') as typeof import('@/app/lib/fiscal');
+    document.cookie = 'csrftoken=csrf';
+    global.fetch = jest.fn(async () => ({
+      status: 409, ok: false, headers: { get: () => null }, clone() { return this; },
+      json: () => Promise.resolve({ detail: 'Esta venta ya tiene el comprobante F001-1 de PRODUCCIÓN', code: 'environment_changed',
+        environment: 'beta', document_environment: 'production',
+        document: { id: 9, identifier: 'F001-1', environment: 'production' } }),
+    })) as unknown as typeof fetch;
+    const failure = await issueFiscalDocument(5, { expected_environment: 'beta' }).catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(FiscalIssueRefused);
+    expect(failure).toMatchObject({ code: 'environment_changed', environment: 'beta',
+      document: { identifier: 'F001-1', environment: 'production' } });
   });
 });

@@ -254,10 +254,24 @@ describe('C3b — the conversion issues in the SUNAT environment the dialog show
     expect(JSON.parse(send.mock.calls[0][1].body)).not.toHaveProperty('expected_environment');
   });
 
+  /** Answers by URL: the conversion's replies in order, and the context read again after an environment 409. */
+  function route(converts: Response[], contexts: (Response | Error)[]) {
+    send.mockImplementation(async (url: string) => {
+      if (String(url).endsWith('/context/')) {
+        const next = contexts.shift() ?? new Error('sin contexto');
+        if (next instanceof Error) throw next;
+        return next;
+      }
+      return converts.shift();
+    });
+  }
+  const converts = () => send.mock.calls.filter((call) => String(call[0]).includes('/convert/'));
+
   test('a 409 environment_changed charges nothing, names the new environment and asks again with the SAME key', async () => {
-    send
-      .mockResolvedValueOnce(reply(409, { detail: 'Cambió el ambiente', code: 'environment_changed', environment: 'production' }))
-      .mockResolvedValueOnce(reply(201, { quote: detail({ status: 'converted' }), sale: { order_id: 8, total: '100.00' } }));
+    route([
+      reply(409, { detail: 'Cambió el ambiente', code: 'environment_changed', environment: 'production' }),
+      reply(201, { quote: detail({ status: 'converted' }), sale: { order_id: 8, total: '100.00' } }),
+    ], [reply(200, PRODUCTION)]);
     const onConverted = jest.fn();
     render(<QuoteConvertDialog quote={detail()} context={FISCAL} onClose={jest.fn()} onConverted={onConverted} />);
     chargeWith('boleta');
@@ -267,17 +281,32 @@ describe('C3b — the conversion issues in the SUNAT environment the dialog show
     // Nothing on screen keeps saying BETA: the option is relabelled for the environment the server operates.
     expect(screen.getByRole('option', { name: 'Boleta electrónica' })).toBeInTheDocument();
     expect(screen.queryByRole('option', { name: 'Boleta electrónica · BETA' })).not.toBeInTheDocument();
-    // Now it would be REAL: it is confirmed expressly before the next click (owner decision 2026-11-30).
+    // Now it would be REAL: it is confirmed expressly, with the issuer and series read again, before the next click.
     const charge = screen.getByRole('button', { name: /Cobrar S\/ 100.00/ });
     expect(charge).toBeDisabled();
-    fireEvent.click(screen.getByRole('checkbox', { name: /Confirmo la emisión REAL ante SUNAT/ }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: /serie B001, a nombre de EMPRESA PRUEBA SAC/ }));
     fireEvent.click(charge);
     await waitFor(() => expect(onConverted).toHaveBeenCalled());
-    const [first, second] = send.mock.calls;
+    const [first, second] = converts();
     expect(first[1].headers['Idempotency-Key']).toBe(second[1].headers['Idempotency-Key']);
     expect(JSON.parse(first[1].body).expected_environment).toBe('beta');
     expect(JSON.parse(first[1].body)).not.toHaveProperty('confirm_real_emission');
     expect(JSON.parse(second[1].body)).toMatchObject({ expected_environment: 'production', confirm_real_emission: true });
+  });
+
+  test('without fresh issuer and series after a 409, a real emission cannot be confirmed', async () => {
+    const STALE = { ...FISCAL, receipt_options: [FISCAL.receipt_options[0], { ...FISCAL.receipt_options[1],
+      issuer: { legal_name: 'EMISOR VIEJO SAC', tax_id: '20999999991' }, series: { '3': 'B777' } }] };
+    route([reply(409, { detail: 'Cambió', code: 'environment_changed', environment: 'production' })],
+      [new Error('red')]);
+    render(<QuoteConvertDialog quote={detail()} context={STALE} onClose={jest.fn()} onConverted={jest.fn()} />);
+    chargeWith('boleta');
+    await screen.findByText(/El ambiente de SUNAT cambió y no se cobró nada/);
+    const confirm = screen.getByTestId('real-emission-confirm');
+    expect(confirm).not.toHaveTextContent('EMISOR VIEJO SAC');
+    expect(confirm).not.toHaveTextContent('B777');
+    expect(screen.getByRole('checkbox', { name: /faltan los datos del emisor/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Cobrar S\/ 100.00/ })).toBeDisabled();
   });
 
   const PRODUCTION = {
@@ -318,9 +347,10 @@ describe('C3b — the conversion issues in the SUNAT environment the dialog show
   });
 
   test('a 409 environment_missing or production_confirmation_required charges nothing and says why', async () => {
-    send
-      .mockResolvedValueOnce(reply(409, { detail: 'Sin ambiente', code: 'environment_missing', environment: 'beta' }))
-      .mockResolvedValueOnce(reply(409, { detail: 'Confirma', code: 'production_confirmation_required', environment: 'production' }));
+    route([
+      reply(409, { detail: 'Sin ambiente', code: 'environment_missing', environment: 'beta' }),
+      reply(409, { detail: 'Confirma', code: 'production_confirmation_required', environment: 'production' }),
+    ], [reply(200, FISCAL), reply(200, PRODUCTION)]);
     const onConverted = jest.fn();
     render(<QuoteConvertDialog quote={detail()} context={FISCAL} onClose={jest.fn()} onConverted={onConverted} />);
     chargeWith('boleta');
