@@ -133,6 +133,17 @@ async function secure(page: Page, onForm?: () => Promise<void>) {
   await expect(page.getByRole("heading", { name: "Checklist técnico" })).toBeVisible();
 }
 
+/**
+ * Paso 4 → 5. The summary shows first and fetches the checklist's questions after: until they arrive its lines read the
+ * raw codes («bateria: 75»), and when they do the lines are renamed and the page moves, so a click on «Continuar» in
+ * flight misses. `line` is a deduction as the questions name it: once it reads so, the layout is final.
+ */
+async function toReview(page: Page, line: string) {
+  await expect(page.getByRole("region", { name: "Deducciones aplicadas" })).toContainText(line);
+  await page.getByRole("button", { name: "Continuar a la revisión" }).click();
+  await expect(page.getByRole("heading", { name: "Revisión" })).toBeVisible();
+}
+
 test.describe("parte de pago de punta a punta", () => {
   test.describe.configure({ mode: "serial" });
   test.setTimeout(300_000);
@@ -170,7 +181,7 @@ test.describe("parte de pago de punta a punta", () => {
     await expect(summary.getByText("S/ 1000.00").first()).toBeVisible();
     await expect(summary.getByRole("region", { name: "Deducciones aplicadas" })).toContainText("− S/ 50.00");
     await expect(summary.getByText("S/ 950.00").first()).toBeVisible();
-    await page.getByRole("button", { name: "Continuar a la revisión" }).click();
+    await toReview(page, "Salud de batería");
 
     // Paso 5 · revisión: generar es solicitar la aprobación. Quien valorizó TIENE `sales.tradein.approve` (no
     // `approve_own`): lo que le impide aprobar su propia valorización es la regla de los cuatro ojos.
@@ -465,9 +476,10 @@ test.describe("parte de pago de punta a punta", () => {
     await expect(page.getByRole("heading", { name: "Resumen del cálculo" })).toBeVisible({ timeout: 30_000 });
     await expect(stepSection(page).getByText("APTO CON DESCUENTOS").first()).toBeVisible();
     await expect(stepSection(page).getByText("S/ 900.00").first()).toBeVisible();
+    // The summary as it finally reads (its lines named by the questions), not the first paint, is what must fit.
+    await expect(page.getByRole("region", { name: "Deducciones aplicadas" })).toContainText("Pantalla: Con detalle");
     await expectNoPageOverflow(page, "evaluación · resumen");
-    await page.getByRole("button", { name: "Continuar a la revisión" }).click();
-    await expect(page.getByRole("heading", { name: "Revisión" })).toBeVisible();
+    await toReview(page, "Pantalla: Con detalle");
     await expectNoPageOverflow(page, "evaluación · revisión");
     await page.getByRole("button", { name: "Generar la cotización" }).click();
     const quoteBox = page.getByRole("region", { name: /^Cotización CRE-/ });
