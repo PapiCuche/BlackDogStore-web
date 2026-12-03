@@ -108,8 +108,14 @@ async function read<T>(res: Response, fallback: string): Promise<T> {
   throw new FiscalCredentialsError(body?.detail ? String(body.detail) : fallback, res.status, fields);
 }
 
-export async function fetchFiscalCredentials(): Promise<FiscalCredentialsState> {
-  return read(await fetchWithAuth(BASE), "No se pudieron consultar las credenciales SUNAT.");
+/**
+ * The state of a company. The first load takes the company selected in the panel (`fetchWithAuth` adds it); every
+ * reload afterwards NAMES the company the screen already shows (`companyId`), so another tab that changes the
+ * selection never swaps the company under an open screen.
+ */
+export async function fetchFiscalCredentials(companyId?: number | null): Promise<FiscalCredentialsState> {
+  const url = companyId ? `${BASE}?company=${encodeURIComponent(String(companyId))}` : BASE;
+  return read(await fetchWithAuth(url), "No se pudieron consultar las credenciales SUNAT.");
 }
 
 export async function saveCredentialDraft(
@@ -121,38 +127,58 @@ export async function saveCredentialDraft(
   );
 }
 
+/**
+ * Every decision names the version on screen by its `id` AND its `row_version`: two rows can share a row_version,
+ * and the server answers 409 (nothing done) when the one in force is not the one the person saw.
+ */
+export type SeenVersion = { id: number; row_version: number };
+
 export async function discardCredentialDraft(
-  companyId: number, environment: CredentialEnvironment, version: number,
+  companyId: number, environment: CredentialEnvironment, seen: SeenVersion,
 ): Promise<void> {
   return read(
-    await fetchWithAuth(forCompany(`${environment}/draft/`, companyId), { method: "DELETE", body: JSON.stringify({ version }) }),
+    await fetchWithAuth(
+      forCompany(`${environment}/draft/`, companyId),
+      { method: "DELETE", body: JSON.stringify({ id: seen.id, version: seen.row_version }) },
+    ),
     "No se pudo descartar el borrador.",
   );
 }
 
-export async function verifyCredentialDraft(companyId: number, environment: CredentialEnvironment): Promise<VerifyOutcome> {
+/** `seen`: the draft on screen; another one is a 409, never checked in its place. */
+export async function verifyCredentialDraft(
+  companyId: number, environment: CredentialEnvironment, seen: SeenVersion,
+): Promise<VerifyOutcome> {
   return read(
-    await fetchWithAuth(forCompany(`${environment}/verify/`, companyId), { method: "POST", body: "{}" }),
+    await fetchWithAuth(
+      forCompany(`${environment}/verify/`, companyId),
+      { method: "POST", body: JSON.stringify({ id: seen.id, version: seen.row_version }) },
+    ),
     "No se pudo comprobar el borrador.",
   );
 }
 
 export async function activateCredentialDraft(
-  companyId: number, environment: CredentialEnvironment, version: number, confirm: string,
+  companyId: number, environment: CredentialEnvironment, seen: SeenVersion, confirm: string,
 ): Promise<CredentialVersion> {
   return read(
     await fetchWithAuth(
-      forCompany(`${environment}/activate/`, companyId), { method: "POST", body: JSON.stringify({ version, confirm }) },
+      forCompany(`${environment}/activate/`, companyId),
+      { method: "POST", body: JSON.stringify({ id: seen.id, version: seen.row_version, confirm }) },
     ),
     "No se pudo activar.",
   );
 }
 
+/** `seen`: the ACTIVE version on screen; if another one runs now, a 409 and nothing revoked. */
 export async function revokeCredential(
-  companyId: number, environment: CredentialEnvironment, confirm: string,
+  companyId: number, environment: CredentialEnvironment, seen: SeenVersion, confirm: string,
 ): Promise<CredentialVersion> {
   return read(
-    await fetchWithAuth(forCompany(`${environment}/revoke/`, companyId), { method: "POST", body: JSON.stringify({ confirm }) }),
+    await fetchWithAuth(
+      forCompany(`${environment}/revoke/`, companyId),
+      { method: "POST", body: JSON.stringify({ id: seen.id, version: seen.row_version, confirm }) },
+    ),
     "No se pudo revocar.",
   );
 }

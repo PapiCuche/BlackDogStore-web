@@ -9,7 +9,7 @@
  * purpose: nothing in this phase talks to SUNAT.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { internalButtonClass, internalInputClass, internalPrimaryButtonClass } from "../../components/internal-ui";
 import {
   FiscalCredentialsError, activateCredentialDraft, discardCredentialDraft, fetchFiscalCredentials,
@@ -127,7 +127,10 @@ function EnvironmentCard({
     return "Borrador guardado. Compruébalo antes de activarlo.";
   });
 
-  const verify = () => run(async () => (await verifyCredentialDraft(companyId, state.environment)).message);
+  const verify = () => run(async () => {
+    if (!state.draft) return null;
+    return (await verifyCredentialDraft(companyId, state.environment, state.draft)).message;
+  });
 
   const activate = () => run(async () => {
     if (!state.draft) return null;
@@ -136,22 +139,24 @@ function EnvironmentCard({
       + `Escribe ${state.activation_word} para confirmarlo.`,
     );
     if (typed === null) return null;
-    await activateCredentialDraft(companyId, state.environment, state.draft.row_version, typed.trim());
+    await activateCredentialDraft(companyId, state.environment, state.draft, typed.trim());
     return "Credenciales activadas. La versión anterior, si había, quedó reemplazada y sin secretos.";
   });
 
   const discard = () => run(async () => {
     if (!state.draft) return null;
-    await discardCredentialDraft(companyId, state.environment, state.draft.row_version);
+    await discardCredentialDraft(companyId, state.environment, state.draft);
     return "Borrador descartado.";
   });
 
   const revoke = () => run(async () => {
+    if (!state.active) return null;
+    const active = state.active;
     const typed = window.prompt(
       `Revocar deja a la empresa sin estas credenciales y borra sus secretos. Escribe ${state.revoke_word} para confirmarlo.`,
     );
     if (typed === null) return null;
-    await revokeCredential(companyId, state.environment, typed.trim());
+    await revokeCredential(companyId, state.environment, active, typed.trim());
     return "Credenciales revocadas.";
   });
 
@@ -289,9 +294,13 @@ export function FiscalCredentialsPanel() {
   const [data, setData] = useState<FiscalCredentialsState | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // Once loaded, every reload names the company on screen (never whatever the panel selects meanwhile).
+  const shown = useRef<number | null>(null);
   const load = useCallback(async () => {
     try {
-      setData(await fetchFiscalCredentials());
+      const next = await fetchFiscalCredentials(shown.current);
+      shown.current = next.company.id;
+      setData(next);
       setError(null);
     } catch (err) {
       setError(message(err));

@@ -105,7 +105,7 @@ it('activates a verified draft with the word the server names', async () => {
   render(<FiscalCredentialsPanel />);
   const beta = await screen.findByRole('region', { name: 'Credenciales BETA' });
   await userEvent.click(within(beta).getByRole('button', { name: 'Activar BETA' }));
-  await waitFor(() => expect(mocked.activateCredentialDraft).toHaveBeenCalledWith(9, 'beta', 7, 'ACTIVAR'));
+  await waitFor(() => expect(mocked.activateCredentialDraft).toHaveBeenCalledWith(9, 'beta', draft, 'ACTIVAR'));
 });
 
 it('a company manager is not offered to activate or revoke PRODUCTION', async () => {
@@ -153,8 +153,36 @@ it('every write names the company the screen shows, not whatever is selected lat
   const real = jest.requireActual('@/app/lib/fiscal-credentials') as typeof api;
   const auth = jest.requireMock('@/app/lib/auth') as { fetchWithAuth: jest.Mock };
   auth.fetchWithAuth.mockResolvedValue({ status: 200, ok: true, json: async () => ({ ok: true }) });
-  await real.verifyCredentialDraft(9, 'beta');
+  await real.verifyCredentialDraft(9, 'beta', { id: 21, row_version: 4 });
   expect(auth.fetchWithAuth.mock.calls[0][0]).toMatch(/\/admin\/fiscal-credentials\/beta\/verify\/\?company=9$/);
+  expect(JSON.parse(auth.fetchWithAuth.mock.calls[0][1].body)).toEqual({ id: 21, version: 4 });
+});
+
+it('verify and revoke name the version on screen; reloads name the company on screen', async () => {
+  const draft = version({ id: 2, status: 'draft', row_version: 7, validated: false, last_verified_status: '' });
+  const active = version({ id: 1, row_version: 3 });
+  mocked.fetchFiscalCredentials.mockResolvedValue(state({ environments: [environment({ active, draft }),
+    environment({ environment: 'production', label: 'Producción', master_only: true })] }));
+  mocked.verifyCredentialDraft.mockResolvedValue({ ok: true, status: 'ok', message: 'Vigente.', row_version: 8 });
+  mocked.revokeCredential.mockResolvedValue(version({ status: 'revoked' }));
+  jest.spyOn(window, 'prompt').mockReturnValue('REVOCAR');
+  render(<FiscalCredentialsPanel />);
+  const beta = await screen.findByRole('region', { name: 'Credenciales BETA' });
+  expect(mocked.fetchFiscalCredentials).toHaveBeenLastCalledWith(null);
+  await userEvent.click(within(beta).getByRole('button', { name: 'Comprobar (sin conectar con SUNAT)' }));
+  await waitFor(() => expect(mocked.verifyCredentialDraft).toHaveBeenCalledWith(9, 'beta', draft));
+  await waitFor(() => expect(mocked.fetchFiscalCredentials).toHaveBeenLastCalledWith(9));
+  await waitFor(() => expect(within(beta).getByRole('button', { name: 'Revocar BETA' })).toBeEnabled());
+  await userEvent.click(within(beta).getByRole('button', { name: 'Revocar BETA' }));
+  await waitFor(() => expect(mocked.revokeCredential).toHaveBeenCalledWith(9, 'beta', active, 'REVOCAR'));
+});
+
+it('the reload names the company id', async () => {
+  const real = jest.requireActual('@/app/lib/fiscal-credentials') as typeof api;
+  const auth = jest.requireMock('@/app/lib/auth') as { fetchWithAuth: jest.Mock };
+  auth.fetchWithAuth.mockResolvedValue({ status: 200, ok: true, json: async () => state() });
+  await real.fetchFiscalCredentials(9);
+  expect(auth.fetchWithAuth.mock.calls[0][0]).toMatch(/\/admin\/fiscal-credentials\/\?company=9$/);
 });
 
 it('keeps the buttons busy until the fresh state is loaded after an action', async () => {

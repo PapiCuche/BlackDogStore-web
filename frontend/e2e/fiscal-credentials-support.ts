@@ -124,7 +124,8 @@ companies = Company.objects.filter(slug__in=[data['slug_a'], data['slug_b']])
 revoked = discarded = 0
 for row in FiscalCredential.objects.filter(company__in=companies, status__in=['active', 'draft']).select_related('company'):
     if row.status == 'active':
-        fiscal_credentials.revoke(row.company, row.environment, actor=None, confirm='REVOCAR', platform_admin=True)
+        fiscal_credentials.revoke(row.company, row.environment, actor=None, credential_id=row.pk, version=row.row_version, confirm='REVOCAR',
+                                  platform_admin=True)
         revoked += 1
     else:
         fiscal_credentials.discard_draft(row.company, row.environment, actor=None, version=row.row_version,

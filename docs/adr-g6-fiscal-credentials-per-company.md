@@ -35,8 +35,8 @@ Consecuencia: en una instalación con varias empresas **sólo emite la empresa d
 |---|---|---|
 | A1 | **Uso cruzado**: la empresa B firma o envía con la SOL o el certificado de A | Resolución por empresa: B sólo recibe **sus** credenciales activas. El respaldo a las de la instalación se concede sólo a la **única empresa activa con el RUC** de esas credenciales; cualquier otra recibe una negativa. Y `issuer_problems` sigue comprobando RUC de la SOL = RUC del emisor en cada firma y envío (defensa en profundidad). |
 | A2 | Un id enviado por el navegador elige la empresa ajena | La empresa se resuelve en el servidor (`_company_context`, parámetro `company` sólo selecciona entre las accesibles). La credencial nunca se pide por id. |
-| A3 | **Fuga de secretos** por API, bitácora, log, volcado o traza | Los secretos sólo existen sellados (Fernet/`MultiFernet`), con un contexto que ata el texto a **su fila** (`fiscal_credential|<empresa>|<seal_id>`). Las API devuelven «configurado sí/no, cuándo, quién». La auditoría guarda nombres de campos y la huella parcial del certificado (pública). Ningún `logger` recibe valores. Una versión retirada o revocada **pierde** sus secretos (restricción de base de datos). |
-| A4 | Pegar el texto sellado de una fila en otra | El contexto sellado incluye empresa y `seal_id` único: abre, autentica y se rechaza. |
+| A3 | **Fuga de secretos** por API, bitácora, log, volcado o traza | Los secretos sólo existen sellados (Fernet/`MultiFernet`), con un contexto que ata el texto a **su fila** (`fiscal_credential|<empresa>|<ambiente>|<seal_id>`). Las API devuelven «configurado sí/no, cuándo, quién». La auditoría guarda nombres de campos y la huella parcial del certificado (pública). Ningún `logger` recibe valores. Una versión retirada o revocada **pierde** sus secretos (restricción de base de datos). |
+| A4 | Pegar el texto sellado de una fila en otra | El contexto sellado incluye empresa, **ambiente** y `seal_id` único: el texto de otra fila, o la misma fila leída como de otro ambiente, no abre. |
 | A5 | **Rotación** que deja comprobantes sin salida | La rotación exige el mismo RUC (el de la empresa). Enviar y consultar lo ya firmado no usa el certificado (`signing=False`), así que un documento firmado con la versión anterior se envía con la nueva. |
 | A6 | **Respuestas inciertas** (envío sin respuesta) tras rotar o revocar | La conciliación (`getStatusCdr`) usa la SOL vigente del mismo RUC. Revocar una credencial de PRODUCCIÓN se niega mientras la empresa tenga comprobantes de producción (como «Revocar» en la consola). |
 | A7 | Escalada: un administrador de empresa se concede el permiso, o quien lo recibió lo reparte | Capacidades de **concesión explícita** (`EXPLICIT_GRANT_CODES`) y **sólo del MASTER** (`MASTER_GRANT_ONLY_CODES`, P1): ningún preset, rol sembrado ni rol heredado las tiene, y `can_delegate_capabilities` niega a cualquiera que no sea el MASTER crear, editar, asignar o reactivar un rol que las lleve, aunque las tenga. PRODUCCIÓN exige además ser MASTER (P2). |
@@ -127,10 +127,18 @@ fiscal de Black Dog Store**. Se conserva por `issuer_problems` (apagado) y por e
 `sales.fiscal.credentials.view` y, si corresponde, `.manage`, y lo asigna al responsable fiscal designado. Nadie más
 puede crear, editar, asignar ni reactivar un rol con esos códigos, **aunque los tenga** (`MASTER_GRANT_ONLY_CODES` en
 `capabilities.py`, comprobado en `tenancy.can_delegate_capabilities`, que guarda crear y editar un rol, asignarlo,
-reactivar un rol o una asignación, conceder un rol heredado y crear una invitación de personal). Al **aceptar** una
-invitación se pregunta otra vez: si el rol ganó esos códigos después de invitar y no invitó el MASTER, la invitación
-se niega. Desactivar a una persona retira sus asignaciones; reactivarla no las devuelve. Nunca se conceden solos: no están en ningún
+reactivar un rol o una asignación, conceder un rol heredado y crear una invitación de personal). **Ninguna invitación
+de personal lleva esos códigos**, la cree quien la cree (también el MASTER): se niega al crearla y otra vez al
+aceptarla, con el rol tal como está entonces. Una invitación sobrevive a quien la envió (cualquiera con
+`memberships.manage` la reenvía, y su rol puede ganar códigos antes de aceptarse), así que no se confía en quién
+invitó. El MASTER concede el rol a la persona **ya dentro**, en un acto aparte. Desactivar a una persona retira sus asignaciones; reactivarla no las devuelve. Nunca se conceden solos: no están en ningún
 preset (`PRESET_ROLES`), en la matriz heredada (`LEGACY_ROLE_CAPABILITIES`) ni en `DEFAULT_ADMIN_CAPABILITY_CODES`.
+
+**Concurrencia optimista.** Guardar nombra la `row_version` del borrador; comprobar, activar, descartar y revocar
+nombran la versión que la persona tiene en pantalla por su **id y su `row_version`** (dos filas pueden llegar a la
+misma `row_version`: sólo el id las distingue). Si otra persona la cambió (por ejemplo, activó una versión nueva), la
+respuesta es 409 y no se toca nada; una revocación negada así se audita (`stale`). Revocar nunca destruye «lo que esté activo ahora», sólo lo que se vio. El panel recarga siempre
+la empresa que muestra (`?company=` con su id), no la que se elija después en otra pestaña.
 
 **Instalación nueva (ajuste de 0201).** La migración 0061 construye el rol sembrado `Administrador` leyendo el
 catálogo **vivo**; en una base nueva ese rol ya tendría los dos códigos cuando corre 0201. `0201::strip` se los
@@ -191,6 +199,12 @@ se toca en ningún paso.
   0200, 0201 depende de `0199_trade_in_quote_print`. **Si #467 se fusiona antes**, esta rama trae master con
   `git merge origin/master` y re-apunta su dependencia a `('store', '0200_fiscal_submission_unknown')`, para dejar
   **una sola hoja**; si ésta se fusiona antes, #467 re-apunta 0200 a 0201.
+- **Al re-apuntar a 0200** (revisión de #478): una reversa a 0199 desharía 0201 (borra `store_fiscalcredential`) antes
+  de llegar a la guarda de 0200 (`refuse_reverse_with_discarded_cdrs`); si ésta se negara, la cadena quedaría a medio
+  deshacer. Por eso, en el mismo commit que re-apunta: (1) se copia esa guarda en 0201, antes de su propia guarda (en
+  la reversa corre antes de borrar nada); (2) se fusionan `NODES`/`TRADE_IN_NODES` de `test_migration_reverse_guards`;
+  (3) `test_sunat_g6_decisions.SubmissionUnknownGuardTest`, hoy inerte, se enciende solo en cuanto 0200 está en el
+  grafo y exige la guarda en todo nodo que dependa de 0200.
 - Orden de 0201: (1) **auditoría P6** `refuse_duplicate_active_rucs`, que se detiene si dos empresas activas comparten
   RUC (§12); (2) la tabla con sus restricciones; (3) el ajuste de instalación nueva `strip` (§5); (4) las guardas de
   reversa.
@@ -256,7 +270,7 @@ desde el backup cifrado** de la base, con acceso restringido:
    ejecutor). Nadie desde la aplicación.
 2. **De dónde**: el backup cifrado de la base anterior a la rotación (los `pg_dump` del kit). El texto sellado de la
    fila sólo se abre con la `APP_CONFIG_ENCRYPTION_KEY` (o la anterior, si se rotó la clave raíz) y con el contexto
-   de **esa** fila (`fiscal_credential|<empresa>|<seal_id>`).
+   de **esa** fila (`fiscal_credential|<empresa>|<ambiente>|<seal_id>`).
 3. **Dónde**: se restaura el backup en una base **aislada y desechable**, nunca sobre producción. Allí se abre la
    versión antigua y se vuelve a escribir su contenido, por el panel o el servicio de la aplicación, como **un
    borrador nuevo** en la instalación viva (nunca copiando `sealed_secrets` de una fila a otra: el contexto lo
@@ -283,9 +297,13 @@ desde el backup cifrado** de la base, con acceso restringido:
 la versión activa anterior de la misma empresa. `no_key` porque un alta que sólo **referencia** a la empresa (un
 comprobante, una nota, un intento que se emite mientras tanto) toma `FOR KEY SHARE`, que ese bloqueo no frena: la
 emisión nunca espera a una operación de credenciales, y la emisión no toma ninguno de estos bloqueos (sólo lee la
-versión activa).
+versión activa). `reseal_all` (rotación de la clave raíz) sigue el mismo orden: primero las empresas por `pk`, luego
+sus filas por `(empresa, pk)`.
 - «En uso» = otra empresa **activa** con ese RUC en su ficha, o **cualquier** otra empresa (activa o no) con una
   credencial activa de ese RUC. El RUC de una empresa desactivada queda libre cuando se revocan sus credenciales.
+- También el **admin de Django** (`CompanyAdmin`): el formulario lo comprueba y `save_model` lo vuelve a comprobar
+  bajo el bloqueo, con la escritura (si se adelantó otra, 403 sin escribir).
+- Los RUC se comparan **sin espacios** (`Trim`), igual que la auditoría de 0201.
 - La negativa es **genérica** (`RUC_UNAVAILABLE`, código `ruc_unavailable`, 409 en la ficha y en empresas, error de
   campo `ruc` al activar, auditado como `fiscal_credential_activation_refused`): no nombra a la otra empresa, ni sus
   datos, ni repite el RUC.
@@ -312,3 +330,17 @@ conserva el RUC lo decide el propietario.
 *Pruebas*: `test_sunat_g6_decisions.py::P6OneRucOneActiveCompanyTest`, `P6MigrationStopsOnDuplicatesTest` y
 `TwoClaimsOfOneRucAtOnceTest` (dos tomas simultáneas en hilos con `TransactionTestCase`; sin el bloqueo, las dos
 pasan).
+
+## 13. Qué cambia aunque el interruptor esté apagado (dicho con exactitud)
+
+«Apagado = exactamente lo de hoy» vale para **qué credenciales se usan**: las de la instalación, sólo para la empresa
+de su RUC. Hay tres diferencias deliberadas, y ninguna emite con otra identidad:
+
+1. **Un solo ambiente de punta a punta.** `resolve_credentials` marca las credenciales con el ambiente para el que se
+   resolvieron y los firmantes se niegan si no es el del documento. Si la consola cambia de ambiente justo entre
+   resolver las credenciales (antes de reservar el número) y crear el documento, la respuesta es **503 con el número
+   ya reservado**. El documento queda creado y sin firmar; **el reintento firma ESE documento con ESE número** y no
+   crea otro (`SwitchOffDifferencesStayHarmlessTest`). Antes se habría firmado con las reglas del ambiente anterior.
+2. **P6 se aplica siempre**: tomar un RUC que usa otra empresa activa responde 409 `ruc_unavailable` con el
+   interruptor encendido o apagado.
+3. **P1 se aplica siempre**: los códigos de credenciales sólo los concede el MASTER, y ninguna invitación los lleva.
