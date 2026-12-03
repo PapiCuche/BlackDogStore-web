@@ -33,7 +33,7 @@ from .fiscal_config import (
 )
 from .fiscal_services import (
     FiscalError, FiscalSubmissionInProgress, FiscalSubmissionUncertain,
-    get_or_create_fiscal_document, reconcile_fiscal_document, sign_fiscal_document,
+    get_or_create_fiscal_document, reconcile_fiscal_document, registered_with_other_data, sign_fiscal_document,
     submission_uncertainty, submit_fiscal_document, original_fiscal_documents,
 )
 from .inventory_views import _company_context
@@ -242,11 +242,17 @@ def document_payload(document: FiscalDocument) -> dict:
         # Pistas para la interfaz. El backend las vuelve a comprobar.
         'can_submit': puede_enviar,
         'can_retry': puede_reintentar,
-        # Reconciliar cierra un envío incierto (SUBMISSION_ERROR). El backend
-        # vuelve a comprobar estado y permiso: ocultarlo es cortesía, no seguridad.
-        'can_reconcile': document.status == FiscalDocumentStatus.SUBMISSION_ERROR or bool(duda),
+        # Reconciliar cierra un envío incierto (SUBMISSION_UNKNOWN) o con error. El
+        # backend vuelve a comprobar estado y permiso: ocultarlo es cortesía, no
+        # seguridad.
+        'can_reconcile': document.status in (
+            FiscalDocumentStatus.SUBMISSION_ERROR, FiscalDocumentStatus.SUBMISSION_UNKNOWN,
+        ) or bool(duda),
         # El último envío pudo llegar a SUNAT: se consulta el CDR, no se reenvía.
         'submission_uncertain': bool(duda),
+        # SUNAT contestó 1033: tiene este número con OTROS datos. Ningún veredicto
+        # se aplica solo (G5, revisión de #467): lo revisa una persona.
+        'registered_with_other_data': registered_with_other_data(document),
         # Se puede imprimir desde que está firmado: antes no hay valor resumen
         # y por tanto no hay QR. El papel dice el estado real, así que
         # «pendiente de envío» no se confunde con «aceptada».
@@ -256,6 +262,7 @@ def document_payload(document: FiscalDocument) -> dict:
             FiscalDocumentStatus.ACCEPTED_WITH_OBSERVATION,
             FiscalDocumentStatus.REJECTED,
             FiscalDocumentStatus.SUBMISSION_ERROR,
+            FiscalDocumentStatus.SUBMISSION_UNKNOWN,
         ),
     }
 
@@ -584,8 +591,8 @@ class AdminFiscalDocumentReconcileView(APIView):
     """
     POST /api/admin/fiscal-documents/{pk}/reconcile/ — cerrar un envío incierto.
 
-    Cuando un envío quedó en `SUBMISSION_ERROR` (un timeout, un corte: no sabemos
-    si SUNAT lo recibió), esto consulta el CDR del comprobante YA EMITIDO
+    Cuando un envío quedó incierto (`SUBMISSION_UNKNOWN`, o una fila antigua en
+    `SUBMISSION_ERROR`: un timeout, un corte, no sabemos si SUNAT lo recibió), esto consulta el CDR del comprobante YA EMITIDO
     (`getStatusCdr`) y, si SUNAT ya tiene un veredicto, lo aplica. NO reenvía, NO
     reserva otro correlativo, NO crea otro documento.
 
@@ -646,10 +653,16 @@ class AdminFiscalDocumentReconcileView(APIView):
                 # discrepancia por nombre, no sólo por el código crudo.
                 'sunat_verdict': outcome.new_status,
                 'response_code': outcome.sunat_code,
+                # Un CDR de la consulta que no respondía por el comprobante: su huella.
+                'discarded_cdr_sha256': outcome.discarded_cdr_sha256,
+                # El `DocumentHash` del CDR que un 1033 dejó sin aplicar.
+                'cdr_document_hash': outcome.cdr_document_hash,
             },
             request=request, company=document.company,
         )
-        return Response(document_payload(outcome.document))
+        # `reconcile_action` dice a la pantalla qué contestó SUNAT cuando el estado no
+        # cambia (sin constancia todavía, una constancia ajena…): vocabulario cerrado.
+        return Response({**document_payload(outcome.document), 'reconcile_action': outcome.action})
 
 
 def _artifact_response(content: str, filename: str) -> HttpResponse:
@@ -745,6 +758,7 @@ _PRINTABLE_STATES = (
     FiscalDocumentStatus.ACCEPTED_WITH_OBSERVATION,
     FiscalDocumentStatus.REJECTED,
     FiscalDocumentStatus.SUBMISSION_ERROR,
+    FiscalDocumentStatus.SUBMISSION_UNKNOWN,
 )
 
 

@@ -406,6 +406,14 @@ class _SunatSoapClient:
             raise _TransportError('Respuesta del servicio demasiado grande')
         return body, status_code
 
+    #: Excepciones 0100-1999 que NO significan «no llegó»: SUNAT ya tiene el comprobante.
+    #: Hoja «CódigosRetorno» de AjustesValidacionesCPEv20250421.xlsx (SUNAT):
+    #: 1032 «El comprobante ya esta informado y se encuentra con estado anulado o
+    #: rechazado»; 1033 «El comprobante fue registrado previamente con otros datos».
+    #: Reenviar no lo resuelve: se reconcilia por su CDR (FP-4, seguimiento de #176 en
+    #: docs/adr-fiscal-c22a1.md). Nunca se dan por rechazo: el CDR lo dirá.
+    ALREADY_IN_SUNAT_CODES = frozenset({1032, 1033})
+
     @staticmethod
     def _classify(code: str, *, from_cdr: bool) -> ProviderOutcome:
         """
@@ -413,6 +421,8 @@ class _SunatSoapClient:
 
         Rangos, según el Manual del programador y la hoja de códigos de retorno:
         0100-1999 excepción reintentable · 2000-3999 rechazo · 4000+ observación.
+        Salvo 1032/1033 (`ALREADY_IN_SUNAT_CODES`): SUNAT ya lo registró, así que
+        es incierto (se reconcilia), no reintentable.
 
         «ACEPTADA» EXIGE UN CDR. Un código 4000+ sólo significa «aceptada con
         observaciones» cuando viene DENTRO de una constancia de recepción: la
@@ -430,6 +440,8 @@ class _SunatSoapClient:
         if not code.isdigit():
             return ProviderOutcome.UNKNOWN_RESPONSE
         value = int(code)
+        if value in _SunatSoapClient.ALREADY_IN_SUNAT_CODES:
+            return ProviderOutcome.UNKNOWN_RESPONSE
         if 100 <= value <= 1999:
             return ProviderOutcome.TRANSPORT_ERROR
         if 2000 <= value <= 3999:
