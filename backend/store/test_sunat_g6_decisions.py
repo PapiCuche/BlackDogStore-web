@@ -23,7 +23,7 @@ from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.db import IntegrityError, connection, transaction
 from django.forms.models import model_to_dict
-from django.test import TransactionTestCase, override_settings
+from django.test import SimpleTestCase, TransactionTestCase, override_settings
 from rest_framework.test import APIClient
 
 from store import fiscal_credentials
@@ -38,8 +38,11 @@ from store.models import AdminAuditLog, Company, CompanyRole, FiscalCredential, 
 from store.tenancy import LEGACY_ROLE_CAPABILITIES, has_capability
 from store.test_sunat_company_credentials import (
     BASE_SETTINGS, LEAK_MARKERS, MANAGE, P12_B, P12_PASSWORD, RUC_A, RUC_B, SOL_B, SWITCH_ON, URL, VIEW, _active,
-    _NoNetwork, _p12, installation_settings,
+    _NoNetwork, _p12, _revoke, _verify, installation_settings,
 )
+from store.models import FiscalDocument
+from store.test_sunat_issuer_gate import MATCHING as _GATE_MATCHING
+from store.test_sunat_issuer_gate import _Base as _GateBase
 from store.tests import _p2d_member, _p3_company
 
 User = get_user_model()
@@ -62,7 +65,7 @@ def _draft_and_verify(company, *, p12=P12_B, sol=SOL_B, environment='beta'):
     fiscal_credentials.save_draft(company, environment, actor=None, sol_user='USUARIOB',
                                   secrets={'sol_password': sol, 'certificate_p12': p12,
                                            'certificate_password': P12_PASSWORD}, version=None)
-    outcome = fiscal_credentials.verify(company, environment, actor=None)
+    outcome = _verify(company, environment, actor=None)
     return outcome, FiscalCredential.objects.get(company=company, environment=environment, status='draft')
 
 
@@ -177,23 +180,57 @@ class P1OnlyTheMasterGrantsTheCredentialsTest(_NoNetwork):
             accept_invitation(invitation, late)
         self.assertFalse(has_capability(late, self.b, VIEW))
 
-        # The master's own invitation does hand it over: it is the master's grant.
+        # Not even the master's invitation carries them: the grant is a separate act, to the person once inside.
         master = _master()
+        with self.assertRaises(StaffError):
+            create_invitation(company=self.b, email='elegida@example.invalid', first_name='Elegida',
+                              last_name='Prueba', role_id=fiscal.pk, invited_by=master)
         invitation, _raw, _created = create_invitation(
             company=self.b, email='elegida@example.invalid', first_name='Elegida', last_name='Prueba',
-            role_id=fiscal.pk, invited_by=master)
+            role_id=CompanyRole.objects.create(company=self.b, name='Base', slug='base-g6',
+                                               capabilities=['company.view']).pk, invited_by=master)
         chosen = User.objects.create_user('elegida_b', email='elegida@example.invalid', password='Pass123!')
         accept_invitation(invitation, chosen)
+        chosen_membership = Membership.objects.get(user=chosen, company=self.b)
+        master_client = _client(master)
+        granted = master_client.post('/api/admin/membership-role-assignments/',
+                                     {'membership': chosen_membership.pk, 'role': fiscal.pk}, format='json')
+        self.assertEqual(granted.status_code, 201, granted.data)
         self.assertTrue(has_capability(chosen, self.b, VIEW))
 
         # Deactivating and reactivating the person retires the grant; it is not handed back.
-        chosen_membership = Membership.objects.get(user=chosen, company=self.b)
-        master_client = _client(master)
         for active in (False, True):
             response = master_client.patch(f'/api/admin/staff/{chosen_membership.pk}/',
                                            {'company': self.b.pk, 'is_active': active}, format='json')
             self.assertEqual(response.status_code, 200, response.data)
         self.assertFalse(has_capability(chosen, self.b, VIEW))
+
+    def test_a_resent_invitation_whose_role_gained_the_codes_is_refused_on_acceptance(self):
+        """Review #478 #1: resending keeps `invited_by` (the master) and anybody with memberships.manage resends."""
+        from store.models import StaffInvitation
+        from store.staff_services import StaffError, accept_invitation, create_invitation, resend_invitation
+
+        master = _master()
+        plain = CompanyRole.objects.create(company=self.b, name='Plano', slug='plano-g6', capabilities=['company.view'])
+        invitation, _raw, _created = create_invitation(
+            company=self.b, email='reenvio@example.invalid', first_name='Re', last_name='Envio', role_id=plain.pk,
+            invited_by=master)
+        admin, _ = _p2d_member(self.b, 'admin_reenvio_b', ['company.view', 'memberships.manage'])
+        resent = _client(admin).post(f'/api/admin/staff/invitations/{invitation.pk}/resend/',
+                                     {'company': self.b.pk}, format='json')
+        self.assertEqual(resent.status_code, 200, resent.data)
+        CompanyRole.objects.filter(pk=plain.pk).update(capabilities=['company.view', VIEW, MANAGE])
+        invitation = StaffInvitation.objects.get(pk=invitation.pk)
+        self.assertEqual(invitation.invited_by, master)
+        person = User.objects.create_user('reenvio_b', email='reenvio@example.invalid', password='Pass123!')
+        with self.assertRaises(StaffError):
+            accept_invitation(invitation, person)
+        self.assertFalse(Membership.objects.filter(user=person).exists())
+        self.assertFalse(has_capability(person, self.b, VIEW))
+        # And a resend by the service itself changes nothing: acceptance asks the role as it is now.
+        invitation, _ = resend_invitation(StaffInvitation.objects.get(pk=invitation.pk))
+        with self.assertRaises(StaffError):
+            accept_invitation(invitation, person)
 
     def test_the_designated_officer_reaches_only_their_company(self):
         officer, _ = _p2d_member(self.b, 'oficial_solo_b', ['company.view', MANAGE, VIEW])
@@ -252,7 +289,8 @@ class P2ProductionIsTheMastersTest(_NoNetwork):
                         'certificate_password': P12_PASSWORD},
         }, format='json')
         self.assertEqual(response.status_code, 200, response.data)
-        verified = client.post(f'{URL}production/verify/?company={self.a.pk}', {}, format='json')
+        verified = client.post(f'{URL}production/verify/?company={self.a.pk}',
+                               {'id': response.data['id'], 'version': response.data['row_version']}, format='json')
         self.assertTrue(verified.data['ok'], verified.data)
         return FiscalCredential.objects.get(company=self.a, environment='production', status='draft')
 
@@ -264,20 +302,22 @@ class P2ProductionIsTheMastersTest(_NoNetwork):
         draft = self.prepare(manager)
         word = f'PRODUCCION {RUC_A}'
         activate = manager.post(f'{URL}production/activate/?company={self.a.pk}',
-                                {'version': draft.row_version, 'confirm': word}, format='json')
+                                {'id': draft.pk, 'version': draft.row_version, 'confirm': word}, format='json')
         self.assertEqual(activate.status_code, 403)
-        discard = manager.delete(f'{URL}production/draft/?company={self.a.pk}', {'version': draft.row_version},
-                                 format='json')
+        discard = manager.delete(f'{URL}production/draft/?company={self.a.pk}',
+                                 {'id': draft.pk, 'version': draft.row_version}, format='json')
         self.assertEqual(discard.status_code, 403)
         self.assertTrue(FiscalCredential.objects.filter(pk=draft.pk, status='draft').exists())
 
         master = _client(self.master)
         self.assertTrue(master.get(f'{URL}?company={self.a.pk}').data['can_manage_production'])
         done = master.post(f'{URL}production/activate/?company={self.a.pk}',
-                           {'version': draft.row_version, 'confirm': word}, format='json')
+                           {'id': draft.pk, 'version': draft.row_version, 'confirm': word}, format='json')
         self.assertEqual(done.status_code, 200, done.data)
 
-        revoke = manager.post(f'{URL}production/revoke/?company={self.a.pk}', {'confirm': 'REVOCAR'}, format='json')
+        revoke = manager.post(f'{URL}production/revoke/?company={self.a.pk}',
+                              {'confirm': 'REVOCAR', 'id': done.data['id'], 'version': done.data['row_version']},
+                              format='json')
         self.assertEqual(revoke.status_code, 403)
         active = FiscalCredential.objects.get(company=self.a, environment='production', status='active')
         self.assertTrue(active.sealed_secrets, 'a refused revocation destroys nothing')
@@ -292,10 +332,12 @@ class P2ProductionIsTheMastersTest(_NoNetwork):
             'secrets': {'sol_password': 'clave-beta-NoEsReal', 'certificate_p12': _p12(ca_issued_pem(RUC_A)),
                         'certificate_password': P12_PASSWORD},
         }, format='json')
-        manager.post(f'{URL}beta/verify/?company={self.a.pk}', {}, format='json')
+        seen = FiscalCredential.objects.get(company=self.a, environment='beta', status='draft')
+        manager.post(f'{URL}beta/verify/?company={self.a.pk}', {'id': seen.pk, 'version': seen.row_version},
+                     format='json')
         draft = FiscalCredential.objects.get(company=self.a, environment='beta', status='draft')
         response = manager.post(f'{URL}beta/activate/?company={self.a.pk}',
-                                {'version': draft.row_version, 'confirm': 'ACTIVAR'}, format='json')
+                                {'id': draft.pk, 'version': draft.row_version, 'confirm': 'ACTIVAR'}, format='json')
         self.assertEqual(response.status_code, 200, response.data)
 
 
@@ -383,7 +425,7 @@ class P3RotationTest(_NoNetwork):
         self.assertTrue(FiscalCredential.objects.filter(pk=draft.pk, status='draft').exists())
 
     def test_revoking_keeps_the_history_and_destroys_the_secrets(self):
-        fiscal_credentials.revoke(self.b, 'beta', actor=self.actor, confirm='REVOCAR', platform_admin=True)
+        _revoke(self.b, 'beta', actor=self.actor, confirm='REVOCAR', platform_admin=True)
         self.first.refresh_from_db()
         self.assertEqual((self.first.status, self.first.end_reason, self.first.sealed_secrets),
                          ('revoked', 'revoked', ''))
@@ -448,7 +490,7 @@ class P6OneRucOneActiveCompanyTest(_NoNetwork):
         self.a.refresh_from_db()
         response = self.master.patch(f'/api/admin/companies/{self.b.pk}/', {'tax_id': RUC_A}, format='json')
         self.assertEqual(response.status_code, 409, 'its active credentials still hold the RUC')
-        fiscal_credentials.revoke(self.a, 'beta', actor=None, confirm='REVOCAR', platform_admin=True)
+        _revoke(self.a, 'beta', actor=None, confirm='REVOCAR', platform_admin=True)
         response = self.master.patch(f'/api/admin/companies/{self.b.pk}/', {'tax_id': RUC_A}, format='json')
         self.assertEqual(response.status_code, 200, response.data)
 
@@ -596,25 +638,26 @@ class TwoClaimsOfOneRucAtOnceTest(TransactionTestCase):
         """The company lock is FOR NO KEY UPDATE: an insert that references the company does not wait on it."""
         from store.models import Branch
 
-        held = threading.Event()
-        waited = []
+        held, released = threading.Event(), threading.Event()
+        finished_while_held = []
 
         def credential_operation():
             try:
                 with transaction.atomic():
                     fiscal_credentials.claim_ruc_problem(self.x, tax_id=RUC_B, is_active=True)
                     held.set()
-                    time.sleep(1.5)
+                    time.sleep(8)                     # far longer than an insert, even on a loaded server
+                    released.set()
             finally:
                 connection.close()
 
         def insert_referencing_the_company():
             try:
-                held.wait(5)
-                started = time.monotonic()
+                held.wait(30)
                 with transaction.atomic():
                     Branch.objects.create(company=self.x, name='Mientras tanto', is_active=True)
-                waited.append(time.monotonic() - started)
+                # Ordering, not wall-clock time: the insert finished while the lock was still held.
+                finished_while_held.append(not released.is_set())
             finally:
                 connection.close()
 
@@ -622,9 +665,8 @@ class TwoClaimsOfOneRucAtOnceTest(TransactionTestCase):
         for thread in threads:
             thread.start()
         for thread in threads:
-            thread.join(30)
-        self.assertEqual(len(waited), 1)
-        self.assertLess(waited[0], 1.0, 'the insert waited for the credential lock')
+            thread.join(60)
+        self.assertEqual(finished_while_held, [True], 'the insert waited for the credential lock')
 
     def test_a_claim_outside_a_transaction_is_a_programming_error(self):
         with self.assertRaises(RuntimeError):
@@ -684,3 +726,337 @@ class OneEnvironmentFromResolvingToSigningTest(_NoNetwork):
         for module, calls in ((fiscal_views, 2), (fiscal_summary_views, 1), (fiscal_void_views, 1)):
             with self.subTest(module=module.__name__):
                 self.assertEqual(inspect.getsource(module).count("credentials_environment="), calls)
+
+
+# -- independent review of #478 (findings 2–12) ------------------------------------------------------------------
+
+@override_settings(**installation_settings(**SWITCH_ON))
+class StaleVersionsAreConflictsTest(_NoNetwork):
+    """Review #3: verify and revoke act on the version on the caller's screen, never on whatever runs now."""
+
+    def setUp(self):
+        super().setUp()
+        self.manager, _ = _p2d_member(self.b, 'gestor_rev_b', ['company.view', MANAGE, VIEW])
+        self.client_b = _client(self.manager)
+
+    def test_revoking_what_was_seen_never_destroys_a_version_activated_meanwhile(self):
+        seen = _active(self.b, sol_user='USUARIOB', sol_password=SOL_B, p12=P12_B)
+        _outcome, draft = _draft_and_verify(self.b, sol='clave-nueva-NoEsReal')
+        newer = fiscal_credentials.activate(self.b, 'beta', actor=None, version=draft.row_version,
+                                            confirm='ACTIVAR', platform_admin=True)
+        # Both rows went draft → verified → active: the same row_version. Only the id tells them apart.
+        self.assertEqual(seen.row_version, newer.row_version)
+        response = self.client_b.post(f'{URL}beta/revoke/?company={self.b.pk}',
+                                      {'confirm': 'REVOCAR', 'id': seen.pk, 'version': seen.row_version},
+                                      format='json')
+        self.assertEqual(response.status_code, 409, response.data)
+        newer.refresh_from_db()
+        self.assertEqual(newer.status, 'active')
+        self.assertTrue(newer.sealed_secrets)
+        self.assertTrue(AdminAuditLog.objects.filter(action='fiscal_credential_revoke_refused',
+                                                     metadata__detail='stale').exists())
+        missing = self.client_b.post(f'{URL}beta/revoke/?company={self.b.pk}', {'confirm': 'REVOCAR'}, format='json')
+        self.assertEqual(missing.status_code, 409)
+        done = self.client_b.post(f'{URL}beta/revoke/?company={self.b.pk}',
+                                  {'confirm': 'REVOCAR', 'id': newer.pk, 'version': newer.row_version}, format='json')
+        self.assertEqual(done.status_code, 200, done.data)
+
+    def test_verifying_another_draft_with_the_same_row_version_is_a_conflict(self):
+        first = fiscal_credentials.save_draft(self.b, 'beta', actor=None, sol_user='USUARIOB',
+                                              secrets={'sol_password': SOL_B, 'certificate_p12': P12_B,
+                                                       'certificate_password': P12_PASSWORD}, version=None)
+        fiscal_credentials.discard_draft(self.b, 'beta', actor=None, version=first.row_version, platform_admin=True)
+        second = fiscal_credentials.save_draft(self.b, 'beta', actor=None, sol_user='USUARIOB',
+                                               secrets={'sol_password': SOL_B, 'certificate_p12': P12_B,
+                                                        'certificate_password': P12_PASSWORD}, version=None)
+        self.assertEqual(first.row_version, second.row_version)
+        response = self.client_b.post(f'{URL}beta/verify/?company={self.b.pk}',
+                                      {'id': first.pk, 'version': first.row_version}, format='json')
+        self.assertEqual(response.status_code, 409, response.data)
+
+    def test_verifying_a_draft_that_changed_meanwhile_is_a_conflict(self):
+        first = fiscal_credentials.save_draft(self.b, 'beta', actor=None, sol_user='USUARIOB',
+                                              secrets={'sol_password': SOL_B, 'certificate_p12': P12_B,
+                                                       'certificate_password': P12_PASSWORD}, version=None)
+        seen = first.row_version
+        fiscal_credentials.save_draft(self.b, 'beta', actor=None, secrets={'sol_password': 'otra-NoEsReal'},
+                                      version=seen)
+        response = self.client_b.post(f'{URL}beta/verify/?company={self.b.pk}', {'id': first.pk, 'version': seen},
+                                      format='json')
+        self.assertEqual(response.status_code, 409, response.data)
+        self.assertFalse(FiscalCredential.objects.get(company=self.b, status='draft').validated)
+
+
+@override_settings(**installation_settings(**SWITCH_ON))
+class SealingAndParsingTest(_NoNetwork):
+    def test_the_sealed_text_is_bound_to_its_environment_too(self):
+        """Review #7."""
+        from store.integrations import secret_store
+
+        version = _active(self.b, sol_user='USUARIOB', sol_password=SOL_B, p12=P12_B)
+        self.assertEqual(fiscal_credentials._open(version)['sol_password'], SOL_B)
+        version.environment = 'production'           # the same text read as another environment's
+        with self.assertRaises(secret_store.SecretStoreError):
+            fiscal_credentials._open(version)
+
+    def test_an_unexpected_parser_error_is_a_generic_field_error(self):
+        """Review #11: never the library's message (it may quote the input), never a chained traceback."""
+        with mock.patch('store.fiscal.certificate.pkcs12.load_key_and_certificates',
+                        side_effect=TypeError(f'entrada {SOL_B} {P12_PASSWORD}')):
+            with self.assertRaises(fiscal_credentials.CredentialError) as caught:
+                fiscal_credentials.save_draft(self.b, 'beta', actor=None, sol_user='USUARIOB',
+                                              secrets={'sol_password': SOL_B, 'certificate_p12': P12_B,
+                                                       'certificate_password': P12_PASSWORD}, version=None)
+        text = str(caught.exception.errors)
+        self.assertNotIn(SOL_B, text)
+        self.assertNotIn(P12_PASSWORD, text)
+        self.assertTrue(caught.exception.__suppress_context__)
+        self.assertFalse(FiscalCredential.objects.filter(company=self.b).exists())
+
+    def test_reseal_takes_the_companies_first_then_the_rows_in_order(self):
+        """Review #6: the documented lock order, so a rotation of the root key never cycles with an activation."""
+        from django.test.utils import CaptureQueriesContext
+
+        _active(self.a, sol_user='USUARIOA', sol_password='clave-a-NoEsReal', p12=_p12(ca_issued_pem(RUC_A)))
+        _active(self.b, sol_user='USUARIOB', sol_password=SOL_B, p12=P12_B)
+        with CaptureQueriesContext(connection) as queries:
+            self.assertEqual(fiscal_credentials.reseal_all(), 2)
+        sql = [query['sql'] for query in queries.captured_queries]
+        companies = next(i for i, q in enumerate(sql) if 'FROM "store_company"' in q and 'FOR NO KEY UPDATE' in q)
+        rows = next(i for i, q in enumerate(sql) if 'FROM "store_fiscalcredential"' in q and 'FOR UPDATE' in q)
+        self.assertLess(companies, rows)
+        self.assertIn('ORDER BY "store_fiscalcredential"."company_id" ASC, "store_fiscalcredential"."id" ASC',
+                      sql[rows])
+        self.assertEqual(resolve_credentials(self.b, signing=True)['sol_password'], SOL_B)
+
+
+@override_settings(**BASE_SETTINGS)
+class P6EverywhereTest(_NoNetwork):
+    def test_a_ruc_with_spaces_is_the_same_ruc(self):
+        """Review #9: compared trimmed, as the 0201 audit compares them."""
+        Company.objects.filter(pk=self.a.pk).update(tax_id=f' {RUC_A} ')
+        with transaction.atomic():
+            self.assertEqual(fiscal_credentials.claim_ruc_problem(self.b, tax_id=RUC_A, is_active=True),
+                             fiscal_credentials.RUC_UNAVAILABLE)
+
+    def test_the_django_admin_cannot_take_a_ruc_in_use(self):
+        """Review #8."""
+        from django.core.exceptions import PermissionDenied
+        from django.test import RequestFactory
+
+        from store.admin import CompanyAdmin, CompanyAdminForm
+
+        form = CompanyAdminForm(instance=self.b, data={'name': self.b.name, 'slug': self.b.slug,
+                                                       'legal_name': self.b.legal_name, 'tax_id': RUC_A,
+                                                       'is_active': True})
+        self.assertFalse(form.is_valid())
+        self.assertEqual(form.errors['tax_id'], [fiscal_credentials.RUC_UNAVAILABLE])
+        # And again under the lock, at the write (the form's answer could have been overtaken).
+        from django.contrib.admin.sites import AdminSite
+
+        request = RequestFactory().post('/')
+        request.user = User.objects.create_superuser('admin_dj_g6', 'dj@example.invalid', 'Pass123!')
+        self.b.tax_id = RUC_A
+        with self.assertRaises(PermissionDenied):
+            CompanyAdmin(Company, AdminSite()).save_model(request, self.b, form, change=True)
+        self.assertEqual(Company.objects.get(pk=self.b.pk).tax_id, RUC_B)
+
+
+class TheBetaSmokeStaysInBetaTest(_NoNetwork):
+    """Review #2: the BETA smoke command pins BETA in every resolver and signer, and refuses anything else."""
+
+    def setUp(self):
+        super().setUp()
+        from store.models import FiscalDocumentType, FiscalSeries
+
+        FiscalSeries.objects.create(company=self.a, document_type=FiscalDocumentType.INVOICE, series='F001')
+
+    def run_smoke(self, credentials_environment='beta'):
+        from django.core.management import call_command
+
+        from store.management.commands import fiscal_beta_smoke as smoke
+
+        credentials = {'ruc': RUC_A, 'sol_user': 'U', 'sol_password': 'p', 'cert_pem': b'-', 'key_pem': b'-',
+                       'environment': credentials_environment}
+        document = mock.Mock(document_id='F001-1', environment='beta')
+        with override_settings(FISCAL_BETA_SMOKE_ENABLED=True), \
+                mock.patch.object(smoke, 'fiscal_enabled', return_value=True), \
+                mock.patch.object(smoke, 'resolve_credentials', return_value=credentials) as resolved, \
+                mock.patch.object(smoke.Command, '_paid_order', return_value=mock.Mock()), \
+                mock.patch.object(smoke.Command, '_report_document'), \
+                mock.patch.object(smoke, 'get_or_create_fiscal_document', return_value=(document, True)), \
+                mock.patch.object(smoke, 'sign_fiscal_document', return_value=document) as signed, \
+                mock.patch.object(smoke, 'submit_fiscal_document', return_value=document), \
+                mock.patch.object(smoke, 'resolve_provider') as provider:
+            call_command('fiscal_beta_smoke', '--company-tax-id', RUC_A, stdout=mock.Mock())
+        return resolved, signed, provider
+
+    def test_every_resolver_and_signer_is_asked_for_beta(self):
+        resolved, signed, provider = self.run_smoke()
+        self.assertEqual(resolved.call_args.kwargs['environment'], 'beta')
+        self.assertEqual(signed.call_args.kwargs['credentials_environment'], 'beta')
+        self.assertEqual(provider.call_args.kwargs['environment'], 'beta')
+
+    def test_credentials_of_another_environment_stop_it_before_anything(self):
+        from django.core.management import CommandError
+
+        with self.assertRaises(CommandError):
+            self.run_smoke(credentials_environment='production')
+
+
+class SubmissionUnknownGuardTest(SimpleTestCase):
+    """
+    Review #4, ready for the re-point: once #467's 0200 is in the graph, every store node that depends on it carries
+    `refuse_reverse_with_discarded_cdrs`, placed so that on reverse it runs before any schema operation of the node is
+    undone (a later index than every non-RunPython operation). Inert until 0200 exists.
+    """
+
+    ROOT = ('store', '0200_fiscal_submission_unknown')
+
+    def test_every_node_below_0200_refuses_before_dropping_anything(self):
+        from django.db import migrations
+        from django.db.migrations.loader import MigrationLoader
+
+        loader = MigrationLoader(None, ignore_no_migrations=True)
+        if self.ROOT not in loader.graph.node_map:
+            self.skipTest('0200_fiscal_submission_unknown (#467) is not on this branch yet.')
+        seen, todo = set(), list(loader.graph.node_map[self.ROOT].children)
+        while todo:
+            node = todo.pop()
+            if node.key not in seen:
+                seen.add(node.key)
+                todo.extend(node.children)
+        for key in sorted(key for key in seen if key[0] == 'store'):
+            with self.subTest(node=key[1]):
+                operations = loader.disk_migrations[key].operations
+                guards = [index for index, op in enumerate(operations) if isinstance(op, migrations.RunPython)
+                          and getattr(op.reverse_code, '__name__', '') == 'refuse_reverse_with_discarded_cdrs']
+                self.assertTrue(guards, 'falta la guarda de 0200')
+                schema = [index for index, op in enumerate(operations) if not isinstance(op, migrations.RunPython)]
+                self.assertGreater(guards[-1], max(schema, default=-1))
+
+
+@override_settings(**dict(BASE_SETTINGS, **_GATE_MATCHING))
+class SwitchOffDifferencesStayHarmlessTest(_GateBase):
+    """
+    Review #5, the one behaviour that changes with the switch OFF: credentials resolved for one environment never sign
+    a document of another (503). The number reserved for that document is not lost: the retry signs THAT document,
+    with that number, and creates no other.
+    """
+
+    def test_the_retry_signs_the_same_document_with_the_same_number(self):
+        from store import fiscal_views
+
+        real = fiscal_views.issuing_credentials
+        calls = []
+
+        def flipped(*args, **kwargs):
+            credentials, refused = real(*args, **kwargs)
+            calls.append(1)
+            if credentials is not None and len(calls) == 1:
+                credentials = {**credentials, 'environment': 'production'}   # the console moved meanwhile
+            return credentials, refused
+
+        order = self.order()
+        with mock.patch.object(fiscal_views, 'issuing_credentials', side_effect=flipped):
+            first = self.issue(order)
+            self.assertEqual(first.status_code, 503, first.data)
+            self.assertIn('otro ambiente', first.data['detail'])
+            second = self.issue(order)
+        self.assertIn(second.status_code, (200, 201), second.data)
+        documents = FiscalDocument.objects.filter(company=self.company)
+        self.assertEqual(documents.count(), 1)
+        self.assertEqual(documents.get().document_id, 'F001-1')
+        self.assertTrue(documents.get().signed_xml)
+        self.series.refresh_from_db()
+        self.assertEqual(self.series.next_number, 2)
+
+
+@override_settings(**dict(BASE_SETTINGS, **_GATE_MATCHING, **SWITCH_ON))
+class SwitchOnSignsWithTheCompanysOwnCertificateTest(_GateBase):
+    """Review #12: issuing an order end to end with the switch ON signs with the company's OWN certificate."""
+
+    def test_the_signature_carries_the_companys_certificate_not_the_installations(self):
+        import base64 as b64
+
+        from cryptography import x509 as x509_
+        from cryptography.hazmat.primitives import serialization as ser
+
+        from store.test_sunat_company_credentials import CERT_A, P12_A
+
+        _active(self.company, sol_user='PROPIO', sol_password='clave-propia-NoEsReal', p12=P12_A)
+        response = self.issue(self.order())
+        self.assertEqual(response.status_code, 201, response.data)
+        signed = FiscalDocument.objects.get(pk=response.data['id']).signed_xml
+        signed = signed.decode() if isinstance(signed, bytes) else signed
+
+        def der(pem):
+            return b64.b64encode(x509_.load_pem_x509_certificate(pem).public_bytes(ser.Encoding.DER)).decode()
+
+        own = der(CERT_A[1])
+        installation = der(_GATE_MATCHING['FISCAL_CERT_PEM'].encode())
+        self.assertIn(own, ''.join(signed.split()))
+        self.assertNotIn(installation, ''.join(signed.split()))
+
+
+@override_settings(**dict(BASE_SETTINGS, **_GATE_MATCHING, **SWITCH_ON))
+class ActivationAgainstIssuingTest(TransactionTestCase):
+    """Review #12: an activation holding its locks never makes an invoice being issued for the company wait."""
+
+    def setUp(self):
+        if connection.vendor != 'postgresql':
+            self.skipTest('Only PostgreSQL has the lock modes this test is about.')
+        cache.clear()
+        self.gate = _GateBase()
+        self.gate.setUp()
+
+    def test_issuing_does_not_wait_for_an_activation(self):
+        from store.fiscal_services import get_or_create_fiscal_document
+        from store.test_sunat_company_credentials import P12_A
+
+        company = self.gate.company
+        fiscal_credentials.save_draft(company, 'beta', actor=None, sol_user='PROPIO',
+                                      secrets={'sol_password': 'clave-NoEsReal', 'certificate_p12': P12_A,
+                                               'certificate_password': P12_PASSWORD}, version=None)
+        draft = FiscalCredential.objects.get(company=company, status='draft')
+        self.assertTrue(fiscal_credentials.verify(company, 'beta', actor=None, credential_id=draft.pk,
+                                                  version=draft.row_version)['ok'])
+        draft.refresh_from_db()
+        order = self.gate.order()
+        held, released, finished_while_held, outcomes = threading.Event(), threading.Event(), [], []
+
+        def slow_local_problems(*args, **kwargs):
+            held.set()
+            time.sleep(8)                             # the activation holds every lock it takes meanwhile
+            released.set()
+            return []
+
+        def activation():
+            try:
+                fiscal_credentials.activate(company, 'beta', actor=None, version=draft.row_version,
+                                            confirm='ACTIVAR', platform_admin=True)
+                outcomes.append('activated')
+            except Exception as exc:  # noqa: BLE001 — the test reads it
+                outcomes.append(repr(exc))
+            finally:
+                connection.close()
+
+        def issuing():
+            try:
+                held.wait(30)
+                with transaction.atomic():
+                    get_or_create_fiscal_document(order)
+                finished_while_held.append(not released.is_set())
+            except Exception as exc:  # noqa: BLE001 — the test reads it
+                outcomes.append(repr(exc))
+            finally:
+                connection.close()
+
+        with mock.patch.object(fiscal_credentials, '_local_problems', side_effect=slow_local_problems):
+            threads = [threading.Thread(target=activation), threading.Thread(target=issuing)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(90)
+        self.assertEqual(outcomes, ['activated'], (outcomes, [thread.is_alive() for thread in threads]))
+        self.assertEqual(finished_while_held, [True], 'issuing waited for the activation')

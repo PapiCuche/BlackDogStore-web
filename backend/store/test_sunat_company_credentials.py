@@ -93,13 +93,29 @@ def installation_settings(ruc=RUC_A, key_cert=CERT_A, **extra):
 SWITCH_ON = dict(FISCAL_COMPANY_CREDENTIALS_ENABLED=True)
 
 
+def _verify(company, environment, *, actor=None, now=None):
+    """`fiscal_credentials.verify` on the draft as it is now (its row_version), or NotFound without one."""
+    row = FiscalCredential.objects.filter(company=company, environment=environment, status='draft').first()
+    return fiscal_credentials.verify(company, environment, actor=actor, now=now,
+                                     credential_id=row.pk if row is not None else None,
+                                     version=row.row_version if row is not None else None)
+
+
+def _revoke(company, environment, *, actor=None, confirm='REVOCAR', platform_admin=True):
+    """`fiscal_credentials.revoke` on the active version as it is now (its row_version)."""
+    row = FiscalCredential.objects.filter(company=company, environment=environment, status='active').first()
+    return fiscal_credentials.revoke(company, environment, actor=actor, confirm=confirm, platform_admin=platform_admin,
+                                     credential_id=row.pk if row is not None else None,
+                                     version=row.row_version if row is not None else None)
+
+
 def _active(company, *, sol_user, sol_password, p12, environment=FiscalEnvironment.BETA, actor=None):
     """An ACTIVE version for `company`, through the service (draft → verify → activate)."""
     fiscal_credentials.save_draft(
         company, environment, actor=actor, sol_user=sol_user,
         secrets={'sol_password': sol_password, 'certificate_p12': p12, 'certificate_password': P12_PASSWORD},
         version=None)
-    outcome = fiscal_credentials.verify(company, environment, actor=actor)
+    outcome = _verify(company, environment, actor=actor)
     assert outcome['ok'], outcome
     draft = FiscalCredential.objects.get(company=company, environment=environment, status='draft')
     word = fiscal_credentials.activation_word(company, environment)
@@ -218,7 +234,7 @@ class RotationAndRevocationTest(_NoNetwork):
                                               secrets={'sol_password': 'clave-rotada-NoEsReal'}, version=None)
         # A new draft starts from what runs: the certificate came along.
         self.assertTrue(draft.secret_meta.get('certificate_p12'))
-        self.assertTrue(fiscal_credentials.verify(self.b, 'beta', actor=None)['ok'])
+        self.assertTrue(_verify(self.b, 'beta', actor=None)['ok'])
         draft.refresh_from_db()
         second = fiscal_credentials.activate(self.b, 'beta', actor=None, version=draft.row_version,
                                              confirm=fiscal_credentials.activation_word(self.b, 'beta'),
@@ -240,7 +256,7 @@ class RotationAndRevocationTest(_NoNetwork):
         with self.assertRaises(fiscal_credentials.Conflict):
             fiscal_credentials.activate(self.b, 'beta', actor=None, version=draft.row_version, confirm=word,
                                         platform_admin=True)
-        fiscal_credentials.verify(self.b, 'beta', actor=None)
+        _verify(self.b, 'beta', actor=None)
         with self.assertRaises(fiscal_credentials.Conflict):
             fiscal_credentials.activate(self.b, 'beta', actor=None, version=draft.row_version, confirm=word,
                                         platform_admin=True)
@@ -250,7 +266,7 @@ class RotationAndRevocationTest(_NoNetwork):
         fiscal_credentials.save_draft(self.b, 'beta', actor=None, sol_user='USUARIOB',
                                       secrets={'sol_password': SOL_B, 'certificate_p12': P12_B,
                                                'certificate_password': P12_PASSWORD}, version=None)
-        fiscal_credentials.verify(self.b, 'beta', actor=None)
+        _verify(self.b, 'beta', actor=None)
         draft = FiscalCredential.objects.get(company=self.b, status='draft')
         with self.assertRaises(fiscal_credentials.CredentialError) as caught:
             fiscal_credentials.activate(self.b, 'beta', actor=None, version=draft.row_version, confirm='si',
@@ -263,7 +279,7 @@ class RotationAndRevocationTest(_NoNetwork):
         fiscal_credentials.save_draft(self.b, 'beta', actor=None, sol_user='USUARIOB',
                                       secrets={'sol_password': SOL_B, 'certificate_p12': P12_B,
                                                'certificate_password': P12_PASSWORD}, version=None)
-        fiscal_credentials.verify(self.b, 'beta', actor=None)
+        _verify(self.b, 'beta', actor=None)
         draft = FiscalCredential.objects.get(company=self.b, status='draft')
         word = fiscal_credentials.activation_word(self.b, 'beta')
         Company.objects.filter(pk=self.b.pk).update(tax_id='20555555551')
@@ -275,8 +291,8 @@ class RotationAndRevocationTest(_NoNetwork):
     def test_revoking_needs_the_word_destroys_the_secrets_and_leaves_no_foreign_fallback(self):
         version = _active(self.b, sol_user='USUARIOB', sol_password=SOL_B, p12=P12_B)
         with self.assertRaises(fiscal_credentials.CredentialError):
-            fiscal_credentials.revoke(self.b, 'beta', actor=None, confirm='no', platform_admin=True)
-        fiscal_credentials.revoke(self.b, 'beta', actor=None, confirm='REVOCAR', platform_admin=True)
+            _revoke(self.b, 'beta', actor=None, confirm='no', platform_admin=True)
+        _revoke(self.b, 'beta', actor=None, confirm='REVOCAR', platform_admin=True)
         version.refresh_from_db()
         self.assertEqual((version.status, version.sealed_secrets), ('revoked', ''))
         with self.assertRaises(FiscalConfigError):
@@ -285,7 +301,7 @@ class RotationAndRevocationTest(_NoNetwork):
 
     def test_revoking_the_owners_version_goes_back_to_the_installation(self):
         _active(self.a, sol_user='USUARIOA', sol_password=SOL_A, p12=P12_A)
-        fiscal_credentials.revoke(self.a, 'beta', actor=None, confirm='REVOCAR', platform_admin=True)
+        _revoke(self.a, 'beta', actor=None, confirm='REVOCAR', platform_admin=True)
         self.assertEqual(resolve_credentials(self.a, signing=True)['sol_password'], SOL_INSTALL)
 
     def test_the_database_refuses_secrets_on_a_retired_version(self):
@@ -311,7 +327,7 @@ class ProductionVersionsTest(_NoNetwork):
         fiscal_credentials.save_draft(self.a, 'production', actor=None, sol_user='USUARIOA',
                                       secrets={'sol_password': SOL_A, 'certificate_p12': p12,
                                                'certificate_password': P12_PASSWORD}, version=None)
-        return fiscal_credentials.verify(self.a, 'production', actor=None)
+        return _verify(self.a, 'production', actor=None)
 
     def test_the_activation_word_names_the_ruc(self):
         self.assertEqual(fiscal_credentials.activation_word(self.a, 'production'), f'PRODUCCION {RUC_A}')
@@ -345,7 +361,7 @@ class ProductionVersionsTest(_NoNetwork):
                                         confirm=f'PRODUCCION {RUC_A}', platform_admin=True)
         with mock.patch.object(fiscal_credentials, '_has_documents', return_value=True):
             with self.assertRaises(fiscal_credentials.Blocked):
-                fiscal_credentials.revoke(self.a, 'production', actor=None, confirm='REVOCAR', platform_admin=True)
+                _revoke(self.a, 'production', actor=None, confirm='REVOCAR', platform_admin=True)
 
 
 class _Api(_NoNetwork):
@@ -392,12 +408,16 @@ class ApiPermissionsTest(_Api):
     def test_a_company_manager_cannot_activate_production(self):
         client = self.as_(self.manager)
         self.assertEqual(self.put_draft(client, 'production', p12=_p12(ca_issued_pem(RUC_B))).status_code, 200)
-        self.assertEqual(client.post(f'{URL}production/verify/?company={self.b.pk}', {}, format='json').status_code,
+        seen = FiscalCredential.objects.get(company=self.b, environment='production', status='draft')
+        self.assertEqual(client.post(f'{URL}production/verify/?company={self.b.pk}',
+                                     {'id': seen.pk, 'version': seen.row_version},
+                                     format='json').status_code,
                          200)
         draft = FiscalCredential.objects.get(company=self.b, status='draft')
         with override_settings(FISCAL_PRODUCTION_ENABLED=True):
             response = client.post(f'{URL}production/activate/?company={self.b.pk}',
-                                   {'version': draft.row_version, 'confirm': f'PRODUCCION {RUC_B}'}, format='json')
+                                   {'id': draft.pk, 'version': draft.row_version, 'confirm': f'PRODUCCION {RUC_B}'},
+                                   format='json')
         self.assertEqual(response.status_code, 403)
 
     def test_an_unknown_environment_is_not_found(self):
@@ -421,7 +441,9 @@ class ApiFlowAndSecrecyTest(_Api):
             saved = self.put_draft(client)
             self.assertEqual(saved.status_code, 200, saved.content)
             bodies.append(saved.content)
-            verified = client.post(f'{URL}beta/verify/?company={self.b.pk}', {}, format='json')
+            verified = client.post(f'{URL}beta/verify/?company={self.b.pk}',
+                                   {'id': saved.data['id'], 'version': saved.data['row_version']},
+                                   format='json')
             self.assertEqual(verified.status_code, 200, verified.content)
             self.assertTrue(verified.data['ok'])
             bodies.append(verified.content)
@@ -429,7 +451,8 @@ class ApiFlowAndSecrecyTest(_Api):
             bodies.append(listing.content)
             draft = listing.data['environments'][0]['draft']
             activated = client.post(f'{URL}beta/activate/?company={self.b.pk}',
-                                    {'version': draft['row_version'], 'confirm': listing.data['environments'][0][
+                                    {'id': draft['id'], 'version': draft['row_version'],
+                                     'confirm': listing.data['environments'][0][
                                         'activation_word']}, format='json')
             self.assertEqual(activated.status_code, 200, activated.content)
             bodies.append(activated.content)
@@ -480,8 +503,9 @@ class ApiFlowAndSecrecyTest(_Api):
 
     def test_discarding_a_draft(self):
         client = self.as_(self.manager)
-        version = self.put_draft(client).data['row_version']
-        response = client.delete(f'{URL}beta/draft/?company={self.b.pk}', {'version': version}, format='json')
+        saved = self.put_draft(client).data
+        response = client.delete(f'{URL}beta/draft/?company={self.b.pk}',
+                                 {'id': saved['id'], 'version': saved['row_version']}, format='json')
         self.assertEqual(response.status_code, 204)
         self.assertFalse(FiscalCredential.objects.filter(company=self.b).exists())
         self.assertTrue(AdminAuditLog.objects.filter(action='fiscal_credential_draft_discarded').exists())
@@ -598,7 +622,7 @@ def _production_version(company, *, sol_password, key_cert):
     fiscal_credentials.save_draft(company, 'production', actor=None, sol_user='USUARIOP',
                                   secrets={'sol_password': sol_password, 'certificate_p12': _p12(key_cert),
                                            'certificate_password': P12_PASSWORD}, version=None)
-    assert fiscal_credentials.verify(company, 'production', actor=None)['ok']
+    assert _verify(company, 'production', actor=None)['ok']
     draft = FiscalCredential.objects.get(company=company, environment='production', status='draft')
     with override_settings(FISCAL_PRODUCTION_ENABLED=True):
         return fiscal_credentials.activate(company, 'production', actor=None, version=draft.row_version,
@@ -658,7 +682,7 @@ class ProductionStaysWithTheMasterAndTheIssuerTest(_NoNetwork):
         fiscal_credentials.save_draft(self.b, 'production', actor=None, sol_user='USUARIOB',
                                       secrets={'sol_password': SOL_B, 'certificate_p12': _p12(ca_issued_pem(RUC_B)),
                                                'certificate_password': P12_PASSWORD}, version=None)
-        self.assertTrue(fiscal_credentials.verify(self.b, 'production', actor=None)['ok'])
+        self.assertTrue(_verify(self.b, 'production', actor=None)['ok'])
         draft = FiscalCredential.objects.get(company=self.b, status='draft')
         with override_settings(FISCAL_PRODUCTION_ENABLED=True):
             with self.assertRaises(fiscal_credentials.CredentialError) as caught:
@@ -692,7 +716,7 @@ class HistoryAndRefusalsTest(_NoNetwork):
     def test_a_refused_revocation_is_audited(self):
         _active(self.b, sol_user='USUARIOB', sol_password=SOL_B, p12=P12_B)
         with self.assertRaises(fiscal_credentials.CredentialError):
-            fiscal_credentials.revoke(self.b, 'beta', actor=None, confirm='no', platform_admin=False)
+            _revoke(self.b, 'beta', actor=None, confirm='no', platform_admin=False)
         refused = AdminAuditLog.objects.get(action='fiscal_credential_revoke_refused')
         self.assertEqual((refused.company, refused.metadata['detail']), (self.b, 'confirm'))
 

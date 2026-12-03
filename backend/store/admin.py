@@ -1,3 +1,4 @@
+from django import forms
 from django.contrib import admin
 from .models import (
     AccountToken, AdminAuditLog, Category, Product,
@@ -292,6 +293,27 @@ class BranchInline(admin.TabularInline):
     show_change_link = True
 
 
+class CompanyAdminForm(forms.ModelForm):
+    """G6 P6 in the Django admin too: a company never takes (or comes back to life with) a RUC another uses."""
+
+    class Meta:
+        model = Company
+        fields = '__all__'
+
+    def clean(self):
+        from django.db import transaction
+
+        from .fiscal_credentials import claim_ruc_problem
+
+        data = super().clean()
+        with transaction.atomic():
+            problem = claim_ruc_problem(self.instance if self.instance.pk else None,
+                                        tax_id=data.get('tax_id', ''), is_active=data.get('is_active', True))
+        if problem:
+            raise forms.ValidationError({'tax_id': problem})
+        return data
+
+
 @admin.register(Company)
 class CompanyAdmin(admin.ModelAdmin):
     """
@@ -304,6 +326,7 @@ class CompanyAdmin(admin.ModelAdmin):
     readonly_fields = ('created_at', 'updated_at')
     prepopulated_fields = {'slug': ('name',)}
     inlines = [BranchInline]
+    form = CompanyAdminForm
 
     def has_delete_permission(self, request, obj=None):
         # Never remove a tenant from the admin; deactivate it.
@@ -318,9 +341,18 @@ class CompanyAdmin(admin.ModelAdmin):
         every Company write anywhere (including migration 0015's historical
         model, and fixtures), which is both surprising and hard to test.
         """
-        from .company_provisioning import provision_company_access_defaults
+        from django.core.exceptions import PermissionDenied
+        from django.db import transaction
 
-        super().save_model(request, obj, form, change)
+        from .company_provisioning import provision_company_access_defaults
+        from .fiscal_credentials import claim_ruc_problem
+
+        with transaction.atomic():
+            # G6 P6 again UNDER THE LOCK, with the write: the form's check could have been overtaken.
+            problem = claim_ruc_problem(obj if change else None, tax_id=obj.tax_id, is_active=obj.is_active)
+            if problem:
+                raise PermissionDenied(problem)
+            super().save_model(request, obj, form, change)
         if not change:
             provision_company_access_defaults(obj, actor=request.user)
 

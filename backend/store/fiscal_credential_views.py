@@ -85,6 +85,16 @@ class _Base(APIView):
         return (managed, None) if managed is not None else (None, error)
 
     @staticmethod
+    def credential_id(data) -> int | None:
+        """The id of the version on the caller's screen (with `version`, its row_version): required to decide."""
+        raw = _version(data.get('id'))
+        if raw is False:
+            raise svc.CredentialError({'id': 'Tiene que ser un número entero.'})
+        if raw is None:
+            raise svc.Conflict('Falta la versión que tienes en pantalla. Vuelve a cargarla.')
+        return raw
+
+    @staticmethod
     def version(data) -> int | None:
         version = _version(data.get('version'))
         if version is False:
@@ -129,7 +139,8 @@ class FiscalCredentialDraftView(_Base):
             return error
         data = request.data if isinstance(request.data, dict) else {}
         svc.discard_draft(company, environment, actor=request.user, version=self.version(data),
-                          platform_admin=is_platform_admin(request.user), request=request)
+                          credential_id=self.credential_id(data), platform_admin=is_platform_admin(request.user),
+                          request=request)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -146,11 +157,14 @@ class FiscalCredentialActionView(_Base):
         data = self.body(request)
         admin = is_platform_admin(request.user)
         if action == 'verify':
-            return Response(svc.verify(company, environment, actor=request.user, request=request))
+            return Response(svc.verify(company, environment, actor=request.user, version=self.version(data),
+                                       credential_id=self.credential_id(data), request=request))
         if action == 'activate':
             active = svc.activate(company, environment, actor=request.user, version=self.version(data),
-                                  confirm=data.get('confirm'), platform_admin=admin, request=request)
+                                  credential_id=self.credential_id(data), confirm=data.get('confirm'),
+                                  platform_admin=admin, request=request)
             return Response(svc.describe_row(active))
-        revoked = svc.revoke(company, environment, actor=request.user, confirm=data.get('confirm'),
+        revoked = svc.revoke(company, environment, actor=request.user, version=self.version(data),
+                             credential_id=self.credential_id(data), confirm=data.get('confirm'),
                              platform_admin=admin, request=request)
         return Response(svc.describe_row(revoked))

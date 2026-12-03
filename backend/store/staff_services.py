@@ -102,6 +102,25 @@ def _existing_membership(company, email: str):
     )
 
 
+MASTER_ONLY_ROLE = ('Este rol incluye permisos que sólo concede el administrador de la plataforma (credenciales '
+                    'SUNAT): no viaja en una invitación. Invita con otro rol; el administrador de la plataforma '
+                    'concede ese rol después, a la persona ya dentro.')
+
+
+def _refuse_master_only_role(role) -> None:
+    """
+    G6 P1: a role carrying `MASTER_GRANT_ONLY_CODES` (the company's SUNAT credentials) never travels in an
+    invitation, whoever invites, resends or accepts it. The master grants it to the person once inside
+    (Roles › assignment), one explicit act. An invitation outlives its sender's check: it can be resent by
+    anybody with `memberships.manage`, and its role can gain codes before it is accepted, so no snapshot of
+    who invited is trusted at acceptance.
+    """
+    from .capabilities import MASTER_GRANT_ONLY_CODES
+
+    if role is not None and set(role.capabilities or []) & MASTER_GRANT_ONLY_CODES:
+        raise StaffError(MASTER_ONLY_ROLE)
+
+
 def create_invitation(*, company, email: str, first_name: str, last_name: str,
                       role_id: int, area_id=None,
                       branch_access_mode: str = Membership.ACCESS_MODE_ALL,
@@ -142,6 +161,7 @@ def create_invitation(*, company, email: str, first_name: str, last_name: str,
         company, role_id=role_id, area_id=area_id, branch_ids=branch_ids,
         branch_access_mode=branch_access_mode,
     )
+    _refuse_master_only_role(role)
 
     existing = _existing_membership(company, email)
     if existing is not None and existing.is_active:
@@ -359,14 +379,8 @@ def accept_invitation(invitation: StaffInvitation, user) -> Membership:
         branch_ids=locked.branch_ids,
         branch_access_mode=locked.branch_access_mode,
     )
-    # G6 P1: the company's SUNAT credentials are granted only by the platform master. A role that
-    # gained them after the invitation was sent (or one invited by anybody else) is not handed over here.
-    from .capabilities import MASTER_GRANT_ONLY_CODES
-    from .tenancy import is_platform_admin
-
-    if set(role.capabilities or []) & MASTER_GRANT_ONLY_CODES and not is_platform_admin(locked.invited_by):
-        raise StaffError('Esta invitación lleva un rol que sólo concede el administrador de la plataforma. '
-                         'Pide una invitación nueva.')
+    # G6 P1: asked again NOW. The role may have gained the codes after the invitation was sent or resent.
+    _refuse_master_only_role(role)
 
     membership = _existing_membership(locked.company, locked.email)
     if membership is None:

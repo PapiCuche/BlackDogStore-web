@@ -31,6 +31,7 @@ import re
 
 from django.conf import settings
 from django.db import IntegrityError, connection, transaction
+from django.db.models.functions import Trim
 from django.utils import timezone
 
 from .models import AdminAuditLog, Company, FiscalCredential, FiscalCredentialStatus, FiscalEnvironment
@@ -84,6 +85,10 @@ FIELDS = (
 )
 
 
+#: Whatever else the PKCS#12 parser raises: never its message (it may quote the input), never a chained traceback.
+UNREADABLE_CERTIFICATE = 'No se pudo leer el certificado. Comprueba el archivo .p12 y su contraseña.'
+
+
 class CredentialError(Exception):
     """What is wrong, per field. Never carries a value."""
 
@@ -122,7 +127,8 @@ def _check_environment(environment) -> str:
 # -- sealing -----------------------------------------------------------------------------
 
 def _context(credential: FiscalCredential) -> str:
-    return f'fiscal_credential|{credential.company_id}|{credential.seal_id}'
+    """Company, environment and row: the sealed text opens only for the version it was sealed for."""
+    return f'fiscal_credential|{credential.company_id}|{credential.environment}|{credential.seal_id}'
 
 
 def _open(credential: FiscalCredential) -> dict:
@@ -155,7 +161,13 @@ def reseal_all() -> int:
     """After a root-key rotation: seal every version that still holds secrets with the current key."""
     count = 0
     with transaction.atomic():
-        for credential in FiscalCredential.objects.select_for_update().exclude(sealed_secrets=''):
+        # The documented lock order (module docstring): companies first (FOR NO KEY UPDATE, by pk), then their
+        # credential rows by (company, pk). Unordered row locks could cycle with an activation during a rotation.
+        held = FiscalCredential.objects.exclude(sealed_secrets='').values_list('company_id', flat=True)
+        list(Company.objects.select_for_update(no_key=True).filter(pk__in=set(held)).order_by('pk')
+             .values_list('pk', flat=True))
+        rows = FiscalCredential.objects.select_for_update().exclude(sealed_secrets='').order_by('company_id', 'pk')
+        for credential in rows:
             _seal(credential, _open(credential))
             credential.save(update_fields=['sealed_secrets', 'updated_at'])
             count += 1
@@ -187,7 +199,8 @@ def ruc_taken(company, ruc) -> bool:
     if not ruc:
         return False
     pk = getattr(company, 'pk', None)
-    companies = Company.objects.filter(is_active=True, tax_id=ruc)
+    # Compared trimmed, as the 0201 audit compares them: ' 20…' and '20…' are the same RUC.
+    companies = Company.objects.annotate(trimmed_tax_id=Trim('tax_id')).filter(is_active=True, trimmed_tax_id=ruc)
     running = FiscalCredential.objects.filter(status=ACTIVE, ruc=ruc)
     if pk is not None:
         companies = companies.exclude(pk=pk)
@@ -320,13 +333,15 @@ def _certificate_facts(credential: FiscalCredential, secrets: dict, ruc: str) ->
         return
     try:
         material = signing_material_from_pkcs12(_certificate_bytes(secrets), _certificate_password(secrets))
-    except CertificateError as exc:
-        # The library's own sentence: it names neither the password nor the content.
-        raise CredentialError({'certificate_p12': str(exc)}) from None
-    from cryptography import x509
+        from cryptography import x509
 
-    meta = metadata_from_certificate(x509.load_pem_x509_certificate(material.cert_pem))
-    tokens = {token for value in subject_values(material.cert_pem) for token in re.findall(_RUC_IN_TEXT, value)}
+        meta = metadata_from_certificate(x509.load_pem_x509_certificate(material.cert_pem))
+        tokens = {token for value in subject_values(material.cert_pem) for token in re.findall(_RUC_IN_TEXT, value)}
+    except CertificateError as exc:
+        # Our own sentences (`fiscal/certificate.py`): they name neither the password nor the content.
+        raise CredentialError({'certificate_p12': str(exc)}) from None
+    except Exception:  # noqa: BLE001 — anything else from the parser: a generic sentence, no chain, no value
+        raise CredentialError({'certificate_p12': UNREADABLE_CERTIFICATE}) from None
     credential.certificate_fingerprint = meta.fingerprint_sha256
     credential.certificate_not_before = meta.not_before
     credential.certificate_not_after = meta.not_after
@@ -416,7 +431,19 @@ def save_draft(company, environment, *, actor, sol_user=None, secrets=None, vers
     return draft
 
 
-def discard_draft(company, environment, *, actor, version, platform_admin: bool, request=None) -> None:
+def _same_row(row, *, credential_id, version, required: bool) -> bool:
+    """
+    Whether `row` is the one the caller saw: its id AND its row_version. row_version alone is per row, so a
+    newer row can reach the same number; the id tells them apart. `credential_id=None` is accepted only where
+    `required` is False (internal callers of activate and discard, which name the row_version).
+    """
+    if credential_id is None and not required:
+        return version == row.row_version
+    return credential_id == row.pk and version == row.row_version
+
+
+def discard_draft(company, environment, *, actor, version, platform_admin: bool, credential_id=None,
+                  request=None) -> None:
     """A PRODUCTION draft may be prepared by the company; discarding one is the master's, like activating it."""
     _check_environment(environment)
     _master_only(environment, platform_admin)
@@ -426,7 +453,7 @@ def discard_draft(company, environment, *, actor, version, platform_admin: bool,
                  .filter(company=company, environment=environment, status=DRAFT).first())
         if draft is None:
             raise NotFound('No hay ningún borrador que descartar.')
-        if version != draft.row_version:
+        if not _same_row(draft, credential_id=credential_id, version=version, required=False):
             raise Conflict('El borrador cambió desde que lo abriste. Vuelve a cargarlo.')
         _audit('fiscal_credential_draft_discarded', company, actor, request, draft)
         draft.delete()
@@ -461,10 +488,12 @@ def _local_problems(company, credential: FiscalCredential, *, now=None) -> list[
     return issuer_problems(company, credentials, environment=credential.environment, signing=True, now=now)
 
 
-def verify(company, environment, *, actor, request=None, now=None) -> dict:
+def verify(company, environment, *, actor, credential_id, version, request=None, now=None) -> dict:
     """
     Check the DRAFT locally — no network, no SUNAT — and record the result on it. Only a
-    draft that passed, and has not changed since, can be activated.
+    draft that passed, and has not changed since, can be activated. `version` is the
+    row_version of the draft the caller saw: another one is a conflict, never checked
+    in its place.
     """
     _check_environment(environment)
     with transaction.atomic():
@@ -473,6 +502,8 @@ def verify(company, environment, *, actor, request=None, now=None) -> dict:
                  .filter(company=company, environment=environment, status=DRAFT).first())
         if draft is None:
             raise NotFound('No hay ningún borrador que comprobar: guarda primero las credenciales.')
+        if not _same_row(draft, credential_id=credential_id, version=version, required=True):
+            raise Conflict('El borrador cambió desde que lo abriste. Vuelve a cargarlo.')
         problems = _local_problems(company, draft, now=now)
         ok = not problems
         if ok:
@@ -496,7 +527,8 @@ def verify(company, environment, *, actor, request=None, now=None) -> dict:
             'row_version': draft.row_version}
 
 
-def activate(company, environment, *, actor, version, confirm, platform_admin: bool, request=None):
+def activate(company, environment, *, actor, version, confirm, platform_admin: bool, credential_id=None,
+             request=None):
     """
     The draft becomes what this company issues with in `environment`; the version that ran
     until now is RETIRED and loses its secrets in the same transaction (rotation).
@@ -504,7 +536,7 @@ def activate(company, environment, *, actor, version, confirm, platform_admin: b
     _check_environment(environment)
     try:
         return _activate(company, environment, actor=actor, version=version, confirm=confirm,
-                         platform_admin=platform_admin, request=request)
+                         platform_admin=platform_admin, credential_id=credential_id, request=request)
     except CredentialError as exc:
         _audit('fiscal_credential_activation_refused', company, actor, request, environment=environment,
                fields=sorted(exc.errors), detail=str(exc.errors.get('environment', ''))[:300])
@@ -521,7 +553,7 @@ def _master_only(environment, platform_admin):
 
 
 @transaction.atomic
-def _activate(company, environment, *, actor, version, confirm, platform_admin, request):
+def _activate(company, environment, *, actor, version, confirm, platform_admin, credential_id, request):
     from .fiscal_config import PRODUCTION_SWITCH_OFF, owns_installation_credentials, production_enabled
 
     _master_only(environment, platform_admin)
@@ -530,7 +562,7 @@ def _activate(company, environment, *, actor, version, confirm, platform_admin, 
              .filter(company=company, environment=environment, status=DRAFT).first())
     if draft is None:
         raise NotFound('No hay ningún borrador que activar.')
-    if version != draft.row_version:
+    if not _same_row(draft, credential_id=credential_id, version=version, required=False):
         raise Conflict('El borrador cambió desde que lo abriste. Vuelve a cargarlo.')
     if not draft.validated:
         raise Conflict('Antes de activar hay que comprobar lo que está guardado.')
@@ -594,12 +626,15 @@ def _has_documents(company, environment) -> bool:
                for model in (FiscalDocument, FiscalDailySummary, FiscalVoidCommunication))
 
 
-def revoke(company, environment, *, actor, confirm, platform_admin: bool, request=None):
-    """Revoke the active version; every refusal is audited too. See `_revoke`."""
+def revoke(company, environment, *, actor, credential_id, version, confirm, platform_admin: bool, request=None):
+    """
+    Revoke the active version the caller SAW (`version`: its row_version); every refusal is
+    audited too. See `_revoke`.
+    """
     _check_environment(environment)
     try:
-        return _revoke(company, environment, actor=actor, confirm=confirm, platform_admin=platform_admin,
-                       request=request)
+        return _revoke(company, environment, actor=actor, credential_id=credential_id, version=version,
+                       confirm=confirm, platform_admin=platform_admin, request=request)
     except CredentialError as exc:
         _audit('fiscal_credential_revoke_refused', company, actor, request, environment=environment,
                detail='confirm' if 'confirm' in exc.errors else 'invalid')
@@ -612,9 +647,13 @@ def revoke(company, environment, *, actor, confirm, platform_admin: bool, reques
         _audit('fiscal_credential_revoke_refused', company, actor, request, environment=environment,
                detail='production_documents')
         raise
+    except Conflict:
+        _audit('fiscal_credential_revoke_refused', company, actor, request, environment=environment,
+               detail='stale')
+        raise
 
 
-def _revoke(company, environment, *, actor, confirm, platform_admin: bool, request=None):
+def _revoke(company, environment, *, actor, credential_id, version, confirm, platform_admin: bool, request=None):
     """
     The active version stops being used and loses its secrets. The company then issues with
     nothing of its own: the installation's credentials only if it is their RUC's company.
@@ -630,6 +669,10 @@ def _revoke(company, environment, *, actor, confirm, platform_admin: bool, reque
                   .filter(company=company, environment=environment, status=ACTIVE).first())
         if active is None:
             raise NotFound('No hay credenciales activas que revocar.')
+        if not _same_row(active, credential_id=credential_id, version=version, required=True):
+            # Not the version on the caller's screen (another person rotated it meanwhile):
+            # revoking "whatever is active now" could destroy one they never saw.
+            raise Conflict('Las credenciales activas cambiaron desde que las abriste. Vuelve a cargarlas.')
         if environment == FiscalEnvironment.PRODUCTION and _has_documents(company, environment):
             raise Blocked('Hay comprobantes de PRODUCCIÓN de esta empresa: revocar dejaría sin credenciales su envío, '
                           'consulta y baja. Para cambiar la clave o el certificado, guarda un borrador y actívalo.')

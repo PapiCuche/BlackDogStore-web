@@ -11,6 +11,17 @@ this branch takes it with `git merge origin/master` and re-points the dependency
 `('store', '0200_fiscal_submission_unknown')`, so the graph keeps ONE leaf (`makemigrations --check` and
 `test_migration_reverse_guards` catch two). If this one merges first, #467 re-points 0200 to 0201 instead.
 
+AT RE-POINT TIME (review of #478): once 0201 depends on 0200, a reverse to 0199 runs 0201's reverse (dropping
+`store_fiscalcredential`) BEFORE it reaches 0200's own guard `refuse_reverse_with_discarded_cdrs`, so a refusal
+there would leave the chain half reversed. The same commit that re-points therefore:
+  1. copies 0200's `refuse_reverse_with_discarded_cdrs` into this file and adds
+     `RunPython(noop, refuse_reverse_with_discarded_cdrs)` right BEFORE this node's own guard (so on reverse it runs
+     after the quote/trade-in guards and before anything is dropped);
+  2. merges `NODES` / `TRADE_IN_NODES` of `test_migration_reverse_guards.py` (both 0200 and 0201);
+  3. relies on `test_sunat_g6_decisions.SubmissionUnknownGuardTest`, which turns on by itself as soon as 0200 is in
+     the graph and asserts that every node depending on 0200 carries that guard ahead of any schema operation's
+     reverse.
+
 P6 — ONE RUC, ONE ACTIVE ISSUING COMPANY (owner, 2026-11-30). Before anything else this node AUDITS the companies:
 two active companies with the same non-blank RUC stop it (`refuse_duplicate_active_rucs`), with a message that names
 no company and no RUC and a query for the operator. It never fixes data: merging, deactivating or editing a
