@@ -720,12 +720,31 @@ No se pierde nada: la versión anterior (FISCAL-PROD-02, ya en producción) lee 
 
 Se arregla en cuanto corres la sentencia del paso 2.
 
-*Deshacer también el esquema* (`$C run --rm --no-deps backend python manage.py migrate store
-0199_trade_in_quote_print`):
-- el reverso hace lo mismo que el paso 2;
-- antes se niega mientras haya un CDR descartado guardado, sus bytes **o sólo su huella**, porque se borrarían las
-  columnas;
-- como todo nodo desde `0189`, pasa primero las guardas de tickets de cotización.
+*Deshacer también el esquema* — después de detener el backend nuevo (paso 1), con los tiempos máximos que pide la
+migración:
+
+```sh
+$C run --rm --no-deps -e PGOPTIONS='-c lock_timeout=5s -c statement_timeout=30s' backend python manage.py migrate store 0199_trade_in_quote_print
+```
+
+- El reverso hace lo mismo que el paso 2.
+- Antes se niega mientras haya un CDR descartado guardado, sus bytes **o sólo su huella**, porque se borrarían las
+  columnas.
+- Como todo nodo desde `0189`, pasa primero las guardas de tickets de cotización.
+
+*Un 1033 genuino no tiene salida todavía.* SUNAT responde 1033 («El comprobante fue registrado previamente con otros
+datos») cuando ya guarda **ese número con otro contenido**, por ejemplo un correlativo reusado tras una restauración o
+una migración. Entonces:
+- el comprobante queda en `submission_unknown` y ninguna consulta aplica un veredicto, salvo que el CDR traiga el
+  hash de nuestra firma (`DocumentHash`). **No está verificado** que los CDR de `getStatusCdr` de SUNAT lo traigan:
+  hace falta un CDR real de BETA o de producción;
+- la venta queda **bloqueada**: «Emitir» reutiliza ese comprobante, porque sólo un rechazo libera la venta;
+- el preflight de producción queda en **NO-GO** («cola»).
+
+No existe, a propósito, ningún reenvío automático ni manual: es regla del propietario. Hasta que el propietario
+apruebe un procedimiento, no se toca la base. Una posibilidad: el contador lo verifica en el portal de SUNAT y una
+acción sólo de MASTER, auditada y con confirmación escrita, lo marca «revisado: no corresponde» o lo sustituye;
+nunca se reenvía el mismo número. Anota el comprobante y avisa al propietario.
 
 ### 6.1.4 Saber que algo va mal
 

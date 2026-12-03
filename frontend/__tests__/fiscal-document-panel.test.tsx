@@ -120,6 +120,16 @@ describe('an uncertain send', () => {
     expect(screen.queryByRole('button', { name: 'Reintentar el mismo comprobante' })).not.toBeInTheDocument();
   });
 
+  it('drops the 1033 warning once a CDR proving our content settled it', async () => {
+    jest.mocked(fetchWithAuth).mockResolvedValue(ok({
+      ...uncertain, status: 'accepted', status_label: 'Aceptado por SUNAT', can_reconcile: false,
+      submission_uncertain: false, registered_with_other_data: true,
+    }));
+    render(<FiscalDocumentPanel orderId={1} isPaid receiptType="factura" canIssue />);
+    expect(await screen.findByText('Aceptado por SUNAT')).toBeInTheDocument();
+    expect(screen.queryByText(/registrado con otros datos/)).not.toBeInTheDocument();
+  });
+
   it('names a conflict with what was already recorded', async () => {
     jest.mocked(fetchWithAuth)
       .mockResolvedValueOnce(ok(uncertain))

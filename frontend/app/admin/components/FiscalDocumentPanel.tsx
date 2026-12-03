@@ -225,7 +225,9 @@ export function FiscalDocumentPanel({ orderId, isPaid, receiptType, canIssue = f
             </p>
           ) : null}
 
-          {document?.registered_with_other_data ? (
+          {/* Con veredicto (una constancia que probó NUESTRO contenido), el aviso ya no aplica. */}
+          {document?.registered_with_other_data &&
+          !["accepted", "accepted_observed", "rejected"].includes(document.status) ? (
             <div className="mb-4 rounded-lg border border-danger-border bg-danger-surface px-4 py-3">
               <p className="text-sm text-danger">
                 SUNAT indicó que este número ya está registrado con otros datos (código 1033). Ningún resultado

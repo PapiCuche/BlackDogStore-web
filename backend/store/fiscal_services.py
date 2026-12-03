@@ -1106,6 +1106,11 @@ def submit_fiscal_document(document: FiscalDocument, provider) -> FiscalDocument
             'request_sha256', 'response_sha256', 'discarded_cdr', 'discarded_cdr_sha256',
         ])
         if locked.is_accepted or locked.status == FiscalDocumentStatus.REJECTED:
+            if is_registered_with_other_data_code(result.response_code):
+                # Ya tenía veredicto y SUNAT dice ahora que el número está registrado
+                # con OTROS datos: no se toca el estado, pero se deja constancia.
+                logger.error('Comprobante %s ya %s y SUNAT respondió 1033 (registrado con otros '
+                             'datos) a un envío: revíselo.', document.pk, locked.status)
             for campo in ('status', 'sunat_response_code', 'sunat_response_message',
                           'cdr_xml', 'cdr_sha256', 'cdr_raw', 'cdr_zip', 'cdr_zip_sha256'):
                 setattr(document, campo, getattr(locked, campo))
@@ -1195,6 +1200,8 @@ class ReconciliationResult:
     #: Una consulta no tiene fila de intento donde guardar sus bytes: queda su
     #: huella, en la bitácora y en el registro.
     discarded_cdr_sha256: str = ''
+    #: El `DocumentHash` que traía el CDR no aplicado por un 1033 (vacío si no traía).
+    cdr_document_hash: str = ''
 
 
 #: Desde estos estados reconciliar TIENE sentido: se intentó enviar y el desenlace
@@ -1263,14 +1270,21 @@ def reconcile_fiscal_document(document: FiscalDocument, consult_provider
 
 
 #: SUNAT: «El comprobante fue registrado previamente con otros datos».
-REGISTERED_WITH_OTHER_DATA_CODE = '1033'
+REGISTERED_WITH_OTHER_DATA_CODE = 1033
+#: El código se guarda crudo (`Client.01033` → `01033`) y `_classify` lo lee como
+#: número: aquí también, con o sin ceros a la izquierda.
+_REGISTERED_WITH_OTHER_DATA_RE = rf'^0*{REGISTERED_WITH_OTHER_DATA_CODE}$'
+
+
+def is_registered_with_other_data_code(code: str) -> bool:
+    return (code or '').strip().isdigit() and int(code) == REGISTERED_WITH_OTHER_DATA_CODE
 
 
 def registered_with_other_data(document: FiscalDocument) -> bool:
     """¿Algún envío de este comprobante recibió un 1033? Entonces SUNAT guarda su
     número con otro contenido, y ningún veredicto se aplica sin revisarlo."""
     return FiscalSubmissionAttempt.objects.filter(
-        document=document, response_code=REGISTERED_WITH_OTHER_DATA_CODE).exists()
+        document=document, response_code__regex=_REGISTERED_WITH_OTHER_DATA_RE).exists()
 
 
 def _cdr_proves_content(rep, document: FiscalDocument) -> bool:
@@ -1333,20 +1347,6 @@ def _apply_reconciliation(document: FiscalDocument, result) -> ReconciliationRes
 
     new_status = OUTCOME_TO_STATUS[cdr_result.outcome]
 
-    # G5 (revisión de #467, N1). Tras un 1033 «registrado previamente con otros
-    # datos», SUNAT guarda ESTE número con OTRO contenido (un correlativo reusado tras
-    # una restauración o una migración). La consulta busca por RUC/tipo/serie/número
-    # y el vínculo sólo mira eso: el CDR del otro contenido pasaría y su veredicto
-    # caería sobre nuestro comprobante. No se aplica nada salvo que el CDR pruebe el
-    # contenido: su `DocumentHash` es el `DigestValue` de nuestra firma. Sin esa
-    # prueba queda para revisión humana, sin tocar el estado.
-    if registered_with_other_data(document) and not _cdr_proves_content(rep, document):
-        logger.warning('Comprobante %s: SUNAT lo tiene registrado con otros datos (1033); el CDR '
-                       'consultado no prueba el contenido y no se aplica.', document.pk)
-        return ReconciliationResult(
-            document, 'content_unverified', new_status=new_status,
-            sunat_code=cdr_result.response_code, safe_message=cdr_result.safe_message)
-
     # FINALIZAR bajo bloqueo, releyendo el estado. La red YA ocurrió; el bloqueo
     # es breve y no envuelve ninguna llamada externa.
     with transaction.atomic():
@@ -1363,6 +1363,24 @@ def _apply_reconciliation(document: FiscalDocument, result) -> ReconciliationRes
                 fresh, 'reconciliation_conflict', new_status=new_status,
                 sunat_code=cdr_result.response_code,
                 safe_message=cdr_result.safe_message)
+
+        # G5 (revisión de #467, N1). Tras un 1033 «registrado previamente con otros
+        # datos», SUNAT guarda ESTE número con OTRO contenido (un correlativo reusado
+        # tras una restauración o una migración). La consulta busca por
+        # RUC/tipo/serie/número y el vínculo sólo mira eso: el CDR del otro contenido
+        # pasaría y su veredicto caería sobre nuestro comprobante. No se aplica nada
+        # salvo que el CDR pruebe el contenido: su `DocumentHash` es el `DigestValue`
+        # de nuestra firma. Se decide BAJO EL BLOQUEO: un envío que termine con 1033
+        # justo antes también cuenta. Sin prueba queda para revisión humana.
+        if registered_with_other_data(fresh) and not _cdr_proves_content(rep, fresh):
+            discarded = hashlib.sha256(cdr_result.cdr_xml).hexdigest()
+            logger.warning('Comprobante %s: SUNAT lo tiene registrado con otros datos (1033); el CDR '
+                           'consultado no prueba el contenido y no se aplica (sha256 %s, DocumentHash %r).',
+                           document.pk, discarded, _shown(rep.document_hash))
+            return ReconciliationResult(
+                fresh, 'content_unverified', new_status=new_status,
+                sunat_code=cdr_result.response_code, safe_message=cdr_result.safe_message,
+                discarded_cdr_sha256=discarded, cdr_document_hash=rep.document_hash[:250])
 
         fresh.status = new_status
         fresh.sunat_response_code = cdr_result.response_code

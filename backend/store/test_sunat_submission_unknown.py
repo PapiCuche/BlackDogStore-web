@@ -794,3 +794,87 @@ class TheDeadlineRunsForUncertainFacturasTest(_Base):
         production = deadline_lines(FiscalEnvironment.PRODUCTION)
         self.assertEqual([level for level, _ in production], [fiscal_preflight.NO_GO])
         self.assertEqual(production_state()['earliest_deadline_kind'], 'factura_o_nota')
+
+
+class RegisteredWithOtherDataRaceAndEvidenceTest(_Base):
+    """Verification of 365469c8: the 1033 check under the document lock, its evidence, and its code read the same
+    way `_classify` reads it."""
+
+    def test_a_1033_that_lands_between_the_lookup_and_the_lock_still_blocks_the_verdict(self):
+        from unittest import mock
+
+        document = self.sent(ProviderResult(outcome=ProviderOutcome.TRANSPORT_UNKNOWN, safe_message='x'))
+        manager = FiscalDocument.objects
+        real = manager.select_for_update
+        landed = []
+
+        def a_send_finishes_first(*args, **kwargs):
+            # The interleaving: a concurrent send of this document closes its attempt with 1033 right before the
+            # reconciliation takes the lock.
+            if not landed:
+                landed.append(FiscalSubmissionAttempt.objects.create(
+                    document=document, attempt_number=2, environment=document.environment, started_at=timezone.now(),
+                    finished_at=timezone.now(), result='unknown_response', response_code='1033'))
+            return real(*args, **kwargs)
+
+        with mock.patch.object(manager, 'select_for_update', side_effect=a_send_finishes_first):
+            outcome = reconcile_fiscal_document(document, _FakeConsultProvider(
+                _resolved_cdr(reference_id=document.document_id)))
+        self.assertTrue(landed)
+        self.assertEqual(outcome.action, 'content_unverified')
+        self.assertFalse(FiscalDocument.objects.get(pk=document.pk).is_accepted)
+
+    def test_content_unverified_keeps_its_evidence(self):
+        import hashlib
+        from unittest import mock
+
+        from store.models import AdminAuditLog
+
+        document = self.sent(ProviderResult(outcome=ProviderOutcome.UNKNOWN_RESPONSE, response_code='1033',
+                                            safe_message='x'))
+        answer = _cdr_with_hash(document.document_id, 'hash-ajeno=')
+        with self.assertLogs('store.fiscal_services', level='WARNING') as logs:
+            outcome = reconcile_fiscal_document(document, _FakeConsultProvider(answer))
+        sha = hashlib.sha256(answer.cdr.cdr_xml).hexdigest()
+        self.assertEqual((outcome.discarded_cdr_sha256, outcome.cdr_document_hash), (sha, 'hash-ajeno='))
+        self.assertIn(sha, '\n'.join(logs.output))
+
+        with mock.patch('store.fiscal_views.resolve_consult_provider', return_value=_FakeConsultProvider(answer)):
+            self.client_for().post(f'/api/admin/fiscal-documents/{document.pk}/reconcile/')
+        log = AdminAuditLog.objects.filter(action='fiscal_document_reconciled').order_by('-pk').first()
+        self.assertEqual(log.metadata['reconcile_action'], 'content_unverified')
+        self.assertEqual(log.metadata['discarded_cdr_sha256'], sha)
+        self.assertEqual(log.metadata['cdr_document_hash'], 'hash-ajeno=')
+
+    def test_the_code_is_read_like_the_classifier_reads_it(self):
+        """`_classify` reads `Client.01033` as 1033; the review check must too."""
+        from unittest import mock
+
+        from store.fiscal.provider import SunatSoapProvider
+        from store.fiscal_services import registered_with_other_data
+        from store.test_fiscal_prod02 import _fault
+
+        provider = SunatSoapProvider(endpoint='https://x/billService', ruc=RUC, sol_user='MODDATOS',
+                                     sol_password='moddatos')
+        with mock.patch('requests.post', return_value=_http(500, _fault('01033'))):
+            document = self.sent(provider)
+        self.assertEqual(document.status, FiscalDocumentStatus.SUBMISSION_UNKNOWN)
+        self.assertTrue(registered_with_other_data(document))
+        outcome = reconcile_fiscal_document(document, _FakeConsultProvider(
+            _resolved_cdr(reference_id=document.document_id)))
+        self.assertEqual(outcome.action, 'content_unverified')
+
+    def test_a_1033_answer_on_a_document_already_settled_is_logged_as_a_conflict(self):
+        document = self.signed()
+        test = self
+
+        class SettledMeanwhile:
+            def submit_invoice(self, *, filename, zip_bytes):
+                FiscalDocument.objects.filter(pk=document.pk).update(status=FiscalDocumentStatus.ACCEPTED)
+                return ProviderResult(outcome=ProviderOutcome.UNKNOWN_RESPONSE, response_code='1033',
+                                      safe_message='El comprobante fue registrado previamente con otros datos')
+
+        with self.assertLogs('store.fiscal_services', level='ERROR') as logs:
+            submit_fiscal_document(document, SettledMeanwhile())
+        test.assertIn('1033', '\n'.join(logs.output))
+        self.assertTrue(FiscalDocument.objects.get(pk=document.pk).is_accepted)

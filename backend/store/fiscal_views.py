@@ -653,6 +653,8 @@ class AdminFiscalDocumentReconcileView(APIView):
                 'response_code': outcome.sunat_code,
                 # Un CDR de la consulta que no respondía por el comprobante: su huella.
                 'discarded_cdr_sha256': outcome.discarded_cdr_sha256,
+                # El `DocumentHash` del CDR que un 1033 dejó sin aplicar.
+                'cdr_document_hash': outcome.cdr_document_hash,
             },
             request=request, company=document.company,
         )
