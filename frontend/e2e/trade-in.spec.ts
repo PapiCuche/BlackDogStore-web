@@ -92,6 +92,9 @@ async function clearBlockers(page: Page) {
   const pending = all.getByRole("button").filter({ hasText: "Sin responder" });
   for (let guard = 0; guard < 20; guard++) {
     if (!(await all.evaluate((el) => (el as HTMLDetailsElement).open))) await all.locator("summary").click();
+    // Count only an OPEN list: a closed <details> hides its buttons from getByRole, and that 0 would read as «all
+    // answered» and skip every blocker in silence (the check then stays PENDIENTE DE VERIFICACIÓN).
+    await expect(all).toHaveJSProperty("open", true);
     const before = await pending.count();
     if (before === 0) return;
     await pending.first().click();
@@ -110,7 +113,12 @@ async function clearBlockers(page: Page) {
 async function secure(page: Page, onForm?: () => Promise<void>) {
   await page.getByLabel("Buscar cliente").fill(CUSTOMER_LAST);
   await page.getByRole("button", { name: `Cliente ${CUSTOMER_LAST}` }).click();
-  await expect(page.getByText(`Cliente ${CUSTOMER_LAST}`)).toBeVisible();
+  // Wait for the SAVED customer, not for its name: the search result just clicked already reads «Cliente …». When the
+  // save lands, the search gives way to «Quitar» and everything below moves up; a click in flight then misses.
+  const customer = page.getByRole("region", { name: /^Cliente\b/ });
+  await expect(customer.getByRole("button", { name: "Quitar" })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByLabel("Buscar cliente")).toHaveCount(0);
+  await expect(customer).toContainText(`Cliente ${CUSTOMER_LAST}`);
   await clearBlockers(page);
   const identity = page.getByRole("region", { name: "Verificación de identidad" });
   await identity.getByRole("button", { name: "Registrar verificación" }).click();
