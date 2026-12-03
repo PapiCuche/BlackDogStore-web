@@ -7,16 +7,24 @@ Schema, all additive:
 - `FiscalSubmissionAttempt.discarded_cdr` (bytea, NULL) and `discarded_cdr_sha256` (`db_default` '', so the previous
   release keeps inserting attempts), with a CHECK bounding the bytes to 256 KiB.
 
-Data: a document left in `submission_error` whose LAST attempt was uncertain (transport_unknown, unknown_response,
-provider_exception, cdr_mismatch) is the uncertain send the code already treated as such, and becomes
-`submission_unknown`. Reverse: back to `submission_error`; the previous release reads the uncertainty from that same
-last attempt, so nothing is lost.
+NO DATA FORWARD (review of #467). The previous release cannot read `submission_unknown`: its accounting maps the
+status with `DOCUMENT_STATUS[document.status]` and no fallback (a KeyError, HTTP 500, on the accounting views), and
+its `fiscal_preflight` only looks at `submission_error` (the row would vanish from the gate). It keeps serving
+between `migrate` and the switch of the containers, so this node writes no such row. A document the previous release
+left in `submission_error` whose last attempt was uncertain stays as it is: this release reads the doubt from that
+attempt (`submission_uncertainty`), turns it into the status the moment somebody asks to send, and
+`manage.py fiscal_submission_unknown --mark --apply`, run AFTER the switch, does it for every row at once.
 
-CODE-ONLY ROLLBACK is the normal way back: the previous release never writes `submission_unknown`, reads the
-uncertainty from the attempts and ignores the two columns. Reversing this node refuses while a discarded CDR is kept
-(its bytes would be dropped), and, like every node since 0189, runs the quote-ticket guard first and, like every node
-since 0199_trade_in_quote_print, the trade-in-ticket guard right after it. In production, run with
-`PGOPTIONS='-c lock_timeout=5s -c statement_timeout=30s'`.
+ROLLBACK. The previous release reads a `submission_error` row's doubt from its last attempt (FISCAL-PROD-02,
+already in production), but cannot read `submission_unknown`, which this release writes. So:
+- code-only (the normal way back): BEFORE switching the containers back, run
+  `manage.py fiscal_submission_unknown --unmark --apply` (every `submission_unknown` → `submission_error`; the
+  doubt stays readable from the last attempt). The two columns are ignored by the previous release.
+- schema too (`migrate store 0199_trade_in_quote_print`): the reverse of this node does the same `--unmark` itself,
+  but refuses first while any discarded CDR (its bytes or only its hash) is kept, since the columns would be dropped.
+  Like every node since 0189 it runs the quote-ticket guard first and, like every node since
+  0199_trade_in_quote_print, the trade-in-ticket guard right after it.
+In production, run with `PGOPTIONS='-c lock_timeout=5s -c statement_timeout=30s'`.
 
 Numbered 0200 (first written as 0199, renumbered when 0199_trade_in_quote_print reached master first): it depends on
 that node so the store graph keeps exactly one leaf.
@@ -27,39 +35,29 @@ import django.db.models.lookups
 from django.db import migrations, models
 
 #: Frozen copies: a migration does not import the code that will change after it.
-UNCERTAIN_RESULTS = ('transport_unknown', 'unknown_response', 'provider_exception', 'cdr_mismatch')
 SUBMISSION_ERROR = 'submission_error'
 SUBMISSION_UNKNOWN = 'submission_unknown'
 
 
-def mark_uncertain(apps, schema_editor):
-    FiscalDocument = apps.get_model('store', 'FiscalDocument')
-    FiscalSubmissionAttempt = apps.get_model('store', 'FiscalSubmissionAttempt')
-
-    marked = 0
-    for document_id in FiscalDocument.objects.filter(status=SUBMISSION_ERROR).values_list('pk', flat=True).iterator():
-        last = (FiscalSubmissionAttempt.objects.filter(document_id=document_id)
-                .order_by('-attempt_number').values_list('result', flat=True).first())
-        if last in UNCERTAIN_RESULTS:
-            marked += FiscalDocument.objects.filter(pk=document_id, status=SUBMISSION_ERROR).update(
-                status=SUBMISSION_UNKNOWN)
-    if marked:
-        print(f'\n  SUNAT G5 — {marked} comprobante(s) con envío incierto pasan a «Envío con resultado incierto»')
-
-
 def unmark_uncertain(apps, schema_editor):
+    """Reverse only: hand every `submission_unknown` back as the `submission_error` the previous release reads."""
     FiscalDocument = apps.get_model('store', 'FiscalDocument')
     FiscalDocument.objects.filter(status=SUBMISSION_UNKNOWN).update(status=SUBMISSION_ERROR)
 
 
 def refuse_reverse_with_discarded_cdrs(apps, schema_editor):
-    """Reverse guard: dropping the column would lose the bytes of every CDR kept as evidence."""
+    """Reverse guard: dropping the columns would lose every CDR kept as evidence, its bytes or (when it was over
+    the bound) only its hash."""
+    from django.db.models import Q
+
     FiscalSubmissionAttempt = apps.get_model('store', 'FiscalSubmissionAttempt')
-    kept = FiscalSubmissionAttempt.objects.filter(discarded_cdr__isnull=False).count()
+    kept = FiscalSubmissionAttempt.objects.filter(
+        Q(discarded_cdr__isnull=False) | ~Q(discarded_cdr_sha256='')).count()
     if kept:
         raise RuntimeError(
             f'0200: hay {kept} CDR descartado(s) guardado(s) como evidencia en store_fiscalsubmissionattempt. '
-            f'Vuelva atrás sólo con el código (la versión anterior ignora las columnas) o expórtelos antes.')
+            f'Vuelva atrás sólo con el código (antes, manage.py fiscal_submission_unknown --unmark --apply; la '
+            f'versión anterior ignora las columnas) o expórtelos antes.')
 
 
 def refuse_reverse_with_trade_in_tickets(apps, schema_editor):
@@ -113,7 +111,8 @@ class Migration(migrations.Migration):
             model_name='fiscalsubmissionattempt',
             constraint=models.CheckConstraint(condition=django.db.models.lookups.LessThanOrEqual(django.db.models.functions.text.Length('discarded_cdr'), 262144), name='fiscal_attempt_discarded_cdr_bounded'),
         ),
-        migrations.RunPython(mark_uncertain, unmark_uncertain),
+        # No data forward: the previous release still serves until the switch. Reverse: hand the rows back.
+        migrations.RunPython(migrations.RunPython.noop, unmark_uncertain),
         migrations.RunPython(migrations.RunPython.noop, refuse_reverse_with_discarded_cdrs),
         # Second to last: on reverse it runs right after the quote-ticket guard, before anything is undone.
         migrations.RunPython(migrations.RunPython.noop, refuse_reverse_with_trade_in_tickets),

@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { FiscalDocumentPanel } from '@/app/admin/components/FiscalDocumentPanel';
 import { fetchWithAuth } from '@/app/lib/auth';
 jest.mock('@/app/lib/auth', () => ({ fetchWithAuth: jest.fn() }));
@@ -54,4 +54,64 @@ it.each(['factura', 'boleta'] as const)('offers preparing a %s when there is non
   expect(await screen.findByRole('button', { name: `Preparar ${receiptType}` })).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /emitir/i })).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Enviar a SUNAT' })).not.toBeInTheDocument();
+});
+
+// G5 (review of #467): an uncertain send is never sent again; the only way out is
+// asking SUNAT for its CDR. The panel offers exactly that, and nothing else.
+describe('an uncertain send', () => {
+  const uncertain = {
+    id: 7, identifier: 'F001-7', status: 'submission_unknown', status_label: 'Envío con resultado incierto',
+    environment_label: 'BETA', currency: 'PEN', total: '118.00', has_xml: true,
+    can_submit: false, can_retry: false, can_download_pdf: true, can_reconcile: true, submission_uncertain: true,
+  };
+  const ok = (body: object, status = 200) => ({ ok: status < 400, status, json: async () => body } as Response);
+
+  it('offers consulting the CDR and never a resend', async () => {
+    jest.mocked(fetchWithAuth).mockResolvedValue(ok(uncertain));
+    render(<FiscalDocumentPanel orderId={1} isPaid receiptType="factura" canIssue />);
+    expect(await screen.findByRole('button', { name: 'Consultar constancia en SUNAT' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Enviar a SUNAT' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Reintentar el mismo comprobante' })).not.toBeInTheDocument();
+    expect(screen.getByText(/pudo haberlo recibido/)).toBeInTheDocument();
+  });
+
+  it('is not offered to an operator who can only consult', async () => {
+    jest.mocked(fetchWithAuth).mockResolvedValue(ok(uncertain));
+    render(<FiscalDocumentPanel orderId={1} isPaid receiptType="factura" canIssue={false} />);
+    await screen.findByText('F001-7');
+    expect(screen.queryByRole('button', { name: 'Consultar constancia en SUNAT' })).not.toBeInTheDocument();
+  });
+
+  it('posts to the reconcile endpoint and shows the verdict', async () => {
+    jest.mocked(fetchWithAuth)
+      .mockResolvedValueOnce(ok(uncertain))
+      .mockResolvedValueOnce(ok({ ...uncertain, status: 'accepted', status_label: 'Aceptado por SUNAT',
+        can_reconcile: false, submission_uncertain: false, reconcile_action: 'reconciled' }));
+    render(<FiscalDocumentPanel orderId={1} isPaid receiptType="factura" canIssue />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Consultar constancia en SUNAT' }));
+    expect(await screen.findByText('Aceptado por SUNAT')).toBeInTheDocument();
+    expect(jest.mocked(fetchWithAuth)).toHaveBeenLastCalledWith(
+      expect.stringMatching(/\/admin\/fiscal-documents\/7\/reconcile\/$/), { method: 'POST' });
+    expect(screen.queryByRole('button', { name: 'Consultar constancia en SUNAT' })).not.toBeInTheDocument();
+  });
+
+  it('says so when SUNAT has no CDR yet, and keeps the document uncertain', async () => {
+    jest.mocked(fetchWithAuth)
+      .mockResolvedValueOnce(ok(uncertain))
+      .mockResolvedValueOnce(ok({ ...uncertain, reconcile_action: 'not_available' }));
+    render(<FiscalDocumentPanel orderId={1} isPaid receiptType="factura" canIssue />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Consultar constancia en SUNAT' }));
+    expect(await screen.findByText(/todavía no entrega la constancia/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Consultar constancia en SUNAT' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Reintentar el mismo comprobante' })).not.toBeInTheDocument();
+  });
+
+  it('shows the reason when the consult service is not available', async () => {
+    jest.mocked(fetchWithAuth)
+      .mockResolvedValueOnce(ok(uncertain))
+      .mockResolvedValueOnce(ok({ detail: 'La consulta de CDR no está disponible en BETA.' }, 503));
+    render(<FiscalDocumentPanel orderId={1} isPaid receiptType="factura" canIssue />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Consultar constancia en SUNAT' }));
+    expect(await screen.findByText('La consulta de CDR no está disponible en BETA.')).toBeInTheDocument();
+  });
 });

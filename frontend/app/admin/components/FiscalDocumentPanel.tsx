@@ -9,7 +9,7 @@
  *
  * EL BACKEND MANDA
  * ----------------
- * Los botones se muestran según `can_submit`, `can_retry` y `can_download_pdf`,
+ * Los botones se muestran según `can_submit`, `can_retry`, `can_reconcile` y `can_download_pdf`,
  * que vienen en la respuesta. Eso es cortesía, no seguridad: cada acción vuelve
  * a comprobarse en el servidor, y ocultar un botón nunca impidió que alguien
  * llame a la ruta.
@@ -23,6 +23,7 @@ import {
   downloadFiscalArtifact,
   fetchFiscalDocument,
   issueFiscalDocument,
+  reconcileFiscalDocument,
   submitFiscalDocument,
   type FiscalDocument,
 } from "../../lib/fiscal";
@@ -45,12 +46,32 @@ const TONE: Record<string, string> = {
   submission_unknown: "text-warning",
 };
 
+/**
+ * Lo que contestó una consulta que NO cambió el estado. Un veredicto (aceptado,
+ * rechazado) ya se ve en el estado; esto cubre el resto, sin códigos internos.
+ */
+const RECONCILE_NOTICE: Record<string, string> = {
+  not_available:
+    "SUNAT todavía no entrega la constancia de este comprobante. No se reenvía: vuelva a consultar más tarde.",
+  transport_error:
+    "No hubo respuesta de SUNAT al consultar. No se reenvía: vuelva a consultar más tarde.",
+  unknown_response:
+    "SUNAT respondió algo que no se pudo interpretar. No se reenvía: vuelva a consultar más tarde.",
+  cdr_unreadable:
+    "La constancia que entregó SUNAT no se pudo leer. No se reenvía: vuelva a consultar más tarde.",
+  cdr_mismatch:
+    "La constancia que entregó SUNAT no corresponde a este comprobante. No se aplicó; vuelva a consultar más tarde.",
+  cdr_inconclusive:
+    "La constancia que entregó SUNAT no cierra el envío. No se reenvía: vuelva a consultar más tarde.",
+};
+
 export function FiscalDocumentPanel({ orderId, isPaid, receiptType, canIssue = false }: Props) {
   const [document, setDocument] = useState<FiscalDocument | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
     // La carga vive DENTRO del efecto y con bandera de cancelación: así el
@@ -80,8 +101,11 @@ export function FiscalDocumentPanel({ orderId, isPaid, receiptType, canIssue = f
     if (busy) return;
     setBusy(label);
     setError(null);
+    setNotice(null);
     try {
-      setDocument(await action());
+      const next = await action();
+      setDocument(next);
+      setNotice(next.reconcile_action ? RECONCILE_NOTICE[next.reconcile_action] ?? null : null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "No se pudo completar la acción.");
     } finally {
@@ -185,6 +209,24 @@ export function FiscalDocumentPanel({ orderId, isPaid, receiptType, canIssue = f
             </p>
           )}
 
+          {/*
+            G5. UN ENVÍO INCIERTO NO SE REENVÍA. SUNAT pudo haberlo registrado: la
+            única salida es consultar su constancia. No hay «confirmar que no llegó»:
+            una respuesta incierta nunca se trata como un rechazo confirmado.
+          */}
+          {document?.submission_uncertain ? (
+            <p className="mb-4 text-xs leading-relaxed text-muted">
+              El último envío quedó con resultado incierto: SUNAT pudo haberlo recibido. No se reenvía;
+              se consulta su constancia en SUNAT.
+            </p>
+          ) : null}
+
+          {notice ? (
+            <div className="mb-4 rounded-lg border border-bd-border bg-surface-2 px-4 py-3">
+              <p className="text-sm text-foreground/85">{notice}</p>
+            </div>
+          ) : null}
+
           {error ? (
             <div className="mb-4 rounded-lg border border-danger-border bg-danger-surface px-4 py-3">
               <p className="text-sm text-danger">{error}</p>
@@ -231,6 +273,19 @@ export function FiscalDocumentPanel({ orderId, isPaid, receiptType, canIssue = f
                 className="rounded-lg bg-foreground px-4 py-2 text-sm font-semibold text-background transition hover:bg-foreground/90 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 {busy === "retry" ? "Reintentando…" : "Reintentar el mismo comprobante"}
+              </button>
+            ) : null}
+
+            {canIssue && document?.can_reconcile ? (
+              <button
+                type="button"
+                onClick={() =>
+                  void run("reconcile", () => reconcileFiscalDocument(document.id))
+                }
+                disabled={busy !== null}
+                className="rounded-lg bg-foreground px-4 py-2 text-sm font-semibold text-background transition hover:bg-foreground/90 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {busy === "reconcile" ? "Consultando…" : "Consultar constancia en SUNAT"}
               </button>
             ) : null}
 

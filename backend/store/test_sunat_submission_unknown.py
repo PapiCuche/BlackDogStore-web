@@ -8,7 +8,10 @@ never left, and the difference was read from the last attempt. Now:
 
 - never left (`TRANSPORT_ERROR`)                → SUBMISSION_ERROR   → the same document is sent again;
 - transmitted without a usable verdict          → SUBMISSION_UNKNOWN → only reconciled by its CDR, never resent;
-- an abandoned attempt / a legacy uncertain row → becomes SUBMISSION_UNKNOWN the moment somebody asks to send;
+- an abandoned attempt / a legacy uncertain row → becomes SUBMISSION_UNKNOWN the moment somebody asks to send, or
+  when `fiscal_submission_unknown --mark --apply` runs (0200 itself rewrites no row: the previous release cannot
+  read the status);
+- 1032/1033 from SUNAT (it already has the document) → SUBMISSION_UNKNOWN, never sent again;
 - a foreign CDR                                 → SUBMISSION_UNKNOWN, its bytes (bounded) and hash on the attempt,
   never in an API.
 
@@ -137,7 +140,7 @@ class AnUnknownSendIsOnlyReconciledTest(_Base):
         self.assertEqual(document.attempts.count(), 1)
 
     def test_the_status_alone_is_enough_to_refuse(self):
-        """A row marked by 0200 whose attempts say nothing more is still uncertain."""
+        """A row marked by `fiscal_submission_unknown --mark` whose last attempt says nothing more is still uncertain."""
         document = self.unknown()
         FiscalSubmissionAttempt.objects.filter(document=document).update(result='transport_error')
         again = _FakeProvider(_accepted())
@@ -250,29 +253,432 @@ class TheDiscardedCdrIsBoundedAndPrivateTest(_Base):
                 self.assertNotIn(b'discarded_cdr', answer.content)
 
 
-class TheMigrationMarksOnlyUncertainRowsTest(_Base):
-    def migration(self):
-        from importlib import import_module
+#: What the release before G5 knows (its `FiscalDocumentStatus` and the keys of its accounting
+#: `DOCUMENT_STATUS`, which it reads with no fallback: any other value is a KeyError, an HTTP 500).
+#: Frozen here on purpose: the point is what the OLD code can read, not what this code says.
+PREVIOUS_RELEASE_STATUSES = frozenset({
+    'pending', 'generated', 'signed', 'submitted', 'accepted', 'accepted_observed', 'rejected', 'submission_error',
+})
 
-        return import_module('store.migrations.0200_fiscal_submission_unknown')
 
-    def test_forward_marks_legacy_uncertain_rows_and_reverse_undoes_it(self):
-        uncertain = self.sent(ProviderResult(outcome=ProviderOutcome.TRANSPORT_UNKNOWN, safe_message='x'))
-        never_left = self.sent(ProviderResult(outcome=ProviderOutcome.TRANSPORT_ERROR, safe_message='x'))
-        FiscalDocument.objects.filter(pk=uncertain.pk).update(status=FiscalDocumentStatus.SUBMISSION_ERROR)
+def _migration():
+    from importlib import import_module
 
-        self.migration().mark_uncertain(global_apps, None)
-        self.assertEqual(FiscalDocument.objects.get(pk=uncertain.pk).status, FiscalDocumentStatus.SUBMISSION_UNKNOWN)
-        self.assertEqual(FiscalDocument.objects.get(pk=never_left.pk).status, FiscalDocumentStatus.SUBMISSION_ERROR)
+    return import_module('store.migrations.0200_fiscal_submission_unknown')
 
-        self.migration().unmark_uncertain(global_apps, None)
-        self.assertEqual(FiscalDocument.objects.get(pk=uncertain.pk).status, FiscalDocumentStatus.SUBMISSION_ERROR)
+
+class TheMigrationIsSafeForThePreviousReleaseTest(_Base):
+    """
+    Review of #467, finding 1. During a deploy the previous release keeps serving between `migrate` and the
+    switch of the containers, and a code-only rollback puts it back on this schema. So 0200 rewrites no row
+    forward (no `submission_unknown` the old code cannot read), and its reverse hands every such row back.
+    """
+
+    def test_it_rewrites_no_row_forward(self):
+        from django.db import migrations
+
+        for operation in _migration().Migration.operations:
+            if isinstance(operation, migrations.RunPython):
+                self.assertIs(operation.code, migrations.RunPython.noop)
+
+    def test_after_migrate_the_previous_release_reads_every_row_and_this_one_still_sees_the_doubt(self):
+        from django.db import migrations
+
+        legacy = self.sent(ProviderResult(outcome=ProviderOutcome.TRANSPORT_UNKNOWN, safe_message='x'))
+        FiscalDocument.objects.filter(pk=legacy.pk).update(status=FiscalDocumentStatus.SUBMISSION_ERROR)
+        self.sent(ProviderResult(outcome=ProviderOutcome.TRANSPORT_ERROR, safe_message='x'))
+        for operation in _migration().Migration.operations:
+            if isinstance(operation, migrations.RunPython):
+                operation.code(global_apps, None)
+        self.assertLessEqual(set(FiscalDocument.objects.values_list('status', flat=True)), PREVIOUS_RELEASE_STATUSES)
+        self.assertTrue(submission_uncertainty(FiscalDocument.objects.get(pk=legacy.pk)))
+
+    def test_reverse_hands_every_unknown_row_back_as_the_previous_release_reads_it(self):
+        from store.fiscal_services import _uncertainty
+
+        unknown = self.sent(ProviderResult(outcome=ProviderOutcome.TRANSPORT_UNKNOWN, safe_message='x'))
+        abandoned = self.signed()
+        FiscalSubmissionAttempt.objects.create(
+            document=abandoned, attempt_number=1, environment=abandoned.environment, result='in_progress',
+            started_at=timezone.now() - timedelta(minutes=STALE_ATTEMPT_MINUTES + 1))
+        with self.assertRaises(FiscalSubmissionUncertain):
+            submit_fiscal_document(abandoned, _FakeProvider(_accepted()))
+        self.assertEqual(FiscalDocument.objects.filter(status=FiscalDocumentStatus.SUBMISSION_UNKNOWN).count(), 2)
+
+        _migration().unmark_uncertain(global_apps, None)
+
+        self.assertLessEqual(set(FiscalDocument.objects.values_list('status', flat=True)), PREVIOUS_RELEASE_STATUSES)
+        limit = timezone.now() - timedelta(minutes=STALE_ATTEMPT_MINUTES)
+        for document in (unknown, abandoned):
+            with self.subTest(document=document.document_id):
+                row = FiscalDocument.objects.get(pk=document.pk)
+                self.assertEqual(row.status, FiscalDocumentStatus.SUBMISSION_ERROR)
+                # The previous release reads the doubt from the last attempt, as `_uncertainty` does.
+                self.assertTrue(_uncertainty(row, limit))
 
     def test_reverse_refuses_while_a_discarded_cdr_is_kept(self):
         self.sent(ProviderResult(outcome=ProviderOutcome.ACCEPTED, response_code='0', safe_message='ok',
                                  cdr_xml=_build_cdr_xml(reference_id='F001-99', sign=False)))
         with self.assertRaises(RuntimeError) as caught:
-            self.migration().refuse_reverse_with_discarded_cdrs(global_apps, None)
+            _migration().refuse_reverse_with_discarded_cdrs(global_apps, None)
         self.assertIn('0200', str(caught.exception))
+        FiscalSubmissionAttempt.objects.update(discarded_cdr=None, discarded_cdr_sha256='')
+        self.assertIsNone(_migration().refuse_reverse_with_discarded_cdrs(global_apps, None))
+
+    def test_reverse_refuses_while_only_the_hash_of_a_discarded_cdr_is_kept(self):
+        """Nit 8: an oversized foreign CDR keeps only its hash; dropping the column would lose it silently."""
+        self.sent(ProviderResult(outcome=ProviderOutcome.ACCEPTED, response_code='0', safe_message='ok',
+                                 cdr_xml=_build_cdr_xml(reference_id='F001-99', sign=False)))
         FiscalSubmissionAttempt.objects.update(discarded_cdr=None)
-        self.assertIsNone(self.migration().refuse_reverse_with_discarded_cdrs(global_apps, None))
+        with self.assertRaises(RuntimeError):
+            _migration().refuse_reverse_with_discarded_cdrs(global_apps, None)
+
+
+class TheStatusCommandTest(_Base):
+    """`fiscal_submission_unknown`: marks the doubt as a status after the switch, and hands it back before a
+    code-only rollback. A dry run unless `--apply`."""
+
+    def call(self, *args):
+        import io
+
+        from django.core.management import call_command
+
+        out = io.StringIO()
+        call_command('fiscal_submission_unknown', *args, stdout=out)
+        return out.getvalue()
+
+    def status(self, document):
+        return FiscalDocument.objects.get(pk=document.pk).status
+
+    def test_mark_turns_every_uncertain_row_unknown_only_when_applied_and_twice_is_harmless(self):
+        legacy = self.sent(ProviderResult(outcome=ProviderOutcome.TRANSPORT_UNKNOWN, safe_message='x'))
+        FiscalDocument.objects.filter(pk=legacy.pk).update(status=FiscalDocumentStatus.SUBMISSION_ERROR)
+        never_left = self.sent(ProviderResult(outcome=ProviderOutcome.TRANSPORT_ERROR, safe_message='x'))
+        abandoned = self.signed()
+        FiscalSubmissionAttempt.objects.create(
+            document=abandoned, attempt_number=1, environment=abandoned.environment, result='in_progress',
+            started_at=timezone.now() - timedelta(minutes=STALE_ATTEMPT_MINUTES + 1))
+        accepted = self.sent(_accepted())
+
+        dry = self.call('--mark')
+        self.assertIn('2', dry)
+        self.assertIn('--apply', dry)
+        self.assertEqual(self.status(legacy), FiscalDocumentStatus.SUBMISSION_ERROR)
+        self.assertEqual(self.status(abandoned), FiscalDocumentStatus.SIGNED)
+
+        self.call('--mark', '--apply')
+        self.assertEqual(self.status(legacy), FiscalDocumentStatus.SUBMISSION_UNKNOWN)
+        self.assertEqual(self.status(abandoned), FiscalDocumentStatus.SUBMISSION_UNKNOWN)
+        self.assertEqual(self.status(never_left), FiscalDocumentStatus.SUBMISSION_ERROR)
+        self.assertTrue(FiscalDocument.objects.get(pk=accepted.pk).is_accepted)
+
+        self.assertIn('0', self.call('--mark', '--apply'))
+        self.assertEqual(FiscalDocument.objects.filter(status=FiscalDocumentStatus.SUBMISSION_UNKNOWN).count(), 2)
+
+    def test_unmark_hands_every_unknown_row_back_for_a_code_only_rollback(self):
+        unknown = self.sent(ProviderResult(outcome=ProviderOutcome.TRANSPORT_UNKNOWN, safe_message='x'))
+        self.call('--unmark')
+        self.assertEqual(self.status(unknown), FiscalDocumentStatus.SUBMISSION_UNKNOWN)
+        self.call('--unmark', '--apply')
+        self.assertEqual(self.status(unknown), FiscalDocumentStatus.SUBMISSION_ERROR)
+        self.assertLessEqual(set(FiscalDocument.objects.values_list('status', flat=True)), PREVIOUS_RELEASE_STATUSES)
+        # Still uncertain for this code too: it is read from the last attempt.
+        self.assertTrue(submission_uncertainty(FiscalDocument.objects.get(pk=unknown.pk)))
+
+    def test_it_needs_exactly_one_direction(self):
+        from django.core.management.base import CommandError
+
+        for args in ((), ('--mark', '--unmark')):
+            with self.subTest(args=args), self.assertRaises(CommandError):
+                self.call(*args)
+
+
+class TheProductionMarkerCountsUncertainFacturasTest(_Base):
+    """Review of #467, finding 2: an uncertain factura is still owed to SUNAT until a CDR says otherwise."""
+
+    def test_an_uncertain_factura_is_owed_counted_and_keeps_its_deadline(self):
+        from store.management.commands.fiscal_production_state import production_state
+        from store.models import FiscalEnvironment
+
+        unknown = self.sent(ProviderResult(outcome=ProviderOutcome.TRANSPORT_UNKNOWN, safe_message='x'))
+        legacy = self.sent(ProviderResult(outcome=ProviderOutcome.UNKNOWN_RESPONSE, safe_message='x'))
+        FiscalDocument.objects.filter(pk=legacy.pk).update(status=FiscalDocumentStatus.SUBMISSION_ERROR)
+        FiscalDocument.objects.filter(pk__in=(unknown.pk, legacy.pk)).update(
+            environment=FiscalEnvironment.PRODUCTION)
+        FiscalDocument.objects.filter(pk=unknown.pk).update(issued_at=timezone.now() - timedelta(days=2))
+
+        state = production_state()
+        self.assertEqual(state['production_documents_owed'], 2)
+        self.assertEqual(state['production_documents_uncertain'], 2)
+        self.assertEqual(state['earliest_deadline_kind'], 'factura_o_nota')
+        self.assertEqual(state['earliest_deadline'],
+                         (timezone.localdate(FiscalDocument.objects.get(pk=unknown.pk).issued_at)
+                          + timedelta(days=3)).isoformat())
+
+
+def _http(status_code, body):
+    from unittest import mock
+
+    response = mock.MagicMock()
+    response.status_code = status_code
+    response.raw.read.return_value = body
+    response.__enter__.return_value = response
+    return response
+
+
+class ThroughTheRealSoapAdapterTest(_Base):
+    """From `requests.post` to the document's status, with the real `SunatSoapProvider` (no SUNAT)."""
+
+    def provider(self):
+        from store.fiscal.provider import SunatSoapProvider
+
+        return SunatSoapProvider(endpoint='https://x/billService', ruc=RUC, sol_user='MODDATOS',
+                                 sol_password='moddatos')
+
+    def send(self, **post):
+        from unittest import mock
+
+        with mock.patch('requests.post', **post):
+            return self.sent(self.provider())
+
+    def test_every_transmission_without_a_verdict_is_unknown(self):
+        import requests
+
+        from store.test_fiscal_prod02 import _fault
+
+        cases = {
+            'read timeout': dict(side_effect=requests.exceptions.ReadTimeout('r')),
+            '5xx without fault': dict(return_value=_http(502, b'<html>Bad Gateway</html>')),
+            'garbage body': dict(return_value=_http(200, b'esto no es XML')),
+            '1033 registered with other data': dict(return_value=_http(500, _fault('1033'))),
+            '1032 already informed': dict(return_value=_http(500, _fault('1032'))),
+        }
+        for name, post in cases.items():
+            with self.subTest(name):
+                document = self.send(**post)
+                self.assertEqual(document.status, FiscalDocumentStatus.SUBMISSION_UNKNOWN)
+                again = _FakeProvider(_accepted())
+                with self.assertRaises(FiscalSubmissionUncertain):
+                    submit_fiscal_document(document, again)
+                self.assertEqual(again.calls, 0)
+
+    def test_what_provably_never_reached_sunat_is_sent_again(self):
+        import requests
+
+        from store.test_fiscal_prod02 import _fault
+
+        for name, post in {
+            'connect timeout': dict(side_effect=requests.exceptions.ConnectTimeout('c')),
+            'SUNAT exception 0109': dict(return_value=_http(500, _fault('0109'))),
+        }.items():
+            with self.subTest(name):
+                document = self.send(**post)
+                self.assertEqual(document.status, FiscalDocumentStatus.SUBMISSION_ERROR)
+                self.assertEqual(submission_uncertainty(document), '')
+
+
+class AlreadyRegisteredFaultsAreNeverResentTest(TestCase):
+    """
+    Review of #467, finding 4 (FP-4 follow-up, docs/adr-fiscal-c22a1.md). The official return-code sheet
+    («CódigosRetorno», AjustesValidacionesCPEv20250421.xlsx):
+      1032 «El comprobante ya esta informado y se encuentra con estado anulado o rechazado»;
+      1033 «El comprobante fue registrado previamente con otros datos».
+    SUNAT has the document: it is reconciled by its CDR, never transmitted again.
+    """
+
+    def provider(self):
+        from store.fiscal.provider import SunatSoapProvider
+
+        return SunatSoapProvider(endpoint='https://x/billService', ruc=RUC, sol_user='MODDATOS',
+                                 sol_password='moddatos')
+
+    def test_1032_and_1033_are_uncertain_and_the_other_exceptions_still_retry(self):
+        from store.test_fiscal_prod02 import _fault
+
+        for status_code in (500, 200):
+            for code in ('1032', '1033'):
+                with self.subTest(status=status_code, code=code):
+                    result = self.provider()._interpret(_fault(code), status_code, 'h')
+                    self.assertEqual(result.outcome, ProviderOutcome.UNKNOWN_RESPONSE)
+                    self.assertEqual(result.response_code, code)
+            for code in ('0100', '0109', '0130', '1001', '1034'):
+                with self.subTest(status=status_code, code=code):
+                    self.assertEqual(self.provider()._interpret(_fault(code), status_code, 'h').outcome,
+                                     ProviderOutcome.TRANSPORT_ERROR)
+
+
+class AReconciliationWithoutAVerdictLeavesItUnknownTest(_Base):
+    def unknown(self):
+        return self.sent(ProviderResult(outcome=ProviderOutcome.TRANSPORT_UNKNOWN, safe_message='x'))
+
+    def test_no_answer_a_fault_a_foreign_or_an_inconclusive_cdr_change_nothing(self):
+        from store.fiscal.provider import DocumentCdrResult, ReconcileOutcome
+
+        cases = {
+            'not_available': lambda d: DocumentCdrResult(outcome=ReconcileOutcome.NOT_AVAILABLE, status_code='0127'),
+            'transport_error': lambda d: DocumentCdrResult(outcome=ReconcileOutcome.TRANSPORT_ERROR),
+            'unknown_response': lambda d: DocumentCdrResult(outcome=ReconcileOutcome.UNKNOWN_RESPONSE,
+                                                            status_code='0109'),
+            'cdr_mismatch': lambda d: _resolved_cdr(reference_id='F001-999'),
+            'cdr_inconclusive': lambda d: _resolved_cdr(reference_id=d.document_id,
+                                                        outcome=ProviderOutcome.TRANSPORT_ERROR,
+                                                        response_code='0109'),
+        }
+        for action, answer in cases.items():
+            with self.subTest(action):
+                document = self.unknown()
+                outcome = reconcile_fiscal_document(document, _FakeConsultProvider(answer(document)))
+                self.assertEqual(outcome.action, action)
+                self.assertEqual(FiscalDocument.objects.get(pk=document.pk).status,
+                                 FiscalDocumentStatus.SUBMISSION_UNKNOWN)
+                again = _FakeProvider(_accepted())
+                with self.assertRaises(FiscalSubmissionUncertain):
+                    submit_fiscal_document(FiscalDocument.objects.get(pk=document.pk), again)
+                self.assertEqual(again.calls, 0)
+
+    def test_a_foreign_cdr_from_the_lookup_is_named_by_its_hash(self):
+        """Nit 7. A lookup has no attempt row to keep the bytes on: its hash goes to the result and the audit."""
+        import hashlib
+
+        document = self.unknown()
+        answer = _resolved_cdr(reference_id='F001-999')
+        outcome = reconcile_fiscal_document(document, _FakeConsultProvider(answer))
+        self.assertEqual(outcome.discarded_cdr_sha256, hashlib.sha256(answer.cdr.cdr_xml).hexdigest())
+
+    def test_the_reconcile_endpoint_says_what_sunat_answered(self):
+        from unittest import mock
+
+        from store.fiscal.provider import DocumentCdrResult, ReconcileOutcome
+        from store.models import AdminAuditLog
+
+        document = self.unknown()
+        answer = DocumentCdrResult(outcome=ReconcileOutcome.NOT_AVAILABLE, status_code='0127')
+        with mock.patch('store.fiscal_views.resolve_consult_provider', return_value=_FakeConsultProvider(answer)):
+            response = self.client_for().post(f'/api/admin/fiscal-documents/{document.pk}/reconcile/')
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        self.assertEqual(response.data['reconcile_action'], 'not_available')
+        self.assertEqual(response.data['status'], FiscalDocumentStatus.SUBMISSION_UNKNOWN)
+        self.assertTrue(response.data['can_reconcile'])
+        self.assertFalse(response.data['can_retry'])
+
+        foreign = _resolved_cdr(reference_id='F001-999')
+        with mock.patch('store.fiscal_views.resolve_consult_provider', return_value=_FakeConsultProvider(foreign)):
+            self.client_for().post(f'/api/admin/fiscal-documents/{document.pk}/reconcile/')
+        log = AdminAuditLog.objects.filter(action='fiscal_document_reconciled').order_by('-pk').first()
+        self.assertEqual(log.metadata['reconcile_action'], 'cdr_mismatch')
+        self.assertEqual(len(log.metadata['discarded_cdr_sha256']), 64)
+
+
+class ALateAnswerAfterTheDoubtTest(_Base):
+    """The stale-attempt race: a send outlives `STALE_ATTEMPT_MINUTES`, somebody asks to send meanwhile (the
+    doubt becomes a status, nothing is transmitted), and then the first send's answer arrives."""
+
+    def run_race(self, late_result):
+        document = self.signed()
+        test = self
+
+        class Slow:
+            calls = 0
+
+            def submit_invoice(self, *, filename, zip_bytes):
+                Slow.calls += 1
+                FiscalSubmissionAttempt.objects.filter(document=document).update(
+                    started_at=timezone.now() - timedelta(minutes=STALE_ATTEMPT_MINUTES + 1))
+                second = _FakeProvider(_accepted())
+                with test.assertRaises(FiscalSubmissionUncertain):
+                    submit_fiscal_document(FiscalDocument.objects.get(pk=document.pk), second)
+                test.assertEqual(second.calls, 0)
+                test.assertEqual(FiscalDocument.objects.get(pk=document.pk).status,
+                                 FiscalDocumentStatus.SUBMISSION_UNKNOWN)
+                return _FakeProvider(late_result).submit_invoice(filename=filename, zip_bytes=zip_bytes)
+
+        submit_fiscal_document(document, Slow())
+        self.assertEqual(Slow.calls, 1)
+        self.assertEqual(FiscalSubmissionAttempt.objects.filter(document=document).count(), 1)
+        return FiscalDocument.objects.get(pk=document.pk)
+
+    def test_an_acceptance_that_arrives_late_still_settles_it(self):
+        self.assertTrue(self.run_race(_accepted()).is_accepted)
+
+    def test_a_late_answer_without_verdict_keeps_it_unknown(self):
+        document = self.run_race(ProviderResult(outcome=ProviderOutcome.TRANSPORT_UNKNOWN, safe_message='x'))
+        self.assertEqual(document.status, FiscalDocumentStatus.SUBMISSION_UNKNOWN)
+
+
+class TheRefusalSpeaksToTheOperatorTest(_Base):
+    """Nit 9: the refusal is read by a cashier; no internal code (`submission_unknown`, `abandoned`…) in it."""
+
+    INTERNAL = ('submission_unknown', 'transport_unknown', 'unknown_response', 'provider_exception',
+                'cdr_mismatch', 'abandoned', '_')
+
+    def refusal(self, document):
+        with self.assertRaises(FiscalSubmissionUncertain) as caught:
+            submit_fiscal_document(FiscalDocument.objects.get(pk=document.pk), _FakeProvider(_accepted()))
+        return str(caught.exception)
+
+    def test_every_reason_is_said_in_spanish(self):
+        unknown = self.sent(ProviderResult(outcome=ProviderOutcome.TRANSPORT_UNKNOWN, safe_message='x'))
+        status_only = self.sent(ProviderResult(outcome=ProviderOutcome.UNKNOWN_RESPONSE, safe_message='x'))
+        FiscalSubmissionAttempt.objects.filter(document=status_only).update(result='transport_error')
+        abandoned = self.signed()
+        FiscalSubmissionAttempt.objects.create(
+            document=abandoned, attempt_number=1, environment=abandoned.environment, result='in_progress',
+            started_at=timezone.now() - timedelta(minutes=STALE_ATTEMPT_MINUTES + 1))
+        foreign = self.sent(ProviderResult(outcome=ProviderOutcome.ACCEPTED, response_code='0', safe_message='ok',
+                                           cdr_xml=_build_cdr_xml(reference_id='F001-99', sign=False)))
+        crashed = self.sent(_Raising())
+        for document in (unknown, status_only, abandoned, foreign, crashed):
+            with self.subTest(document=document.document_id):
+                message = self.refusal(document)
+                for code in self.INTERNAL:
+                    self.assertNotIn(code, message)
+                self.assertIn('No se vuelve a transmitir', message)
+
+
+class ThePreflightCountsADocumentOnceTest(_Base):
+    def test_an_abandoned_send_already_marked_unknown_is_not_reported_twice(self):
+        from store import fiscal_preflight
+        from store.models import FiscalEnvironment
+
+        document = self.signed()
+        FiscalSubmissionAttempt.objects.create(
+            document=document, attempt_number=1, environment=document.environment, result='in_progress',
+            started_at=timezone.now() - timedelta(minutes=STALE_ATTEMPT_MINUTES + 1))
+        with self.assertRaises(FiscalSubmissionUncertain):
+            submit_fiscal_document(document, _FakeProvider(_accepted()))
+        queue = ' | '.join(check.detail for check in fiscal_preflight.run(self.company, target=FiscalEnvironment.BETA)
+                           if check.area == 'cola')
+        self.assertIn('1 comprobante(s)', queue)
+        self.assertIn('1 incierto', queue)
+        self.assertNotIn('abandonado', queue)
+
+
+class TheDiscardedBytesAreNeverLoadedToDecideTest(_Base):
+    """Nit 6: up to 256 KiB per attempt; reading the doubt and the admin inline never load them."""
+
+    def test_reading_the_doubt_selects_no_discarded_bytes(self):
+        import re
+
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        document = self.sent(ProviderResult(outcome=ProviderOutcome.ACCEPTED, response_code='0', safe_message='ok',
+                                            cdr_xml=_build_cdr_xml(reference_id='F001-99', sign=False)))
+        with CaptureQueriesContext(connection) as queries:
+            self.assertTrue(submission_uncertainty(document))
+            with self.assertRaises(FiscalSubmissionUncertain):
+                submit_fiscal_document(document, _FakeProvider(_accepted()))
+        loaded = [q['sql'] for q in queries.captured_queries if re.search(r'"discarded_cdr"(?!_)', q['sql'])]
+        self.assertEqual(loaded, [])
+
+    def test_the_admin_inline_does_not_load_them(self):
+        from django.contrib import admin
+        from django.contrib.auth import get_user_model
+        from django.test import RequestFactory
+
+        from store.admin import FiscalSubmissionAttemptInline
+
+        request = RequestFactory().get('/')
+        request.user = get_user_model().objects.create_superuser('g5_admin', 'g5@example.com', 'x')
+        inline = FiscalSubmissionAttemptInline(FiscalDocument, admin.site)
+        self.assertNotRegex(str(inline.get_queryset(request).query), r'"discarded_cdr"(?!_)')

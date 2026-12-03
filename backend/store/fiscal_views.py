@@ -586,8 +586,8 @@ class AdminFiscalDocumentReconcileView(APIView):
     """
     POST /api/admin/fiscal-documents/{pk}/reconcile/ — cerrar un envío incierto.
 
-    Cuando un envío quedó en `SUBMISSION_ERROR` (un timeout, un corte: no sabemos
-    si SUNAT lo recibió), esto consulta el CDR del comprobante YA EMITIDO
+    Cuando un envío quedó incierto (`SUBMISSION_UNKNOWN`, o una fila antigua en
+    `SUBMISSION_ERROR`: un timeout, un corte, no sabemos si SUNAT lo recibió), esto consulta el CDR del comprobante YA EMITIDO
     (`getStatusCdr`) y, si SUNAT ya tiene un veredicto, lo aplica. NO reenvía, NO
     reserva otro correlativo, NO crea otro documento.
 
@@ -648,10 +648,14 @@ class AdminFiscalDocumentReconcileView(APIView):
                 # discrepancia por nombre, no sólo por el código crudo.
                 'sunat_verdict': outcome.new_status,
                 'response_code': outcome.sunat_code,
+                # Un CDR de la consulta que no respondía por el comprobante: su huella.
+                'discarded_cdr_sha256': outcome.discarded_cdr_sha256,
             },
             request=request, company=document.company,
         )
-        return Response(document_payload(outcome.document))
+        # `reconcile_action` dice a la pantalla qué contestó SUNAT cuando el estado no
+        # cambia (sin constancia todavía, una constancia ajena…): vocabulario cerrado.
+        return Response({**document_payload(outcome.document), 'reconcile_action': outcome.action})
 
 
 def _artifact_response(content: str, filename: str) -> HttpResponse:

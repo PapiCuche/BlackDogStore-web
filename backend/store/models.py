@@ -8,9 +8,8 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.db import models
-from django.db.models.functions import Length as _Length
-from django.db.models.lookups import LessThanOrEqual as _LessThanOrEqual
-from django.db.models.functions import Lower, Now
+from django.db.models.functions import Length, Lower, Now
+from django.db.models.lookups import LessThanOrEqual
 from django.core.validators import MaxLengthValidator, MinValueValidator, MaxValueValidator
 from django.contrib.postgres.functions import RandomUUID
 from django.utils import timezone
@@ -11227,6 +11226,12 @@ class FiscalDocument(models.Model):
         )
 
 
+#: G5. Un CDR real ocupa unos pocos KB; esto deja margen y acota la fila. El mismo
+#: tope en el código (`FiscalSubmissionAttempt.MAX_DISCARDED_CDR_BYTES`) y en la base
+#: (CHECK `fiscal_attempt_discarded_cdr_bounded`).
+MAX_DISCARDED_CDR_BYTES = 256 * 1024
+
+
 class FiscalSubmissionAttempt(models.Model):
     """
     Un intento de envío. HISTORIAL, no «último error».
@@ -11271,8 +11276,7 @@ class FiscalSubmissionAttempt(models.Model):
 
     created_at = models.DateTimeField(auto_now_add=True)
 
-    #: Un CDR real ocupa unos pocos KB; esto deja margen y acota la fila.
-    MAX_DISCARDED_CDR_BYTES = 256 * 1024
+    MAX_DISCARDED_CDR_BYTES = MAX_DISCARDED_CDR_BYTES
 
     class Meta:
         verbose_name = 'Intento de envío fiscal'
@@ -11285,7 +11289,7 @@ class FiscalSubmissionAttempt(models.Model):
             ),
             models.CheckConstraint(
                 # NULL (no CDR discarded) passes: a CHECK only refuses FALSE.
-                condition=_LessThanOrEqual(_Length('discarded_cdr'), 256 * 1024),
+                condition=LessThanOrEqual(Length('discarded_cdr'), MAX_DISCARDED_CDR_BYTES),
                 name='fiscal_attempt_discarded_cdr_bounded',
             ),
         ]

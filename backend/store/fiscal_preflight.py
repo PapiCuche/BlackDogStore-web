@@ -277,7 +277,8 @@ def _queue(company, target: str, now) -> list[Check]:
         document__company=company, document__environment=target, finished_at__isnull=True)
     stale = now - timedelta(minutes=STALE_ATTEMPT_MINUTES)
     abandoned_pks = set(attempts.filter(started_at__lt=stale).values_list('document_id', flat=True))
-    abandoned = len(abandoned_pks)
+    # G5: once somebody asked to send it, an abandoned send is already `submission_unknown` and counted above.
+    abandoned = len(abandoned_pks - {document.pk for document in errors})
     running = attempts.filter(started_at__gte=stale).count()
     if abandoned:
         # The process died mid-send: SUNAT may have it. Same as an uncertain send.

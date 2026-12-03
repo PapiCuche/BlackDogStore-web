@@ -92,7 +92,9 @@ CDR_MISMATCH_RESULT = 'cdr_mismatch'
 #: G5 (0200): el documento lo dice con su propio estado, `SUBMISSION_UNKNOWN`. El
 #: último intento se sigue leyendo para las filas que la versión anterior dejó en
 #: `SUBMISSION_ERROR` y para un intento abandonado (el proceso murió sin escribir
-#: nada): en cuanto alguien pide enviar, el documento pasa a `SUBMISSION_UNKNOWN`.
+#: nada): en cuanto alguien pide enviar, el documento pasa a `SUBMISSION_UNKNOWN`,
+#: y `manage.py fiscal_submission_unknown --mark --apply` lo hace con todas a la vez
+#: (la migración 0200 no reescribe filas: la versión anterior no lee ese estado).
 #: Un `transport_error` anterior a FISCAL-PROD-02 pudo ser un timeout de lectura
 #: (antes se clasificaban juntos): se deja como estaba, sin reinterpretar el
 #: historial.
@@ -841,7 +843,9 @@ ABANDONED_ATTEMPT = 'abandoned'
 
 
 def _uncertainty(document: FiscalDocument, limite) -> str:
+    # Sólo las columnas que deciden: nunca los bytes de un CDR descartado (hasta 256 KiB).
     last = (FiscalSubmissionAttempt.objects.filter(document=document)
+            .only('attempt_number', 'started_at', 'finished_at', 'result')
             .order_by('-attempt_number').first())
     if last is None:
         return ''
@@ -851,8 +855,23 @@ def _uncertainty(document: FiscalDocument, limite) -> str:
 
 
 #: El motivo cuando el documento ya está en `SUBMISSION_UNKNOWN` y su último intento
-#: no dice más (p. ej. una fila marcada por 0200).
+#: no dice más.
 SUBMISSION_UNKNOWN_REASON = FiscalDocumentStatus.SUBMISSION_UNKNOWN.value
+
+#: Cada motivo de duda, dicho para quien opera la caja: el código interno no sale.
+_UNCERTAINTY_TEXT = {
+    ProviderOutcome.TRANSPORT_UNKNOWN.value: 'la comunicación se cortó después de enviarlo',
+    ProviderOutcome.UNKNOWN_RESPONSE.value: 'SUNAT respondió algo que no se pudo interpretar',
+    PROVIDER_EXCEPTION_RESULT: 'el sistema falló a mitad del envío',
+    CDR_MISMATCH_RESULT: 'la constancia recibida no correspondía a este comprobante',
+    ABANDONED_ATTEMPT: 'el envío anterior quedó sin terminar',
+    SUBMISSION_UNKNOWN_REASON: 'su envío quedó con resultado incierto',
+}
+
+
+def uncertainty_text(reason: str) -> str:
+    """El motivo de la duda en castellano, para un mensaje al operador."""
+    return _UNCERTAINTY_TEXT.get(reason, 'su envío quedó con resultado incierto')
 
 
 def submission_uncertainty(document: FiscalDocument) -> str:
@@ -904,7 +923,7 @@ def _claim_attempt(document: FiscalDocument) -> FiscalSubmissionAttempt | None:
         en_curso = FiscalSubmissionAttempt.objects.select_for_update().filter(
             document=document, finished_at__isnull=True,
             started_at__gte=limite,
-        ).first()
+        ).only('pk', 'attempt_number').first()
         if en_curso is not None:
             raise FiscalSubmissionInProgress(
                 f'Ya hay un envío en curso para {document.document_id} '
@@ -934,8 +953,8 @@ def _claim_attempt(document: FiscalDocument) -> FiscalSubmissionAttempt | None:
                 status=FiscalDocumentStatus.SUBMISSION_UNKNOWN, updated_at=timezone.now())
     raise FiscalSubmissionUncertain(
         f'El último envío de {document.document_id} pudo llegar a SUNAT '
-        f'({duda}). No se vuelve a transmitir: reconcilie el comprobante '
-        f'consultando su CDR.'
+        f'({uncertainty_text(duda)}). No se vuelve a transmitir: consulte su '
+        f'constancia en SUNAT para cerrarlo.'
     )
 
 
@@ -1172,6 +1191,10 @@ class ReconciliationResult:
     #: El código CRUDO de SUNAT que trajo la consulta (§20). Nunca se pierde.
     sunat_code: str = ''
     safe_message: str = ''
+    #: La huella de un CDR de la consulta que NO respondía por este comprobante.
+    #: Una consulta no tiene fila de intento donde guardar sus bytes: queda su
+    #: huella, en la bitácora y en el registro.
+    discarded_cdr_sha256: str = ''
 
 
 #: Desde estos estados reconciliar TIENE sentido: se intentó enviar y el desenlace
@@ -1268,8 +1291,12 @@ def _apply_reconciliation(document: FiscalDocument, result) -> ReconciliationRes
             rep, document_id=document.document_id,
             issuer_tax_id=document.issuer_tax_id,
             document_type=document.document_type):
+        discarded = hashlib.sha256(cdr_result.cdr_xml).hexdigest()
+        logger.error('El CDR de getStatusCdr no corresponde al comprobante %s (sha256 %s)',
+                     document.pk, discarded)
         return ReconciliationResult(document, 'cdr_mismatch',
-                                    sunat_code=cdr_result.response_code)
+                                    sunat_code=cdr_result.response_code,
+                                    discarded_cdr_sha256=discarded)
 
     # Defensa en profundidad: el veredicto que se APLICA lo lee el intérprete
     # común (`_read_cdr`, laxo), mientras que el binding lo ancló la ruta ESTRICTA
