@@ -311,6 +311,14 @@ def tax_id_change_problem(company, new_tax_id) -> str:
     new = (new_tax_id or '').strip()
     if old == new:
         return ''
+    if company_credentials_enabled():
+        # G6: with per-company credentials on, the installation's credentials serve only the one
+        # active company with their RUC. Taking that RUC would hand them to another company (if
+        # the owner is inactive) or to nobody; giving it up would leave the owner without them.
+        installation = installation_credentials_ruc()
+        if installation and installation in (old, new):
+            return ('El RUC de las credenciales SUNAT de la instalación no se asigna ni se quita mientras las '
+                    'credenciales por empresa estén encendidas: cambiaría qué empresa puede usarlas.')
     active = _console_row()
     console_ruc = str(active.public.get('ruc') or '').strip() if active is not None else ''
     if not console_ruc or console_ruc not in (old, new):
@@ -375,7 +383,9 @@ def production_activation_problems(public: dict, secrets: dict | None = None, *,
             credentials = _credentials_from(public, secrets)
         except FiscalConfigError as exc:
             return [str(exc)]
-    checks = fiscal_preflight.run(company, target=FiscalEnvironment.PRODUCTION, credentials=credentials)
+    # The console asks about ITS credentials (the draft's, or its active row's), never a company's own (G6).
+    checks = fiscal_preflight.run(company, target=FiscalEnvironment.PRODUCTION, credentials=credentials,
+                                  console_only=True)
     skipped = {'cola', 'plazos'} if staying else set()
     stops = [check for check in checks if check.level == fiscal_preflight.NO_GO and check.area not in skipped]
     return [f'fiscal_preflight --company {company.slug} --target production está en NO-GO · '
@@ -512,7 +522,8 @@ def resolve_note_series(company, *, branch=None, note_type: str,
     )
 
 
-def resolve_credentials(company, *, signing: bool, issuer_tax_id: str | None = None) -> dict:
+def resolve_credentials(company, *, signing: bool, issuer_tax_id: str | None = None,
+                        environment: str | None = None) -> dict:
     """
     Las credenciales de esta empresa: las de la consola, o las del entorno.
 
@@ -525,6 +536,11 @@ def resolve_credentials(company, *, signing: bool, issuer_tax_id: str | None = N
     `issuer_tax_id` es el RUC contra el que se comparan las credenciales cuando se
     actúa sobre un documento existente (su `issuer_tax_id`); por defecto, el RUC
     de la empresa.
+
+    `environment` es el ambiente del documento sobre el que se actúa (enviar o
+    consultar), si existe; por defecto, el que opera el servidor. Sólo lo usan las
+    credenciales por empresa (G6): cada ambiente tiene su versión, y consultar un
+    comprobante de producción nunca lleva la Clave SOL de BETA.
 
     Si un MASTER activó SUNAT en Configuración › Integraciones, son ésas: cifradas
     en el almacén de secretos, nunca en una columna legible. Si no, las variables
@@ -542,6 +558,12 @@ def resolve_credentials(company, *, signing: bool, issuer_tax_id: str | None = N
 
     Devuelve las claves en crudo porque el proveedor las necesita; quien llame a
     esto no debe registrar el resultado.
+
+    G6 (docs/adr-g6-fiscal-credentials-per-company.md §4). Con
+    `FISCAL_COMPANY_CREDENTIALS_ENABLED` encendido, cada empresa usa SU versión activa
+    del ambiente que decide el servidor; las de la instalación quedan de respaldo SÓLO
+    para la única empresa activa con su RUC, y cualquier otra recibe una negativa.
+    Apagado (por defecto), todo sigue exactamente como arriba.
     """
     active = _console_row()
     enabled = active.enabled if active is not None else bool(getattr(settings, 'FISCAL_ENABLED', False))
@@ -549,8 +571,67 @@ def resolve_credentials(company, *, signing: bool, issuer_tax_id: str | None = N
         raise FiscalConfigError(
             'La emisión electrónica no está habilitada en este servidor.'
         )
+    if company_credentials_enabled():
+        if company is None:
+            raise FiscalConfigError('No hay empresa emisora: no se resuelven credenciales fiscales.')
+        # ONE environment for the whole answer: the version chosen and the rules it is judged by
+        # (production: RUC in the subject, not self-signed) come from the same reading, never two.
+        environment = environment or resolve_environment(company)
+        return _checked(_company_credentials(company, active, environment=environment), company, signing=signing,
+                        issuer_tax_id=issuer_tax_id, environment=environment)
+    return _checked(_installation_credentials(active), company, signing=signing, issuer_tax_id=issuer_tax_id,
+                    environment=environment)
+
+
+def company_credentials_enabled() -> bool:
+    """G6: whether issuing reads each company's own credentials (`FISCAL_COMPANY_CREDENTIALS_ENABLED`)."""
+    from . import fiscal_credentials
+
+    return fiscal_credentials.switch_enabled()
+
+
+def installation_credentials_ruc() -> str:
+    """The RUC of the installation's credentials: the console's, else `FISCAL_SOL_RUC`. Never shown to a company."""
+    active = _console_row()
     if active is not None:
-        return _checked(_console_credentials(active), company, signing=signing, issuer_tax_id=issuer_tax_id)
+        return str(active.public.get('ruc') or '').strip()
+    return (getattr(settings, 'FISCAL_SOL_RUC', '') or '').strip()
+
+
+def owns_installation_credentials(company) -> bool:
+    """
+    Whether `company` is the one active company with the RUC of the installation's credentials:
+    the only company the compatibility fallback serves (G6). Two with that RUC: nobody.
+    """
+    if company is None or getattr(company, 'pk', None) is None:
+        return False
+    owner, _problem = production_issuer(installation_credentials_ruc())
+    return owner is not None and owner.pk == company.pk
+
+
+def _company_credentials(company, console, *, environment: str | None = None) -> dict:
+    """
+    G6: the company's own ACTIVE version for `environment` (the document's) or, without one,
+    for the environment the server decides; else the installation's, only for the owner of
+    their RUC; else a refusal that names no RUC.
+    """
+    from . import fiscal_credentials
+
+    if company is None:
+        raise FiscalConfigError('No hay empresa emisora: no se resuelven credenciales fiscales.')
+    environment = environment or resolve_environment(company)
+    own = fiscal_credentials.active_for(company, environment)
+    if own is not None:
+        return fiscal_credentials.open_for_issuing(own)
+    if not owns_installation_credentials(company):
+        raise FiscalConfigError(fiscal_credentials.NO_OWN_CREDENTIALS.format(environment=environment))
+    return _installation_credentials(console)
+
+
+def _installation_credentials(active) -> dict:
+    """The installation's credentials: the console's active row if there is one, else `FISCAL_*`."""
+    if active is not None:
+        return _console_credentials(active)
 
     ruc = (getattr(settings, 'FISCAL_SOL_RUC', '') or '').strip()
     user = (getattr(settings, 'FISCAL_SOL_USER', '') or '').strip()
@@ -562,16 +643,24 @@ def resolve_credentials(company, *, signing: bool, issuer_tax_id: str | None = N
 
     cert_pem, key_pem = _resolve_signing_material()
 
-    return _checked({
+    return {
         'ruc': ruc, 'sol_user': user, 'sol_password': password,
         'cert_pem': cert_pem,
         'key_pem': key_pem,
-    }, company, signing=signing, issuer_tax_id=issuer_tax_id)
+    }
 
 
-def _checked(credentials: dict, company, *, signing: bool, issuer_tax_id: str | None = None) -> dict:
+def _checked(credentials: dict, company, *, signing: bool, issuer_tax_id: str | None = None,
+             environment: str | None = None) -> dict:
     """
     El par de firma se lee y casa, y es de ESTA empresa, o no hay emisión.
+
+    `environment`: el ambiente para el que se resolvieron (el del documento, o el que
+    opera el servidor leído UNA vez por `resolve_credentials`). Se juzgan con las reglas
+    de ESE ambiente y se devuelven marcadas con él (`environment`): quien firma compara
+    esa marca con el ambiente del documento y se niega si difieren (G6), de modo que un
+    cambio de ambiente entre resolver y firmar nunca firma un comprobante BETA con lo de
+    producción, ni al revés.
 
     Quien pide credenciales lo hace ANTES de reservar un correlativo (H-01): un
     PEM roto o un certificado de otra clave tiene que fallar aquí, no al firmar
@@ -587,11 +676,30 @@ def _checked(credentials: dict, company, *, signing: bool, issuer_tax_id: str | 
     if company is None:
         # Sin empresa no hay emisor contra el que comparar: no hay credenciales.
         raise FiscalConfigError('No hay empresa emisora: no se resuelven credenciales fiscales.')
-    problems = issuer_problems(company, credentials, environment=resolve_environment(company),
+    environment = environment or resolve_environment(company)
+    problems = issuer_problems(company, credentials, environment=environment,
                                signing=signing, issuer_tax_id=issuer_tax_id)
     if problems:
         raise FiscalConfigError(problems[0])
-    return credentials
+    return {**credentials, 'environment': environment}
+
+
+#: What a signer says when the credentials were resolved for another environment than the document's.
+CREDENTIALS_OF_ANOTHER_ENVIRONMENT = (
+    'Las credenciales se resolvieron para el ambiente «{credentials}» y el documento es de «{document}»: '
+    'no se firma con las credenciales de otro ambiente. Vuelve a intentarlo.'
+)
+
+
+def refuse_credentials_of_another_environment(credentials_environment: str | None, document_environment: str) -> None:
+    """
+    G6: a document, summary or void is signed only with credentials resolved for ITS environment.
+    `credentials_environment` is the `environment` mark `resolve_credentials` put on them; None (a
+    caller that predates the mark, or a test double) keeps the previous behaviour.
+    """
+    if credentials_environment and credentials_environment != document_environment:
+        raise FiscalConfigError(CREDENTIALS_OF_ANOTHER_ENVIRONMENT.format(
+            credentials=credentials_environment, document=document_environment))
 
 
 #: Un RUC dentro de un valor del sujeto: once dígitos que no son parte de un número más largo.
@@ -807,7 +915,7 @@ def resolve_provider(company, *, issuer_tax_id: str | None = None, environment: 
         )
 
     # Enviar no firma: lo que se envía ya está firmado (`signing=False`).
-    credentials = resolve_credentials(company, signing=False, issuer_tax_id=issuer_tax_id)
+    credentials = resolve_credentials(company, signing=False, issuer_tax_id=issuer_tax_id, environment=current)
     return SunatSoapProvider(
         endpoint=endpoint, ruc=credentials['ruc'],
         sol_user=credentials['sol_user'],
@@ -903,8 +1011,9 @@ def resolve_consult_provider(company, *, environment: str, issuer_tax_id: str | 
             'El servidor opera SUNAT PRODUCCIÓN: no se consultan documentos de pruebas (BETA).'
         )
     endpoint = consult_endpoint(environment)
-    # Consultar no firma (`signing=False`); se compara con el RUC del documento.
-    credentials = resolve_credentials(company, signing=False, issuer_tax_id=issuer_tax_id)
+    # Consultar no firma (`signing=False`); se compara con el RUC del documento, y con
+    # credenciales por empresa (G6) se usan las del ambiente DEL DOCUMENTO.
+    credentials = resolve_credentials(company, signing=False, issuer_tax_id=issuer_tax_id, environment=environment)
     return SunatConsultProvider(
         endpoint=endpoint, ruc=credentials['ruc'],
         sol_user=credentials['sol_user'],

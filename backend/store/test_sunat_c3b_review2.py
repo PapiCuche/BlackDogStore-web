@@ -314,20 +314,18 @@ class TheFiscalOptionsSayTheSeriesTest(_ExplicitBase):
 
 @override_settings(**NO_ENV, **READY)
 class IssuingReviewTest(_IssueBase):
-    def test_a_switch_while_the_credentials_are_checked_is_a_409(self):
+    def test_the_pin_is_the_environment_the_credentials_were_vetted_for(self):
+        """G6 merged: one read. Credentials vetted for BETA never issue the production document the screen asked."""
         self.production_series()
         self.go_live('beta')
         order = self.order()
-        answers = iter([FiscalEnvironment.BETA])
-        with mock.patch('store.fiscal_views.resolve_credentials', return_value={}), \
-                mock.patch('store.fiscal_config.resolve_environment',
-                           side_effect=lambda *a, **k: next(answers, FiscalEnvironment.PRODUCTION)):
+        with mock.patch('store.fiscal_views.resolve_credentials', return_value={'environment': 'beta'}), \
+                mock.patch('store.fiscal_config.resolve_environment', return_value=FiscalEnvironment.PRODUCTION):
             response = self.issue(order, expected_environment='production', confirm_real_emission=True)
         self.assertEqual(response.status_code, 409, response.data)
         self.assertEqual(response.data['code'], 'environment_changed')
         self.assertFalse(FiscalDocument.objects.exists())
-        # The credentials were vetted for BETA and the pin would be production: that difference is the refusal.
-        self.assertEqual(self.refusals()[-1].metadata['detail'], 'beta -> production')
+        self.assertEqual(self.refusals()[-1].metadata['detail'], 'production -> beta')
 
     def test_an_environment_undecidable_under_the_lock_is_environment_unavailable(self):
         self.go_live('beta')

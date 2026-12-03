@@ -149,7 +149,7 @@ Por eso «aceptado en BETA» no equivale a «listo para producción».
 | G3 | P1 | **Mezcla de credenciales entre empresas.**<br>• No se comprueba RUC de la SOL == RUC del emisor.<br>• Tampoco certificado vigente al firmar ni RUC en el OU (F8). | No | No | #461 |
 | G4 | P2 | Sin diagnóstico GO/NO-GO de sólo lectura por empresa (FP-1) | No | No | #459 |
 | G5 | P2 | La factura incierta no tiene estado propio (`SUBMISSION_UNKNOWN`) | No | **Sí**: opción nueva en `FiscalDocumentStatus` | Pedir número de migración antes de escribirla |
-| G6 | P2 | Credenciales y certificado **por empresa** (consola `SCOPE_COMPANY`, FP-2) y un ambiente por empresa | No para escribirla; sí para activarla | Probable (`CompanyFiscalProfile`) | Fase propia, con ADR |
+| G6 | P2 | Credenciales y certificado **por empresa** y un ambiente por empresa | No para escribirla; sí para activarla | **Sí**: `0201_fiscal_credential` | **G6-1 en PR #478** (sin fusionar, apagado; §6.2). **G6-2** (ambiente, encendido y pausa por empresa) aprobada como fase posterior con ADR propia |
 | G7 | P2 | Plazos y alertas: factura a +3 días, RC a +7, certificado por vencer | No | No | Parte en C (lectura); el bloqueo, aparte |
 | G8 | P2 | Reglas de validación del 26.08.2026 y normativa del 1-ene-2027 | No, pero hay que **descargar el xlsx a mano** | No | **BLOCKED** hasta tener el xlsx: `cpe.sunat.gob.pe` devuelve 403 a lecturas automatizadas |
 | G9 | P2 | NC parcial, tope de NC, NC/ND de boleta, baja de boleta, RC por sucursal (H-08), recuperación de `SUBMISSION_UNKNOWN` en RC y RA (H-09) | No | Posible | FISCAL-PROD-08 |
@@ -161,7 +161,8 @@ Por eso «aceptado en BETA» no equivale a «listo para producción».
 
 **Riesgos que siguen abiertos:**
 - **Duplicado en SUNAT.** Ya está mitigado. Lo que queda es que, en producción, sin consulta encendida no hay salida para un envío incierto. Por eso la consulta se enciende **junto** con la emisión.
-- **Una empresa firma con las credenciales de otra.** Sigue abierto hasta G3 y G6.
+- **Una empresa firma con las credenciales de otra.** Cerrado en lo que hoy emite por G3 (#461). Con G6-1 (#478, apagado
+  por defecto) cada empresa puede tener las suyas; producción por empresa sigue esperando a G6-2.
 - **Certificado vencido sin aviso.** Sigue abierto hasta G3 y G4.
 - **Comprobante fuera de plazo** (3 y 7 días). Sigue abierto hasta G7.
 - **Reglas de 2025 frente a las de 2026.** El rechazo se descubre en producción y gasta el número (F3). Abierto hasta G8.
@@ -229,7 +230,7 @@ su release, como cualquier otro; la activación es la secuencia de la sección 6
 | 4 | **Alta como emisor en SOL** e indicación del correo (RS 287-2017) | Propietario | Constancia de SOL |
 | 5 | **Usuario SOL secundario** con perfil de envío (F8), sólo para la emisión | Propietario | SOL; se carga en la consola, cifrado |
 | 6 | **Certificado digital válido**: X.509 v3 con el RUC en OU, vigente, registrado en SOL. Puede ser el CDT gratuito de SUNAT si la empresa califica (no confirmado) | Propietario | Botón «Probar» y `fiscal_preflight`; constancia de registro en SOL |
-| 7 | **Credenciales y certificado POR EMPRESA** (G6): ninguna empresa usa los de otra | Código, antes de activar | `fiscal_preflight` comprueba que el RUC de la SOL sea el del emisor (#459, #461) |
+| 7 | **Credenciales y certificado POR EMPRESA** (G6): ninguna empresa usa los de otra | Código, antes de activar | `fiscal_preflight` comprueba que el RUC de la SOL sea el del emisor (#459, #461). G6-1 (#478): Configuración › Credenciales SUNAT, con `FISCAL_COMPANY_CREDENTIALS_ENABLED` apagado hasta su GO (§6.2) |
 | 8 | **Series de producción**: filas nuevas `environment=production`, nombres decididos por el propietario, una activa por tipo, sucursal y ambiente; `next_number` empieza en 1 | Propietario y código | `fiscal_preflight` |
 | 9 | **Evidencia BETA reciente** sobre el `master` que se va a activar: factura, NC, ND, RC y RA aceptados, con sus CDR archivados | Operador, con el GO del propietario para tocar BETA | `fiscal_beta_smoke` + acta |
 | 10 | **Validación contable**: afectación IGV del catálogo (G10), NC parciales, huecos de numeración, política para factura a +3 días y RC a +7 días | Contador | Acta del contador |
@@ -351,10 +352,34 @@ sabe enviarlos, consultarlos ni conciliarlos: no se vuelve atrás sin decisión 
 
 **Lo que C3 no cubre (C3b y otros PR):**
 - envío programado de las facturas pendientes y del Resumen Diario, con sus alertas (fila 15);
-- credenciales por empresa (G6): hoy la Clave SOL es de la instalación y sólo emite la empresa de su RUC;
+- credenciales por empresa (G6): hoy la Clave SOL es de la instalación y sólo emite la empresa de su RUC (G6-1 en
+  #478, §6.2; G6-2 después);
 - código de anexo por serie: `AddressTypeCode` está fijo en `0000` en `fiscal/builder.py` y necesita migración.
 
-### 6.2 C3b — el ambiente de cada emisión es explícito (decisiones del propietario, 2026-11-30)
+### 6.2 G6-1 — credenciales SUNAT por empresa (PR #478, 2026-11-30)
+
+Estado: **en rama, sin fusionar, sin desplegar y apagado por defecto.** ADR:
+[adr-g6-fiscal-credentials-per-company.md](adr-g6-fiscal-credentials-per-company.md). El propietario cerró las
+preguntas P1–P7 el 2026-11-30 (ADR §9).
+
+- **Qué hay**: modelo `FiscalCredential` (versiones por empresa y ambiente, secretos sellados), migración
+  `0201_fiscal_credential`, interruptor `FISCAL_COMPANY_CREDENTIALS_ENABLED=0`, panel Configuración › Credenciales
+  SUNAT, comando `fiscal_credentials_from_installation` (por defecto, ensayo; con GO, sólo un borrador).
+- **Permisos (P1, P2)**: el MASTER gestiona y es el único que concede `sales.fiscal.credentials.view`/`.manage`, a
+  una persona designada. PRODUCCIÓN (activar, revocar, descartar) sólo el MASTER.
+- **Rotación (P3)**: la versión reemplazada pierde sus secretos; queda su historial. Recuperación sólo desde backup
+  cifrado de acceso restringido, manual (ADR §11).
+- **RUC único (P6)**: dos empresas activas no comparten RUC. Validación con bloqueo al crear, cambiar el RUC o
+  reactivar una empresa y al activar una credencial; índice único parcial en las credenciales activas; la migración
+  se detiene si ya hay duplicados (producción auditada el 2026-11-30: ninguno).
+- **Ambiente**: las credenciales se resuelven y se juzgan con UN solo ambiente (el del documento, o el del servidor
+  leído una vez) y quien firma un comprobante, nota, resumen o baja se niega si no es el suyo.
+- **Numeración**: 0201 depende de `0200_fiscal_submission_unknown` (#467, G5, ya en master) y es la única hoja; lleva
+  también la guarda de reversa de 0200, para que una vuelta atrás nunca quede a medias.
+- **Migración de Black Dog Store**: no ahora; orden de 9 pasos del propietario en el ADR §7.
+- **Modalidad (P7)**: SEE del contribuyente (envío directo); PSE/OSE quedan para el futuro, sin adaptadores falsos.
+
+### 6.3 C3b — el ambiente de cada emisión es explícito (decisiones del propietario, 2026-11-30)
 
 PR #476 (primera parte de C3b). **No activa nada**: `FISCAL_PRODUCTION_ENABLED` sigue apagado, la consola sigue en BETA
 y no hay migraciones.

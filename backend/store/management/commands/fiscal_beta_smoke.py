@@ -115,10 +115,15 @@ class Command(BaseCommand):
         # 3) Las credenciales y el par de firma ANTES de reservar nada en ningún
         #    modo (FISCAL-PROD-02, revisión de #176): sin ellas no hay qué firmar, y
         #    un correlativo reservado igual quedaría gastado.
+        #    PINNED TO BETA (G6): the credentials are resolved FOR BETA and carry that mark; every signer below
+        #    refuses credentials of another environment, and every provider is asked for BETA (refused if the
+        #    server moved to production meanwhile). A switch to production mid-run sends nothing anywhere.
         try:
-            self.creds = resolve_credentials(self.company, signing=True)
+            self.creds = resolve_credentials(self.company, signing=True, environment=FiscalEnvironment.BETA)
         except FiscalConfigError as exc:
             raise CommandError(str(exc)) from None
+        if self.creds.get('environment') != FiscalEnvironment.BETA:
+            raise CommandError('Las credenciales no son de BETA: esta prueba no firma ni envía nada.')
 
         if options['mode'] == 'boleta-summary':
             self._run_boleta_summary(options)
@@ -180,12 +185,13 @@ class Command(BaseCommand):
         document, _ = get_or_create_fiscal_document(order, expected_environment=FiscalEnvironment.BETA)
         creds = self.creds
         document = sign_fiscal_document(
-            document, key_pem=creds['key_pem'], cert_pem=creds['cert_pem'])
+            document, key_pem=creds['key_pem'], cert_pem=creds['cert_pem'],
+            credentials_environment=FiscalEnvironment.BETA)
         self.stdout.write(
             f'FIRMADO {document.document_id} (ambiente {self.environment}) '
             f'base={document.taxable_amount} IGV={document.tax_amount} '
             f'total={document.total}')
-        return submit_fiscal_document(document, resolve_provider(self.company))
+        return submit_fiscal_document(document, resolve_provider(self.company, environment=FiscalEnvironment.BETA))
 
     def _report_document(self, document):
         self.stdout.write(self.style.SUCCESS(
@@ -242,13 +248,14 @@ class Command(BaseCommand):
                 taxable_amount=Decimal(options['nd_taxable']),
                 tax_amount=Decimal(options['nd_tax']))
         note = sign_fiscal_note(
-            note, key_pem=creds['key_pem'], cert_pem=creds['cert_pem'])
+            note, key_pem=creds['key_pem'], cert_pem=creds['cert_pem'],
+            credentials_environment=FiscalEnvironment.BETA)
         self.stdout.write(
             f'NOTA FIRMADA {note.document_id} sobre {original.document_id} '
             f'(motivo {note.note_reason_code}) total={note.total}')
 
         # 3) Enviar la nota por sendBill (mismo canal que la factura) y reportar.
-        note = submit_fiscal_document(note, resolve_provider(self.company))
+        note = submit_fiscal_document(note, resolve_provider(self.company, environment=FiscalEnvironment.BETA))
         self._report_document(note)
         self.stdout.write(
             'Nota: la factura y su nota QUEDAN en la base. Un envío a SUNAT no se '
@@ -313,12 +320,13 @@ class Command(BaseCommand):
             self.company, targets=[(original, options['void_reason'])],
             request_key='beta-smoke-ra')
         void = sign_void_communication(
-            void, key_pem=creds['key_pem'], cert_pem=creds['cert_pem'])
+            void, key_pem=creds['key_pem'], cert_pem=creds['cert_pem'],
+            credentials_environment=FiscalEnvironment.BETA)
         self.stdout.write(
             f'BAJA FIRMADA {void.identifier} sobre {original.document_id} '
             f'(ref {void.reference_date})')
 
-        provider = resolve_provider(self.company)
+        provider = resolve_provider(self.company, environment=FiscalEnvironment.BETA)
         void = submit_void_communication(void, provider)
         self.stdout.write(
             f'  enviada: estado={void.status} ticket={void.ticket!r}')
@@ -374,16 +382,18 @@ class Command(BaseCommand):
         boleta, _ = get_or_create_fiscal_document(order, expected_environment=FiscalEnvironment.BETA)
         creds = self.creds
         boleta = sign_fiscal_document(
-            boleta, key_pem=creds['key_pem'], cert_pem=creds['cert_pem'])
+            boleta, key_pem=creds['key_pem'], cert_pem=creds['cert_pem'],
+            credentials_environment=FiscalEnvironment.BETA)
         self.stdout.write(
             f'BOLETA FIRMADA {boleta.document_id} total={boleta.total}')
 
         # 2) Resumen diario para hoy, firmado.
         reference_date = timezone.localdate()
         summaries = generate_and_sign_daily_summaries(
-            self.company, reference_date, self.environment,
-            key_pem=creds['key_pem'], cert_pem=creds['cert_pem'])
-        provider = resolve_provider(self.company)
+            self.company, reference_date, FiscalEnvironment.BETA,
+            key_pem=creds['key_pem'], cert_pem=creds['cert_pem'],
+            credentials_environment=FiscalEnvironment.BETA)
+        provider = resolve_provider(self.company, environment=FiscalEnvironment.BETA)
         for summary in summaries:
             self.stdout.write(f'RESUMEN FIRMADO {summary.identifier} '
                               f'({summary.lines.count()} línea/s)')

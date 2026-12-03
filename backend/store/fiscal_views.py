@@ -369,29 +369,21 @@ class AdminOrderFiscalDocumentView(APIView):
                 return None, Response({'detail': str(exc), 'code': 'environment_unavailable'},
                                       status=status.HTTP_503_SERVICE_UNAVAILABLE)
 
-        # C3b (review 2 of #476): the environment on both sides of the credential check, like the till. The issuer
-        # checks run for the environment that is then pinned; a switch while they ran is a 409.
-        # TODO(G6, #478): once per-company credentials are merged, pin the environment the credentials were
-        # resolved for (`credentials['environment']`) instead of reading the console twice.
-        try:
-            before_credentials = fiscal_config.resolve_environment(company)
-        except FiscalConfigError:
-            before_credentials = None        # undecidable: the credential check below says why, or the read after
-
         # H-01: el interruptor y las credenciales, antes de reservar el número.
         credentials, refused = issuing_credentials(
             request, company, endpoint='order_fiscal_document', target_type='order', target_id=order.pk)
         if refused:
             return refused
 
-        # C3b: the environment is PINNED here, after the credentials were vetted, and the document is issued
-        # in it or not at all: a console switched before the number is reserved is a 409, never a document in
-        # an environment nobody issued for.
-        pinned, refused = environment_now()
-        if refused:
-            return refused
-        if pinned != before_credentials:
-            return _environment_refused(request, company, order, before_credentials or '', pinned)
+        # C3b + G6: the environment is PINNED to the one the credentials were resolved and vetted for (ONE read,
+        # `credentials['environment']`), and the document is issued in it or not at all: a console switched before
+        # the number is reserved is a 409 (series check and the re-read under the environment lock), never a
+        # document in an environment nobody issued for. A credentials double without the mark reads it once here.
+        pinned = credentials.get('environment')
+        if pinned is None:
+            pinned, refused = environment_now()
+            if refused:
+                return refused
         # D1 (owner, 2026-11-30): a NEW document is issued only in the environment the screen showed and, in
         # PRODUCTION, only with the explicit confirmation of a real emission. An existing one (signing it, a
         # retry) keeps its identity and asks nothing: it already has its environment and its number.
@@ -476,6 +468,7 @@ class AdminOrderFiscalDocumentView(APIView):
                 document = sign_fiscal_document(
                     document, key_pem=credentials['key_pem'],
                     cert_pem=credentials['cert_pem'],
+                    credentials_environment=credentials.get('environment'),
                 )
             except FiscalConfigError as exc:
                 # C3b: an environment that cannot be decided while signing has its own code (never BETA instead).
@@ -641,7 +634,8 @@ class _AdminFiscalNoteView(APIView):
             try:
                 note = sign_fiscal_note(
                     note, key_pem=credentials['key_pem'],
-                    cert_pem=credentials['cert_pem'])
+                    cert_pem=credentials['cert_pem'],
+                    credentials_environment=credentials.get('environment'))
             except FiscalConfigError as exc:
                 return Response(
                     {'detail': str(exc)},

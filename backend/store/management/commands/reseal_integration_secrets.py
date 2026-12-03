@@ -7,10 +7,12 @@ After changing the root key of the secret store.
     4. remove the old key from the environment and restart again
 
 Opens every stored credential with whichever key opens it and seals it again
-with the current one. Prints a count. Never prints a credential.
+with the current one — the console's and, since G6, each company's own SUNAT
+credentials (`FiscalCredential`). Prints counts. Never prints a credential.
 """
 from django.core.management.base import BaseCommand, CommandError
 
+from store import fiscal_credentials
 from store.integrations import secret_store, service
 
 
@@ -20,6 +22,8 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         try:
             count = service.reseal_all()
+            fiscal = fiscal_credentials.reseal_all()
         except secret_store.SecretStoreError as exc:
             raise CommandError(str(exc)) from None
         self.stdout.write(f'Credenciales vueltas a cifrar: {count} integración(es).')
+        self.stdout.write(f'Credenciales vueltas a cifrar: credenciales SUNAT por empresa: {fiscal}.')

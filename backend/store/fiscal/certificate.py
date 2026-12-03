@@ -70,9 +70,11 @@ def load_pkcs12(data: bytes, password: bytes | None):
     """
     try:
         key, cert, _chain = pkcs12.load_key_and_certificates(data, password)
-    except ValueError:
+    except Exception:  # noqa: BLE001 — ValueError, TypeError, UnsupportedAlgorithm…: one sentence for all
         # Contraseña incorrecta O contenedor corrupto: cryptography no los
-        # separa. No se refleja el valor de la contraseña en el mensaje.
+        # separa. No se refleja el valor de la contraseña en el mensaje, y
+        # `from None` no encadena la excepción original (G6): una traza no
+        # arrastra el mensaje de la librería ni el contenedor.
         raise CertificateError(
             'No se pudo abrir el PKCS#12: contraseña incorrecta o archivo dañado.'
         ) from None

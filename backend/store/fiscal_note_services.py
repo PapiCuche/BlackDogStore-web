@@ -326,12 +326,15 @@ def _note_to_data(note: FiscalDocument) -> NoteData:
 
 
 def sign_fiscal_note(note: FiscalDocument, *, key_pem: bytes,
-                     cert_pem: bytes) -> FiscalDocument:
+                     cert_pem: bytes, credentials_environment: str | None = None) -> FiscalDocument:
     """Construye el XML de la nota, lo firma, lo valida y lo guarda."""
     if note.signed_xml:
         return note
     from .fiscal_services import refuse_signing_in_another_environment
     refuse_signing_in_another_environment(note)
+    # G6: and only with credentials resolved for THIS note's environment.
+    from .fiscal_config import refuse_credentials_of_another_environment
+    refuse_credentials_of_another_environment(credentials_environment, note.environment)
 
     data = _note_to_data(note)
     try:
