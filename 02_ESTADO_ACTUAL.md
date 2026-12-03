@@ -31,8 +31,14 @@ confirmó quien cobra. No activa nada: `FISCAL_PRODUCTION_ENABLED` sigue apagado
   la confirmación de emisión real. El servidor exige `expected_environment` y, en producción, `confirm_real_emission`
   para un documento nuevo (409 `environment_changed` / `production_confirmation_required`, auditados); firmar o
   reintentar uno existente no pide nada y devuelve el mismo documento, salvo que la pantalla diga otro ambiente que el
-  del documento ya creado (409). Sin ambiente, en BETA se sigue aceptando (pestaña antigua o app móvil) y se fija BETA;
-  en producción se niega (`environment_missing` en la bitácora).
+  del documento ya creado (409).
+- Decisiones definitivas del propietario (2026-11-30): toda emisión NUEVA (caja, conversión, «Emitir») dice el ambiente,
+  también en BETA: sin él, 409 `environment_missing` (ya no se fija BETA en silencio). La app móvil v1 sigue con su nota
+  interna y no emite boleta ni factura sin ambiente. En PRODUCCIÓN la caja y la conversión también exigen
+  `confirm_real_emission` (409 `production_confirmation_required`), con empresa, RUC, tipo y serie a la vista.
+- Revisión 2: el ambiente se relee con la serie bloqueada al reservar el correlativo, un cambio de consola espera a las
+  emisiones en curso (y ellas a él) con un candado del ambiente, y un documento de otro ambiente nunca se entrega ni se
+  firma bajo un clic que confirmó otro. Códigos y cuerpos en `docs/sunat-estado-2026-11.md` §6.2.
 - Decisión D3: pruebas de navegador `frontend/e2e/fiscal-env.spec.ts` (Chromium y WebKit, 5 escenarios: caja,
   cotizaciones y «Emitir» en los dos sentidos, otra empresa, correlativos y ningún envío) y trabajo de CI
   `e2e-fiscal-env.yml` con base desechable y Django detrás de un proxy inexistente: nada puede llegar a SUNAT.

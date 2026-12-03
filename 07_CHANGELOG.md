@@ -19,7 +19,13 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
 - «Emitir» sobre un pedido pagado: fija el ambiente tras revisar las credenciales; un cambio antes de la serie es 409.
 - «Emitir» (D1): la pantalla muestra empresa, RUC, ambiente, tipo y serie antes de «Preparar»; en PRODUCCIÓN pide
   confirmar la emisión real y el servidor lo exige (`confirm_real_emission`); en BETA avisa que no tiene validez tributaria.
-- Conversión de cotizaciones: manda `expected_environment`, con las reglas de la caja; en producción, sin él, se niega.
+- Conversión de cotizaciones: manda `expected_environment`, con las reglas de la caja.
+- Decisiones definitivas del propietario (2026-11-30): sin ambiente no se emite ningún comprobante nuevo, tampoco en
+  BETA (409 `environment_missing`); en PRODUCCIÓN la caja y la conversión también exigen confirmar la emisión real
+  (409 `production_confirmation_required`), con empresa, RUC, tipo y serie a la vista; la nota interna de la app móvil
+  sigue igual. Códigos y cuerpos en `docs/sunat-estado-2026-11.md` §6.2.
+- Revisión 2: un cambio de consola y una emisión no se cruzan (candado del ambiente); un documento de otro ambiente
+  nunca se entrega ni se firma bajo un clic que confirmó otro.
 - Caja y diálogo de conversión: ante el 409 muestran el ambiente nuevo, también en el texto de cada opción, y cobran
   sólo si se vuelve a pulsar.
 
