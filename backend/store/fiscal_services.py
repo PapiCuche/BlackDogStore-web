@@ -70,9 +70,12 @@ OUTCOME_TO_STATUS = {
     ProviderOutcome.ACCEPTED_WITH_OBSERVATION:
         FiscalDocumentStatus.ACCEPTED_WITH_OBSERVATION,
     ProviderOutcome.REJECTED: FiscalDocumentStatus.REJECTED,
+    # «No informado»: no llegó a SUNAT y se reintenta el mismo documento.
     ProviderOutcome.TRANSPORT_ERROR: FiscalDocumentStatus.SUBMISSION_ERROR,
-    ProviderOutcome.TRANSPORT_UNKNOWN: FiscalDocumentStatus.SUBMISSION_ERROR,
-    ProviderOutcome.UNKNOWN_RESPONSE: FiscalDocumentStatus.SUBMISSION_ERROR,
+    # G5. Transmitido sin veredicto utilizable: SUNAT pudo registrarlo. Sólo se
+    # reconcilia por su CDR; nunca se reenvía a ciegas.
+    ProviderOutcome.TRANSPORT_UNKNOWN: FiscalDocumentStatus.SUBMISSION_UNKNOWN,
+    ProviderOutcome.UNKNOWN_RESPONSE: FiscalDocumentStatus.SUBMISSION_UNKNOWN,
 }
 
 #: El `result` del intento cuando el adaptador falla fuera del transporte (H-03).
@@ -86,12 +89,15 @@ CDR_MISMATCH_RESULT = 'cdr_mismatch'
 #: Intentos cuyo final NO dice si SUNAT recibió el comprobante (FISCAL-PROD-02,
 #: H-03/H-04). Tras uno de éstos no se transmite otra vez: se pregunta por el CDR.
 #:
-#: PROVISIONAL. FP-4 (`docs/adr-fiscal-prod.md`) da a la incertidumbre su propio
-#: estado del documento (`SUBMISSION_UNKNOWN`), que pide una migración. Mientras
-#: tanto el documento queda `SUBMISSION_ERROR` y lo incierto se lee del ÚLTIMO
-#: intento, que es donde se registró el hecho. Un `transport_error` anterior a
-#: esta fase pudo ser un timeout de lectura (antes se clasificaban juntos): se
-#: deja como estaba, sin reinterpretar el historial.
+#: G5 (0200): el documento lo dice con su propio estado, `SUBMISSION_UNKNOWN`. El
+#: último intento se sigue leyendo para las filas que la versión anterior dejó en
+#: `SUBMISSION_ERROR` y para un intento abandonado (el proceso murió sin escribir
+#: nada): en cuanto alguien pide enviar, el documento pasa a `SUBMISSION_UNKNOWN`,
+#: y `manage.py fiscal_submission_unknown --mark --apply` lo hace con todas a la vez
+#: (la migración 0200 no reescribe filas: la versión anterior no lee ese estado).
+#: Un `transport_error` anterior a FISCAL-PROD-02 pudo ser un timeout de lectura
+#: (antes se clasificaban juntos): se deja como estaba, sin reinterpretar el
+#: historial.
 UNCERTAIN_ATTEMPT_RESULTS = frozenset({
     ProviderOutcome.TRANSPORT_UNKNOWN.value,
     ProviderOutcome.UNKNOWN_RESPONSE.value,
@@ -837,13 +843,35 @@ ABANDONED_ATTEMPT = 'abandoned'
 
 
 def _uncertainty(document: FiscalDocument, limite) -> str:
+    # Sólo las columnas que deciden: nunca los bytes de un CDR descartado (hasta 256 KiB).
     last = (FiscalSubmissionAttempt.objects.filter(document=document)
+            .only('attempt_number', 'started_at', 'finished_at', 'result')
             .order_by('-attempt_number').first())
     if last is None:
         return ''
     if last.finished_at is None:
         return ABANDONED_ATTEMPT if last.started_at < limite else ''
     return last.result if last.result in UNCERTAIN_ATTEMPT_RESULTS else ''
+
+
+#: El motivo cuando el documento ya está en `SUBMISSION_UNKNOWN` y su último intento
+#: no dice más.
+SUBMISSION_UNKNOWN_REASON = FiscalDocumentStatus.SUBMISSION_UNKNOWN.value
+
+#: Cada motivo de duda, dicho para quien opera la caja: el código interno no sale.
+_UNCERTAINTY_TEXT = {
+    ProviderOutcome.TRANSPORT_UNKNOWN.value: 'la comunicación se cortó después de enviarlo',
+    ProviderOutcome.UNKNOWN_RESPONSE.value: 'SUNAT respondió algo que no se pudo interpretar',
+    PROVIDER_EXCEPTION_RESULT: 'el sistema falló a mitad del envío',
+    CDR_MISMATCH_RESULT: 'la constancia recibida no correspondía a este comprobante',
+    ABANDONED_ATTEMPT: 'el envío anterior quedó sin terminar',
+    SUBMISSION_UNKNOWN_REASON: 'su envío quedó con resultado incierto',
+}
+
+
+def uncertainty_text(reason: str) -> str:
+    """El motivo de la duda en castellano, para un mensaje al operador."""
+    return _UNCERTAINTY_TEXT.get(reason, 'su envío quedó con resultado incierto')
 
 
 def submission_uncertainty(document: FiscalDocument) -> str:
@@ -859,7 +887,10 @@ def submission_uncertainty(document: FiscalDocument) -> str:
 
     if document.is_accepted or document.status == FiscalDocumentStatus.REJECTED:
         return ''
-    return _uncertainty(document, timezone.now() - timedelta(minutes=STALE_ATTEMPT_MINUTES))
+    reason = _uncertainty(document, timezone.now() - timedelta(minutes=STALE_ATTEMPT_MINUTES))
+    if document.status == FiscalDocumentStatus.SUBMISSION_UNKNOWN:
+        return reason or SUBMISSION_UNKNOWN_REASON
+    return reason
 
 
 def _claim_attempt(document: FiscalDocument) -> FiscalSubmissionAttempt | None:
@@ -892,7 +923,7 @@ def _claim_attempt(document: FiscalDocument) -> FiscalSubmissionAttempt | None:
         en_curso = FiscalSubmissionAttempt.objects.select_for_update().filter(
             document=document, finished_at__isnull=True,
             started_at__gte=limite,
-        ).first()
+        ).only('pk', 'attempt_number').first()
         if en_curso is not None:
             raise FiscalSubmissionInProgress(
                 f'Ya hay un envío en curso para {document.document_id} '
@@ -901,23 +932,30 @@ def _claim_attempt(document: FiscalDocument) -> FiscalSubmissionAttempt | None:
         # FISCAL-PROD-02 (H-03/H-04). Bajo el mismo bloqueo: dos peticiones no
         # pueden ver a la vez «no hay duda».
         duda = _uncertainty(actual, limite)
-        if duda:
-            raise FiscalSubmissionUncertain(
-                f'El último envío de {document.document_id} pudo llegar a SUNAT '
-                f'({duda}). No se vuelve a transmitir: reconcilie el comprobante '
-                f'consultando su CDR.'
+        if actual.status == FiscalDocumentStatus.SUBMISSION_UNKNOWN:
+            duda = duda or SUBMISSION_UNKNOWN_REASON
+        if not duda:
+            siguiente = (
+                FiscalSubmissionAttempt.objects.filter(document=document)
+                .order_by('-attempt_number').values_list('attempt_number', flat=True)
+                .first() or 0
+            ) + 1
+            return FiscalSubmissionAttempt.objects.create(
+                document=document, attempt_number=siguiente,
+                environment=document.environment, started_at=timezone.now(),
+                result='in_progress',
             )
-
-        siguiente = (
-            FiscalSubmissionAttempt.objects.filter(document=document)
-            .order_by('-attempt_number').values_list('attempt_number', flat=True)
-            .first() or 0
-        ) + 1
-        return FiscalSubmissionAttempt.objects.create(
-            document=document, attempt_number=siguiente,
-            environment=document.environment, started_at=timezone.now(),
-            result='in_progress',
-        )
+        if actual.status != FiscalDocumentStatus.SUBMISSION_UNKNOWN:
+            # G5. La duda se vuelve ESTADO: un intento abandonado, o una fila que
+            # la versión anterior dejó en `SUBMISSION_ERROR`. Se escribe bajo el
+            # mismo bloqueo, y esta transacción se confirma antes de levantar.
+            FiscalDocument.objects.filter(pk=actual.pk).update(
+                status=FiscalDocumentStatus.SUBMISSION_UNKNOWN, updated_at=timezone.now())
+    raise FiscalSubmissionUncertain(
+        f'El último envío de {document.document_id} pudo llegar a SUNAT '
+        f'({uncertainty_text(duda)}). No se vuelve a transmitir: consulte su '
+        f'constancia en SUNAT para cerrarlo.'
+    )
 
 
 def refuse_other_environment(record, provider) -> None:
@@ -1027,9 +1065,12 @@ def submit_fiscal_document(document: FiscalDocument, provider) -> FiscalDocument
         why = foreign_cdr_reason(document, result)
         if why:
             # Los bytes del CDR descartado no se guardan en el documento —no son su
-            # constancia— y el intento no tiene columna para ellos (pediría una
-            # migración): queda su huella, para cruzarla con la respuesta.
+            # constancia—: se guardan en el INTENTO (G5, 0200), acotados, para
+            # investigarlo, con su huella. Nunca salen por la API.
             discarded = hashlib.sha256(result.cdr_xml).hexdigest()
+            attempt.discarded_cdr_sha256 = discarded
+            if len(result.cdr_xml) <= FiscalSubmissionAttempt.MAX_DISCARDED_CDR_BYTES:
+                attempt.discarded_cdr = bytes(result.cdr_xml)
             logger.error('El CDR de sendBill no corresponde al comprobante %s: %s (sha256 %s)',
                          document.pk, why, discarded)
             result = ProviderResult(
@@ -1062,9 +1103,14 @@ def submit_fiscal_document(document: FiscalDocument, provider) -> FiscalDocument
         # aceptar: un segundo envío en ese instante lo transmitía otra vez.
         attempt.save(update_fields=[
             'finished_at', 'result', 'response_code', 'safe_message',
-            'request_sha256', 'response_sha256',
+            'request_sha256', 'response_sha256', 'discarded_cdr', 'discarded_cdr_sha256',
         ])
         if locked.is_accepted or locked.status == FiscalDocumentStatus.REJECTED:
+            if is_registered_with_other_data_code(result.response_code):
+                # Ya tenía veredicto y SUNAT dice ahora que el número está registrado
+                # con OTROS datos: no se toca el estado, pero se deja constancia.
+                logger.error('Comprobante %s ya %s y SUNAT respondió 1033 (registrado con otros '
+                             'datos) a un envío: revíselo.', document.pk, locked.status)
             for campo in ('status', 'sunat_response_code', 'sunat_response_message',
                           'cdr_xml', 'cdr_sha256', 'cdr_raw', 'cdr_zip', 'cdr_zip_sha256'):
                 setattr(document, campo, getattr(locked, campo))
@@ -1150,12 +1196,19 @@ class ReconciliationResult:
     #: El código CRUDO de SUNAT que trajo la consulta (§20). Nunca se pierde.
     sunat_code: str = ''
     safe_message: str = ''
+    #: La huella de un CDR de la consulta que NO respondía por este comprobante.
+    #: Una consulta no tiene fila de intento donde guardar sus bytes: queda su
+    #: huella, en la bitácora y en el registro.
+    discarded_cdr_sha256: str = ''
+    #: El `DocumentHash` que traía el CDR no aplicado por un 1033 (vacío si no traía).
+    cdr_document_hash: str = ''
 
 
 #: Desde estos estados reconciliar TIENE sentido: se intentó enviar y el desenlace
 #: quedó incierto o pendiente. Los terminales no se reconcilian: se informan.
 _RECONCILABLE_STATES = (
     FiscalDocumentStatus.SUBMISSION_ERROR,
+    FiscalDocumentStatus.SUBMISSION_UNKNOWN,
     FiscalDocumentStatus.SUBMITTED,
 )
 
@@ -1216,6 +1269,30 @@ def reconcile_fiscal_document(document: FiscalDocument, consult_provider
     return _apply_reconciliation(document, result)
 
 
+#: SUNAT: «El comprobante fue registrado previamente con otros datos».
+REGISTERED_WITH_OTHER_DATA_CODE = 1033
+#: El código se guarda crudo (`Client.01033` → `01033`) y `_classify` lo lee como
+#: número: aquí también, con o sin ceros a la izquierda.
+_REGISTERED_WITH_OTHER_DATA_RE = rf'^0*{REGISTERED_WITH_OTHER_DATA_CODE}$'
+
+
+def is_registered_with_other_data_code(code: str) -> bool:
+    return (code or '').strip().isdigit() and int(code) == REGISTERED_WITH_OTHER_DATA_CODE
+
+
+def registered_with_other_data(document: FiscalDocument) -> bool:
+    """¿Algún envío de este comprobante recibió un 1033? Entonces SUNAT guarda su
+    número con otro contenido, y ningún veredicto se aplica sin revisarlo."""
+    return FiscalSubmissionAttempt.objects.filter(
+        document=document, response_code__regex=_REGISTERED_WITH_OTHER_DATA_RE).exists()
+
+
+def _cdr_proves_content(rep, document: FiscalDocument) -> bool:
+    """El CDR trae el hash del comprobante y es el `DigestValue` de NUESTRA firma."""
+    return bool(rep.document_hash and document.digest_value
+                and rep.document_hash.strip() == document.digest_value.strip())
+
+
 def _apply_reconciliation(document: FiscalDocument, result) -> ReconciliationResult:
     from .fiscal.cdr import CdrParseError, cdr_matches_document, parse_cdr
     from .fiscal.provider import ReconcileOutcome
@@ -1245,8 +1322,12 @@ def _apply_reconciliation(document: FiscalDocument, result) -> ReconciliationRes
             rep, document_id=document.document_id,
             issuer_tax_id=document.issuer_tax_id,
             document_type=document.document_type):
+        discarded = hashlib.sha256(cdr_result.cdr_xml).hexdigest()
+        logger.error('El CDR de getStatusCdr no corresponde al comprobante %s (sha256 %s)',
+                     document.pk, discarded)
         return ReconciliationResult(document, 'cdr_mismatch',
-                                    sunat_code=cdr_result.response_code)
+                                    sunat_code=cdr_result.response_code,
+                                    discarded_cdr_sha256=discarded)
 
     # Defensa en profundidad: el veredicto que se APLICA lo lee el intérprete
     # común (`_read_cdr`, laxo), mientras que el binding lo ancló la ruta ESTRICTA
@@ -1282,6 +1363,24 @@ def _apply_reconciliation(document: FiscalDocument, result) -> ReconciliationRes
                 fresh, 'reconciliation_conflict', new_status=new_status,
                 sunat_code=cdr_result.response_code,
                 safe_message=cdr_result.safe_message)
+
+        # G5 (revisión de #467, N1). Tras un 1033 «registrado previamente con otros
+        # datos», SUNAT guarda ESTE número con OTRO contenido (un correlativo reusado
+        # tras una restauración o una migración). La consulta busca por
+        # RUC/tipo/serie/número y el vínculo sólo mira eso: el CDR del otro contenido
+        # pasaría y su veredicto caería sobre nuestro comprobante. No se aplica nada
+        # salvo que el CDR pruebe el contenido: su `DocumentHash` es el `DigestValue`
+        # de nuestra firma. Se decide BAJO EL BLOQUEO: un envío que termine con 1033
+        # justo antes también cuenta. Sin prueba queda para revisión humana.
+        if registered_with_other_data(fresh) and not _cdr_proves_content(rep, fresh):
+            discarded = hashlib.sha256(cdr_result.cdr_xml).hexdigest()
+            logger.warning('Comprobante %s: SUNAT lo tiene registrado con otros datos (1033); el CDR '
+                           'consultado no prueba el contenido y no se aplica (sha256 %s, DocumentHash %r).',
+                           document.pk, discarded, _shown(rep.document_hash))
+            return ReconciliationResult(
+                fresh, 'content_unverified', new_status=new_status,
+                sunat_code=cdr_result.response_code, safe_message=cdr_result.safe_message,
+                discarded_cdr_sha256=discarded, cdr_document_hash=rep.document_hash[:250])
 
         fresh.status = new_status
         fresh.sunat_response_code = cdr_result.response_code
