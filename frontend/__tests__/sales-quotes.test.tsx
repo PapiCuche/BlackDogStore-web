@@ -285,7 +285,8 @@ describe('C3b — the conversion issues in the SUNAT environment the dialog show
     receipt_options: [
       FISCAL.receipt_options[0],
       { value: 'boleta', label: 'Boleta electrónica', branches: [3], enabled: true, disabled_reason: '',
-        environment: 'production', issuer: { legal_name: 'EMPRESA PRUEBA SAC', tax_id: '20100066603' } },
+        environment: 'production', issuer: { legal_name: 'EMPRESA PRUEBA SAC', tax_id: '20100066603' },
+        series: { '3': 'B001' } },
     ],
   };
 
@@ -295,7 +296,7 @@ describe('C3b — the conversion issues in the SUNAT environment the dialog show
     fireEvent.change(screen.getByLabelText('Documento de la venta'), { target: { value: 'boleta' } });
     fireEvent.click(screen.getByRole('checkbox', { name: /Informé al cliente/ }));
     const confirm = screen.getByRole('checkbox', { name: /Confirmo la emisión REAL ante SUNAT/ });
-    expect(confirm).toHaveAccessibleName(expect.stringContaining('EMPRESA PRUEBA SAC, RUC 20100066603'));
+    expect(confirm).toHaveAccessibleName(expect.stringContaining('serie B001, a nombre de EMPRESA PRUEBA SAC, RUC 20100066603'));
     const charge = screen.getByRole('button', { name: /Cobrar S\/ 100.00/ });
     expect(charge).toBeDisabled();
     fireEvent.click(confirm);

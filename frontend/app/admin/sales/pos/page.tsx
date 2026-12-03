@@ -44,8 +44,9 @@ import { retryPrintJob } from "../../lib/printing-api";
 import { notifyStockChanged } from "../../../lib/stock-events";
 import Link from "next/link";
 import {
-  PosReceiptSelector, RealEmissionConfirm, fiscalBadge, isSelectable, needsRealEmissionConfirmation, withEnvironment,
+  PosReceiptSelector, RealEmissionConfirm, isSelectable, needsRealEmissionConfirmation,
 } from "./PosReceiptSelector";
+import { environmentRefusalText, freshReceiptOptions, relabelledOptions } from "../../lib/pos-environment";
 import { PosSaleSteps } from "./PosSaleSteps";
 import { PosSoldUnits } from "./PosSoldUnits";
 import { PosReviewPanel } from "./PosReviewPanel";
@@ -142,6 +143,9 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
   onDeviceHandled: () => void;
 }) {
   const companyId = ctx.selectedCompanyId;
+  // C3b: which company the till belongs to NOW, for a read that answers after it changed.
+  const companyRef = useRef(companyId);
+  useEffect(() => { companyRef.current = companyId; }, [companyId]);
   const serviceSlug = ctx.dashboard?.company?.slug ?? null;
   const capabilities = ctx.dashboard?.access.capabilities ?? [];
   // POS-SVC-01. Switching leaves the basket as it was: a service is not a sale.
@@ -673,17 +677,18 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
         const environment = err.environment;
         setContext((current) => current && {
           ...current,
-          receipt_options: current.receipt_options.map((option) => withEnvironment(option, environment)),
+          receipt_options: relabelledOptions(current.receipt_options, environment),
         });
         // Whatever was confirmed was confirmed for what the screen said before: it is asked again.
         setRealConfirmed(false);
-        setFeedback({
-          kind: "warn",
-          text: err.code === "production_confirmation_required"
-            ? "Este comprobante sería REAL ante SUNAT y no se cobró nada: confirma la emisión real y vuelve a cobrar."
-            : err.code === "environment_missing"
-              ? `No se indicó el ambiente de SUNAT y no se cobró nada. El comprobante se emitiría como «${fiscalBadge(environment)}». Revísalo y vuelve a cobrar si es correcto.`
-              : `El ambiente de SUNAT cambió y no se cobró nada. El comprobante se emitiría ahora como «${fiscalBadge(environment)}». Revísalo y vuelve a cobrar si es correcto.`,
+        setFeedback({ kind: "warn", text: environmentRefusalText(err.code, environment) });
+        // Then the fresh options (enabled branches, series, issuer) — guarded: only for this same company, and a
+        // failed read keeps the relabelled ones (review 2 of #476).
+        const askedFor = companyId;
+        void freshReceiptOptions(askedFor, fetchPosContext, () => companyRef.current).then((options) => {
+          if (options === null) return;
+          setContext((current) => current && { ...current, receipt_options: options });
+          setRealConfirmed(false);
         });
       } else if (err instanceof PosStockError) {
         const extra = err.elsewhere.length
@@ -819,7 +824,8 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
               {done.receipt_type === "sales_note"
                 ? `Nota interna: ${done.document_number}`
                 : isFiscalReceipt
-                  ? `Comprobante electrónico: ${done.document_number || "—"}`
+                  // C3b: the environment of THIS receipt (also when the sale was answered again), not the console's.
+                  ? `Comprobante electrónico: ${done.document_number || "—"}${done.document_environment === "production" ? " · PRODUCCIÓN" : done.document_environment === "beta" ? " · BETA" : ""}`
                   : "Sin documento"}
             </p>
             <p>Cliente: {done.customer || "Sin identificar"}</p>
@@ -1743,7 +1749,7 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
               </span>
             </label>
             {needsRealConfirmation && chosenReceipt ? (
-              <RealEmissionConfirm option={chosenReceipt} checked={realConfirmed} disabled={charging}
+              <RealEmissionConfirm option={chosenReceipt} branch={branch} checked={realConfirmed} disabled={charging}
                 onChange={setRealConfirmed} />
             ) : null}
 

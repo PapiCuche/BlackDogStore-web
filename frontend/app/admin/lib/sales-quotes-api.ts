@@ -176,8 +176,9 @@ export type QuoteContext = {
   /** `environment`: the SUNAT environment a fiscal option would issue in (C3); sent back on conversion. */
   receipt_options: {
     value: string; label: string; branches: number[]; enabled: boolean; disabled_reason: string; environment?: string;
-    /** C3b: who issues, for the explicit confirmation of a real emission. */
+    /** C3b: who issues and the series per branch, for the explicit confirmation of a real emission. */
     issuer?: { legal_name: string; tax_id: string };
+    series?: Record<string, string>;
   }[];
   can_manage: boolean;
   can_approve: boolean;

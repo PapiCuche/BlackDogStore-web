@@ -19,6 +19,8 @@ export type ReceiptOption = {
   environment?: string;
   /** C3b — quién emite, para confirmar expresamente una emisión real. */
   issuer?: { legal_name: string; tax_id: string };
+  /** C3b — la serie que usaría cada sucursal (clave: id de sucursal), para la misma confirmación. */
+  series?: Record<string, string>;
 };
 
 /**
@@ -29,18 +31,24 @@ export function needsRealEmissionConfirmation(option?: { value: string; environm
   return Boolean(option && option.value !== "sales_note" && option.environment === "production");
 }
 
-/** The words of that confirmation: the document, the environment and who issues it. */
-export function realEmissionText(option: { label: string; issuer?: { legal_name: string; tax_id: string } }): string {
+type ConfirmedOption = { label: string; issuer?: { legal_name: string; tax_id: string }; series?: Record<string, string> };
+
+/**
+ * The words of that confirmation (owner D1): the document and its series, the environment, and who issues it
+ * (razón social and RUC). `branch` picks the series of the branch that sells.
+ */
+export function realEmissionText(option: ConfirmedOption, branch?: number | null): string {
   const noun = option.label.split(" · ")[0].toLowerCase();
+  const series = branch != null ? option.series?.[String(branch)] : undefined;
   const issuer = option.issuer?.legal_name
     ? ` a nombre de ${option.issuer.legal_name}${option.issuer.tax_id ? `, RUC ${option.issuer.tax_id}` : ""}`
     : "";
-  return `Confirmo la emisión REAL ante SUNAT (PRODUCCIÓN) de esta ${noun}${issuer}. Gasta un correlativo real y no se deshace.`;
+  return `Confirmo la emisión REAL ante SUNAT (PRODUCCIÓN) de esta ${noun}${series ? `, serie ${series},` : ""}${issuer}. Gasta un correlativo real y no se deshace.`;
 }
 
 /** The checkbox of that confirmation, shared by the till and «Convertir en venta». */
-export function RealEmissionConfirm({ option, checked, onChange, disabled = false }: {
-  option: { label: string; issuer?: { legal_name: string; tax_id: string } };
+export function RealEmissionConfirm({ option, branch, checked, onChange, disabled = false }: {
+  option: ConfirmedOption; branch?: number | null;
   checked: boolean; onChange: (checked: boolean) => void; disabled?: boolean;
 }) {
   return (
@@ -48,7 +56,7 @@ export function RealEmissionConfirm({ option, checked, onChange, disabled = fals
       className="flex items-start gap-2 rounded-lg border border-warning-border bg-warning-surface p-3 text-xs text-foreground">
       <input type="checkbox" className="mt-0.5" checked={checked} disabled={disabled}
         onChange={(event) => onChange(event.target.checked)} />
-      <span>{realEmissionText(option)}</span>
+      <span>{realEmissionText(option, branch)}</span>
     </label>
   );
 }

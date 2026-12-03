@@ -113,12 +113,14 @@ test.describe("SUNAT C3b · el ambiente confirmado", () => {
     // It would be REAL now: «Cobrar» waits for the explicit confirmation, which names the issuer.
     await expect(realEmission(page)).toBeVisible();
     await expect(page.getByTestId("real-emission-confirm")).toContainText(seed.rucA);
+    await expect(page.getByTestId("real-emission-confirm")).toContainText("serie B001");
     await expect(page.getByRole("button", { name: /^cobrar$/i })).toBeDisabled();
     await realEmission(page).check();
 
     const sent = page.waitForRequest((r) => r.method() === "POST" && /\/admin\/pos\/sales\//.test(r.url()));
     await charge(page);
     await expect(page.getByText(/Venta registrada/i)).toBeVisible({ timeout: 40_000 });
+    await expect(page.getByText(/Comprobante electrónico: B001-1 · PRODUCCIÓN/), "el ambiente de ESTE comprobante").toBeVisible();
     const body = (await sent).postDataJSON();
     expect(body).toMatchObject({ expected_environment: "production", confirm_real_emission: true });
     let state = estadoFiscal();
@@ -150,6 +152,7 @@ test.describe("SUNAT C3b · el ambiente confirmado", () => {
     await expect(realEmission(page), "BETA no pide confirmar una emisión real").toHaveCount(0);
     await charge(page);
     await expect(page.getByText(/Venta registrada/i)).toBeVisible({ timeout: 40_000 });
+    await expect(page.getByText(/Comprobante electrónico: B001-\d+ · BETA/)).toBeVisible();
     state = estadoFiscal();
     expect(state.documents.map((d) => [d.series, d.number, d.environment])).toEqual([
       ["B001", 1, "production"], ["B001", 1, "beta"]]);

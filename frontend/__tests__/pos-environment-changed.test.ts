@@ -51,7 +51,7 @@ it('relabels fiscal options for the environment the server operates now; the int
   expect(withEnvironment(unavailable, 'production').label).toBe('Boleta electrónica');
 });
 
-it('the till relabels from the 409 itself and does not reload the context unguarded', () => {
+it('the till relabels from the 409 at once, then reads the fresh options only through the guarded helper', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { readFileSync } = require('fs') as typeof import('fs');
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -59,8 +59,9 @@ it('the till relabels from the 409 itself and does not reload the context unguar
   const page = readFileSync(join(__dirname, '..', 'app', 'admin', 'sales', 'pos', 'page.tsx'), 'utf8');
   const start = page.indexOf('err instanceof PosEnvironmentChangedError');
   const branch = page.slice(start, page.indexOf('} else if (err instanceof PosStockError)', start));
-  expect(branch).toContain('withEnvironment(option, environment)');
-  expect(branch).not.toContain('fetchPosContext');
+  expect(branch).toContain('relabelledOptions(current.receipt_options, environment)');
+  expect(branch).toContain('freshReceiptOptions(askedFor, fetchPosContext, () => companyRef.current)');
+  expect(branch.match(/fetchPosContext\(/g)).toBeNull();     // never called directly, unguarded
 });
 
 describe('C3b — owner decisions 2026-11-30: the environment is explicit and a real emission is confirmed', () => {
@@ -89,10 +90,13 @@ describe('C3b — owner decisions 2026-11-30: the environment is explicit and a 
     expect(needsRealEmissionConfirmation(null)).toBe(false);
   });
 
-  it('the confirmation names the document, PRODUCCIÓN and the issuer', () => {
-    const text = realEmissionText({ label: 'Factura electrónica', issuer: { legal_name: 'EMPRESA SAC', tax_id: '20100066603' } });
+  it('the confirmation names the document, its series in the selling branch, PRODUCCIÓN and the issuer', () => {
+    const option = { label: 'Factura electrónica', issuer: { legal_name: 'EMPRESA SAC', tax_id: '20100066603' },
+      series: { '4': 'F001', '9': 'F002' } };
+    const text = realEmissionText(option, 9);
     expect(text).toContain('REAL ante SUNAT (PRODUCCIÓN)');
-    expect(text).toContain('factura electrónica a nombre de EMPRESA SAC, RUC 20100066603');
+    expect(text).toContain('factura electrónica, serie F002, a nombre de EMPRESA SAC, RUC 20100066603');
+    expect(realEmissionText(option, null)).not.toContain('serie');
   });
 
   it('the till sends the confirmation, blocks «Cobrar» without it and asks again after any environment refusal', () => {
@@ -106,7 +110,6 @@ describe('C3b — owner decisions 2026-11-30: the environment is explicit and a 
     const start = page.indexOf('err instanceof PosEnvironmentChangedError');
     const branch = page.slice(start, page.indexOf('} else if (err instanceof PosStockError)', start));
     expect(branch).toContain('setRealConfirmed(false)');
-    expect(branch).toContain('environment_missing');
-    expect(branch).toContain('production_confirmation_required');
+    expect(branch).toContain('environmentRefusalText(err.code, environment)');
   });
 });

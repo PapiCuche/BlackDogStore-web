@@ -35,6 +35,7 @@ import { internalButtonClass, internalInputClass, internalPrimaryButtonClass } f
 import {
   RealEmissionConfirm, fiscalBadge, needsRealEmissionConfirmation, withEnvironment,
 } from "../../sales/pos/PosReceiptSelector";
+import { environmentRefusalText } from "../../lib/pos-environment";
 import { useModalBehaviour } from "../useModalBehaviour";
 
 type Device = { id: number; label: string; method: "scanner" | "manual" };
@@ -136,11 +137,7 @@ export function QuoteConvertDialog({
         const environment = refusal.environment;
         setServerEnvironment(environment);
         setRealConfirmed(false);
-        setError(refusal.code === "production_confirmation_required"
-          ? "Este comprobante sería REAL ante SUNAT y no se cobró nada: confirma la emisión real y vuelve a cobrar."
-          : refusal.code === "environment_missing"
-            ? `No se indicó el ambiente de SUNAT y no se cobró nada. El comprobante se emitiría como «${fiscalBadge(environment)}». Revísalo y vuelve a cobrar si es correcto.`
-            : `El ambiente de SUNAT cambió y no se cobró nada. El comprobante se emitiría ahora como «${fiscalBadge(environment)}». Revísalo y vuelve a cobrar si es correcto.`);
+        setError(environmentRefusalText(refusal.code, environment));
       } else setError(err instanceof Error ? err.message : "No se pudo convertir en venta.");
     } finally {
       setBusy(false);
@@ -272,7 +269,8 @@ export function QuoteConvertDialog({
             <span>Informé al cliente las condiciones de venta y la política de garantía.</span>
           </label>
           {needsReal && chosen ? (
-            <RealEmissionConfirm option={chosen} checked={realConfirmed} disabled={busy} onChange={setRealConfirmed} />
+            <RealEmissionConfirm option={chosen} branch={quote.branch} checked={realConfirmed} disabled={busy}
+              onChange={setRealConfirmed} />
           ) : null}
         </div>
 

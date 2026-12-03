@@ -824,6 +824,8 @@ export type PosReceiptOption = {
   environment?: string;
   /** C3b — quién emite (razón social y RUC), para confirmar expresamente una emisión real. */
   issuer?: { legal_name: string; tax_id: string };
+  /** C3b — la serie que usaría cada sucursal (clave: id de sucursal). */
+  series?: Record<string, string>;
 };
 
 export type PosContext = {
@@ -928,6 +930,8 @@ export type PosSaleResult = {
   receipt_type: string;
   document_number: string;
   document_status: string;
+  /** C3b: el ambiente SUNAT de ESTE comprobante («beta» · «production»), o vacío sin comprobante. */
+  document_environment?: string;
   /** NOTE-NOT-SUBSTITUTE: si la venta tiene comprobante; una nota de venta no lo es. Lo dice el servidor. */
   receipt_coverage?: ReceiptCoverage;
   order_id: number;
