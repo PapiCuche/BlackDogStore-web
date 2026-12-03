@@ -52,17 +52,22 @@ confirmó quien cobra. No activa nada: `FISCAL_PRODUCTION_ENABLED` sigue apagado
 - Decisión D3: pruebas de navegador `frontend/e2e/fiscal-env.spec.ts` (Chromium y WebKit, 5 escenarios: caja,
   cotizaciones y «Emitir» en los dos sentidos, otra empresa, correlativos y ningún envío) y trabajo de CI
   `e2e-fiscal-env.yml` con base desechable y Django detrás de un proxy inexistente: nada puede llegar a SUNAT.
-- La conversión de cotizaciones manda `expected_environment` y sigue las reglas de la caja; en producción, una conversión
-  con comprobante que no lo dice se niega.
+- La conversión de cotizaciones manda `expected_environment` y sigue las reglas de la caja: una conversión con
+  comprobante que no lo dice se niega, en BETA y en PRODUCCIÓN.
 - Cada negativa por ambiente queda en la bitácora de la empresa (`fiscal_issue_refused`, motivo `environment_changed`),
   sin secretos.
 - La caja y el diálogo de conversión muestran el ambiente nuevo (también en el texto de cada opción) y cobran sólo si se
   vuelve a pulsar, con la misma clave.
 - Se mantiene: un reintento con la misma clave devuelve la venta ya hecha, sin otro documento; numeración propia por
   ambiente; otra empresa no recibe documento ni número de la consola ajena (con una sola Clave SOL, falla cerrado).
-- Pruebas: `store/test_sunat_c3b_env_guard.py` (31, con una carrera real de dos conexiones en PostgreSQL en ambos
-  sentidos, en la caja web y en la v1) y `store/test_sunat_c3b_order_issue.py` (14); frontend
-  `pos-environment-changed.test.ts`, `sales-quotes.test.tsx` y `fiscal-document-panel.test.tsx`; Playwright arriba.
+- Pruebas: `store/test_sunat_c3b_env_guard.py`, `test_sunat_c3b_order_issue.py`, `test_sunat_c3b_explicit_env.py`,
+  `test_sunat_c3b_review2.py` y `test_sunat_c3b_review3.py`, con carreras reales de dos conexiones en PostgreSQL
+  (cambio de ambiente, pausa y apagado por la consola real, candado de la consola); frontend
+  `pos-environment-changed.test.ts`, `pos-environment-refusal.test.tsx`, `sales-quotes.test.tsx` y
+  `fiscal-document-panel.test.tsx`; Playwright arriba.
+- Revisión 3: la pausa y el apagado también se releen bajo el candado (`issuing_paused`, `issuing_unavailable`); la
+  consola no hace cola tras una venta lenta (409 «reintenta», auditado); tras un 409 de ambiente la confirmación de
+  emisión real no se puede marcar hasta tener el emisor y la serie nuevos.
 - Queda para la siguiente parte de C3b: envío programado y Resumen Diario con alertas. Fuera: #467, G6 y `AddressTypeCode`.
 
 ## 2026-11-30 — R17 candidata `d9500293` ENSAYADA en prod-02 · sin migraciones · NO desplegada (espera «GO despliegue d950029 prod-02»)

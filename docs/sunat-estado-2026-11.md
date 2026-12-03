@@ -381,11 +381,22 @@ y no hay migraciones.
      diferencia deshace la reserva y responde el mismo 409.
    - **Un cambio de consola y una emisión no se cruzan** (PostgreSQL): la emisión toma un candado compartido del
      ambiente antes de esa lectura y lo mantiene hasta que su transacción termina (en la caja, la de toda la venta);
-     activar, encender, apagar, pausar o revocar SUNAT lo toma en exclusiva. Un cambio espera a las emisiones que ya
-     leyeron el ambiente, y una emisión que llega durante un cambio espera y lee el ambiente nuevo (409 si ya no es
-     el confirmado). Las emisiones no se esperan entre sí. En SQLite de desarrollo no hay candado.
+     activar, encender, apagar, pausar, reanudar o revocar SUNAT lo toma en exclusiva. Bajo el candado la emisión
+     vuelve a leer el ambiente **y también si la consola está en pausa o apagada**: una pausa o un apagado de
+     emergencia confirmados entre las comprobaciones previas y el correlativo deshacen la reserva (`issuing_paused`,
+     `issuing_unavailable`). Un cambio espera a las emisiones que ya leyeron la consola, y una emisión que llega
+     después lee lo que el cambio dejó. Las emisiones no se esperan entre sí.
+   - **La consola no hace cola**: si en `FISCAL_ENVIRONMENT_LOCK_WAIT_SECONDS` (5 s por defecto) no consigue el
+     candado porque hay emisiones en curso, el cambio no se aplica y responde 409 «Hay emisiones de comprobantes en
+     curso… Reintenta», auditado como `integration_change_blocked`. Esperar en cola haría que PostgreSQL pusiera
+     detrás a todas las ventas nuevas, de todas las empresas.
+   - El candado es uno por instalación, como la consola (una Clave SOL). Cuando la consola sea por empresa (G6-2),
+     tendrá que ser uno por empresa. En SQLite de desarrollo no hay candado.
    - Un documento que ya existe, o que otra petición crea a la vez (carrera de «uno vivo por venta»), de **otro**
-     ambiente que el confirmado no se entrega ni se firma bajo ese clic: 409 `environment_changed`.
+     ambiente que el confirmado no se entrega ni se firma bajo ese clic: 409 `environment_changed` con
+     `document_environment` y `document: {id, identifier, environment}`; el panel muestra ese documento.
+   - El panel MASTER de series bloquea la empresa con `FOR NO KEY UPDATE`: no choca con una emisión que inserta un
+     documento de esa empresa (sin interbloqueo con «Emitir»).
    - El servicio exige el ambiente por nombre (`get_or_create_fiscal_document(order, expected_environment=...)`);
      `None` sólo devuelve un documento que ya existe, nunca crea uno.
 4. **Qué se conserva al negar.**
@@ -409,11 +420,14 @@ y no hay migraciones.
 | HTTP | `code` | Cuándo | Cuerpo |
 |---|---|---|---|
 | 409 | `environment_missing` | Comprobante nuevo sin `expected_environment` (o vacío), en cualquier ambiente | `{detail, code, environment}` |
-| 409 | `environment_changed` | `expected_environment` distinto del ambiente actual, o la consola cambió entre la confirmación y el correlativo | `{detail, code, environment}` |
+| 409 | `environment_changed` | `expected_environment` distinto del ambiente actual, o la consola cambió entre la confirmación y el correlativo | `{detail, code, environment}` (+ `document_environment`, `document` si la venta ya tiene un documento de otro ambiente) |
 | 409 | `production_confirmation_required` | En PRODUCCIÓN, comprobante nuevo sin `confirm_real_emission: true` | `{detail, code, environment}` |
-| 400 | `environment_unavailable` | Caja o cotización: PRODUCCIÓN elegida y no disponible para la empresa ahora, también si deja de estarlo al reservar el correlativo (nunca se emite en BETA en su lugar) | `{detail, code}` |
-| 503 | `environment_unavailable` | «Emitir»: lo mismo (auditado con motivo `environment_unavailable`) | `{detail, code}` |
-| 503 | `issuing_unavailable` | «Emitir» y demás vistas de emisión: emisión apagada, credenciales o certificado no utilizables | `{detail, code}` |
+| 400 | `environment_unavailable` | Caja o cotización: PRODUCCIÓN elegida y no disponible para la empresa ahora, también al resolver la serie o al reservar el correlativo (nunca se emite en BETA en su lugar) | `{detail, code}` |
+| 503 | `environment_unavailable` | «Emitir»: lo mismo, también al firmar (auditado con motivo `environment_unavailable`) | `{detail, code}` |
+| 400 | `issuing_paused` | Caja, cotización y «Emitir»: la consola está en PAUSA, también si se pausó entre las comprobaciones y el correlativo (auditado en «Emitir») | `{detail, code}` |
+| 400 | `issuing_unavailable` | Caja o cotización: la emisión está apagada, también si se apagó entre las comprobaciones y el correlativo | `{detail, code}` |
+| 503 | `issuing_unavailable` | «Emitir» y demás vistas de emisión: emisión apagada (también entre medias), credenciales o certificado no utilizables | `{detail, code}` |
+| 409 | — (consola) | Un cambio de la consola SUNAT con emisiones en curso más de 5 s: no se aplica; reintentar | `{detail, reason: "emissions_in_flight"}` |
 | 403 | — | Sin el permiso del documento (`sales.fiscal.issue` o `sales.notes.manage`) | `{detail}` |
 
 - `environment` es siempre `beta` o `production`: el ambiente que opera el servidor ahora, para mostrarlo y volver a
