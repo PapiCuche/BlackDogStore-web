@@ -25,7 +25,7 @@ No network and no SUNAT call: nothing here signs or sends.
 """
 import json
 import threading
-from unittest import mock
+from unittest import mock, skipUnless
 
 from django.contrib.auth import get_user_model
 from django.db import connection
@@ -40,6 +40,7 @@ from store.test_sales_quotes import URL as QUOTES, QuoteBase
 from store.test_sunat_production import NO_ENV, P12_PASSWORD, READY, RUC, SOL_PASSWORD, URL as CONSOLE, _secrets
 from store.tests import _BETA_ISSUING, Ip1PosBase, _assign, _m7_login, _m7_stock, _m7_user, _role
 
+POSTGRES = skipUnless(connection.vendor == 'postgresql', 'two connections and advisory locks need PostgreSQL')
 POS = '/api/v1/internal/ip1-tienda/sales/pos/sales/'
 QUOTE_CAPS = ('company.view', 'sales.pos.use', 'sales.fiscal.issue', 'sales.notes.manage',
               'sales.quotes.view', 'sales.quotes.manage')
@@ -453,6 +454,7 @@ class AnotherCompanysConsoleNeverIssuesHereTest(Ip1PosBase):
 # A real race: the switch is committed by another connection while the sale's transaction is open
 # ---------------------------------------------------------------------------
 
+@POSTGRES
 @override_settings(**NO_ENV, **READY)
 class ASwitchCommittedByAnotherTransactionTest(TransactionTestCase):
     """
@@ -601,6 +603,7 @@ def _in_the_window(test, switch_to):
     return mock.patch('store.fiscal_logo.snapshot', side_effect=held)
 
 
+@POSTGRES
 @override_settings(**NO_ENV, **READY)
 class ASwitchBetweenTheCheckAndTheNumberTest(TransactionTestCase):
     """Real PostgreSQL, two connections: the till's sale (v1) with the console switched inside the window."""
@@ -638,6 +641,7 @@ class ASwitchBetweenTheCheckAndTheNumberTest(TransactionTestCase):
         self.window(FiscalEnvironment.PRODUCTION, FiscalEnvironment.BETA)
 
 
+@POSTGRES
 @override_settings(**NO_ENV, **READY)
 class ASwitchBetweenTheCheckAndTheNumberOfAPaidOrderTest(TransactionTestCase):
     """The same window for «Emitir» on a paid order (no outer transaction there): the paid sale stays as it was."""

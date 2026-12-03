@@ -164,27 +164,53 @@ def console_environment(public: dict | None) -> str:
 
 
 #: The SUNAT environment of the installation, held still while an emission reads it (C3b, review 2 of #476).
+#: ONE key for the installation, like the console it protects (one Clave SOL per installation today). When the
+#: console becomes per company (G6-2), this key must become per company too, or a switch in one company would wait
+#: for the sales of all the others.
 _ENVIRONMENT_LOCK = 0x73756e31            # 'sun1'
+
+
+class EnvironmentBusy(Exception):
+    """C3b: a console change could not take the environment lock in time: emissions are in flight. Retry."""
 
 
 def lock_environment(*, exclusive: bool) -> None:
     """
     Hold the SUNAT environment still until this transaction ends.
 
-    A change of the console (activate, switch on or off, pause, revoke: `SunatProvider.lock_changes`) takes it
-    EXCLUSIVE; an emission takes it SHARED right before it reads the environment under the series lock and keeps it
-    until its transaction commits. So a switch waits for the emissions that already read the old environment, and an
-    emission that comes after a switch reads the new one. Emissions do not wait for each other.
+    - An emission takes it SHARED right before it reads the environment, the pause and the switch under the series
+      lock, and keeps it until its transaction commits (at the till, the whole sale's). Emissions never wait for
+      each other.
+    - A change of the console (activate, switch on or off, pause or resume, revoke: `SunatProvider.lock_changes`)
+      takes it EXCLUSIVE, so it waits for the emissions that already read the console, and an emission that comes
+      after it reads what the change left: environment, pause and switch.
+    - The exclusive side never QUEUES: a queued exclusive request would make PostgreSQL queue every new shared one
+      behind it, and one slow sale would stall the sales of every company. It TRIES for
+      `FISCAL_ENVIRONMENT_LOCK_WAIT_SECONDS` (5 by default) and then raises `EnvironmentBusy`; the console answers
+      409 «hay emisiones en curso, reintenta» and nothing changes.
 
     PostgreSQL only. Elsewhere (the SQLite of a development machine) it does nothing, like the payments lock.
     """
+    import time
+
     from django.db import connection
 
     if connection.vendor != 'postgresql':
         return
-    function = 'pg_advisory_xact_lock' if exclusive else 'pg_advisory_xact_lock_shared'
     with connection.cursor() as cursor:
-        cursor.execute(f'SELECT {function}(%s)', [_ENVIRONMENT_LOCK])
+        if not exclusive:
+            cursor.execute('SELECT pg_advisory_xact_lock_shared(%s)', [_ENVIRONMENT_LOCK])
+            return
+        deadline = time.monotonic() + float(getattr(settings, 'FISCAL_ENVIRONMENT_LOCK_WAIT_SECONDS', 5))
+        while True:
+            cursor.execute('SELECT pg_try_advisory_xact_lock(%s)', [_ENVIRONMENT_LOCK])
+            if cursor.fetchone()[0]:
+                return
+            if time.monotonic() >= deadline:
+                raise EnvironmentBusy(
+                    'Hay emisiones de comprobantes en curso: el cambio de la consola SUNAT no se aplicó. '
+                    'Reintenta en unos segundos.')
+            time.sleep(0.05)
 
 
 def intended_environment() -> str:

@@ -1126,7 +1126,7 @@ def convert_quote(*, actor, company, quote, data, idempotency_key, request=None)
                 'convertirla.', code='promotion_conflict') from None
         except pos_services.PosEnvironmentChanged as exc:
             raise QuoteEnvironmentChanged(exc) from None
-        except pos_services.PosEnvironmentUnavailable as exc:
+        except (pos_services.PosEnvironmentUnavailable, pos_services.PosIssuingStopped) as exc:
             raise QuoteError(str(exc), code=exc.code) from None
         except pos_services.PosKeyReserved as exc:
             raise QuoteConflict(str(exc), code='key_reserved') from None

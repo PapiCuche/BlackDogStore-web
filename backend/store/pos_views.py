@@ -378,8 +378,9 @@ class AdminPosSaleView(APIView):
             return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
         except (pos_services.PosStockAvailableError, pos_services.PosUnitNotInspectedError) as exc:
             return Response({'detail': str(exc), 'code': exc.code}, status=status.HTTP_409_CONFLICT)
-        except pos_services.PosEnvironmentUnavailable as exc:
-            # C3b: production chosen and not usable now; never BETA instead. Nothing was written.
+        except (pos_services.PosEnvironmentUnavailable, pos_services.PosIssuingStopped) as exc:
+            # C3b: production chosen and not usable now (never BETA instead), or issuing switched off or paused,
+            # also meanwhile. Nothing was written.
             return Response({'detail': str(exc), 'code': exc.code}, status=status.HTTP_400_BAD_REQUEST)
         except pos_services.PosValidationError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)

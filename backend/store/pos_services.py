@@ -154,6 +154,17 @@ class PosEnvironmentUnavailable(PosValidationError):
     code = 'environment_unavailable'
 
 
+class PosIssuingStopped(PosValidationError):
+    """
+    C3b — issuing is switched off (`issuing_unavailable`) or the console is paused (`issuing_paused`): 400 with that
+    code, before anything is written or, if it happened meanwhile, with the whole sale unwound.
+    """
+
+    def __init__(self, message: str, *, code: str):
+        super().__init__(message)
+        self.code = code
+
+
 def audit_environment_refusal(*, actor, company, exc: PosEnvironmentChanged, endpoint: str, request=None,
                               target_type: str = '', target_id='') -> None:
     """
@@ -1580,11 +1591,11 @@ def create_pos_sale(
         if receipt_type != 'sales_note':
             from .fiscal_config import FiscalConfigError, fiscal_enabled, resolve_credentials
             if not fiscal_enabled():
-                raise PosValidationError('La emisión fiscal no está habilitada.')
+                raise PosIssuingStopped('La emisión fiscal no está habilitada.', code='issuing_unavailable')
             from .fiscal_config import new_documents_paused, PAUSED
             if new_documents_paused():
-                # C3: antes de crear la venta, como el interruptor.
-                raise PosValidationError(PAUSED)
+                # C3: antes de crear la venta, como el interruptor (y otra vez bajo el candado del ambiente).
+                raise PosIssuingStopped(PAUSED, code='issuing_paused')
             from . import fiscal_config
 
             def environment_now():
@@ -1749,7 +1760,8 @@ def create_pos_sale(
             raise PosValidationError(str(exc)) from exc
     elif receipt_type is not None:
         from .fiscal_services import (
-            FiscalEnvironmentChanged, FiscalEnvironmentUnavailable, FiscalError, get_or_create_fiscal_document,
+            FiscalEnvironmentChanged, FiscalEnvironmentUnavailable, FiscalError, FiscalIssuingStopped,
+            get_or_create_fiscal_document,
         )
         try:
             document, _ = get_or_create_fiscal_document(order, expected_environment=pinned_environment)
@@ -1757,6 +1769,8 @@ def create_pos_sale(
             raise PosEnvironmentChanged(exc.expected, exc.current) from None
         except FiscalEnvironmentUnavailable as exc:
             raise PosEnvironmentUnavailable(str(exc)) from None
+        except FiscalIssuingStopped as exc:
+            raise PosIssuingStopped(str(exc), code=exc.code) from None
         except FiscalError as exc:
             raise PosValidationError(str(exc)) from exc
 

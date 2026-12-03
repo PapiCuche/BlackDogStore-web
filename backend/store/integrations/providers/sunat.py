@@ -90,10 +90,17 @@ class SunatProvider(Provider):
     )
 
     def lock_changes(self) -> None:
-        """C3b: a change of the console waits for the emissions that already read the environment (and they for it)."""
+        """
+        C3b: a change of the console waits for the emissions that already read it (and they for it), for a bounded
+        time: with emissions still in flight it is refused (409), never queued behind them.
+        """
         from ... import fiscal_config
+        from ..registry import ChangeBlocked
 
-        fiscal_config.lock_environment(exclusive=True)
+        try:
+            fiscal_config.lock_environment(exclusive=True)
+        except fiscal_config.EnvironmentBusy as exc:
+            raise ChangeBlocked(str(exc), {'reason': 'emissions_in_flight'}) from None
 
     def mode(self, public, secrets):
         from ... import fiscal_config

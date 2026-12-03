@@ -19,7 +19,7 @@ No network and no SUNAT call: nothing here sends.
 """
 import threading
 import time
-from unittest import mock
+from unittest import mock, skipUnless
 
 from django.contrib.auth import get_user_model
 from django.db import connection
@@ -38,6 +38,7 @@ from store.test_sunat_production import NO_ENV, READY, URL as CONSOLE
 from store.test_sunat_production import _Base as _ProductionBase
 from store.tests import _BETA_ISSUING, Ip1PosBase
 
+POSTGRES = skipUnless(connection.vendor == 'postgresql', 'two connections and advisory locks need PostgreSQL')
 HELD = 1.5      # seconds the first connection keeps its lock while the second one tries
 
 
@@ -76,6 +77,7 @@ class _OrderRaceBase(TransactionTestCase):
 # 1. A document of another environment is never handed (nor signed) under this click
 # ---------------------------------------------------------------------------
 
+@POSTGRES
 @override_settings(**NO_ENV, **READY)
 class AProductionDocumentMadeMeanwhileIsNotSignedForABetaClickTest(_OrderRaceBase):
     def test_two_connections(self):
@@ -163,6 +165,7 @@ class TheOneLivePerOrderRaceIsComparedTooTest(_IssueBase):
 # 2. A console switch waits for the emissions in flight, and they wait for it
 # ---------------------------------------------------------------------------
 
+@POSTGRES
 @override_settings(**NO_ENV, **READY)
 class TheConsoleSwitchIsSerializedWithEmissionsTest(_OrderRaceBase):
     def prepare_switch_to_production(self):
@@ -240,6 +243,7 @@ class TheConsoleSwitchIsSerializedWithEmissionsTest(_OrderRaceBase):
                          [('beta', 500), ('production', 1)])
 
 
+@POSTGRES
 @override_settings(**NO_ENV, **READY)
 class TheTillWaitsForASwitchTooTest(TransactionTestCase):
     """The same serialization for a sale at the till (v1): its whole sale transaction holds the shared lock."""
