@@ -15,11 +15,19 @@ left in `submission_error` whose last attempt was uncertain stays as it is: this
 attempt (`submission_uncertainty`), turns it into the status the moment somebody asks to send, and
 `manage.py fiscal_submission_unknown --mark --apply`, run AFTER the switch, does it for every row at once.
 
-ROLLBACK. The previous release reads a `submission_error` row's doubt from its last attempt (FISCAL-PROD-02,
-already in production), but cannot read `submission_unknown`, which this release writes. So:
-- code-only (the normal way back): BEFORE switching the containers back, run
-  `manage.py fiscal_submission_unknown --unmark --apply` (every `submission_unknown` → `submission_error`; the
-  doubt stays readable from the last attempt). The two columns are ignored by the previous release.
+Until `--mark` runs, such a legacy row still reads «Error de envío: se reintenta el mismo documento» in the
+accounting views, although a send refuses it (and turns it `submission_unknown`).
+
+ROLLBACK (docs/despliegue-produccion.md §6.1.3h). The previous release reads a `submission_error` row's doubt from
+its last attempt (FISCAL-PROD-02, already in production), but cannot read `submission_unknown`, which this release
+writes. So:
+- code-only (the normal way back), in this order: (1) stop this release's backend, so it writes no new
+  `submission_unknown`; (2) run `manage.py fiscal_submission_unknown --unmark --apply` as a one-off with THIS
+  release's image (or the equivalent `UPDATE store_fiscaldocument SET status='submission_error' WHERE
+  status='submission_unknown'`): every `submission_unknown` → `submission_error`, the doubt stays readable from the
+  last attempt; (3) start the previous release. It ignores the two columns. Skipped, the previous release answers
+  HTTP 500 on its accounting views for such a row and its preflight does not see it; it still never transmits it
+  again (it reads the doubt from the last attempt).
 - schema too (`migrate store 0199_trade_in_quote_print`): the reverse of this node does the same `--unmark` itself,
   but refuses first while any discarded CDR (its bytes or only its hash) is kept, since the columns would be dropped.
   Like every node since 0189 it runs the quote-ticket guard first and, like every node since

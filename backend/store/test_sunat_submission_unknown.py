@@ -682,3 +682,115 @@ class TheDiscardedBytesAreNeverLoadedToDecideTest(_Base):
         request.user = get_user_model().objects.create_superuser('g5_admin', 'g5@example.com', 'x')
         inline = FiscalSubmissionAttemptInline(FiscalDocument, admin.site)
         self.assertNotRegex(str(inline.get_queryset(request).query), r'"discarded_cdr"(?!_)')
+
+
+def _cdr_with_hash(reference_id, document_hash, *, response_code='0'):
+    """A CDR whose `DocumentReference` carries the hash of the document it answers for (as the official CDR
+    sheet describes: `cac:DocumentReference/cac:Attachment/cac:ExternalReference/cbc:DocumentHash`)."""
+    from store.fiscal.provider import DocumentCdrResult, ReconcileOutcome
+
+    xml = _build_cdr_xml(reference_id=reference_id, response_code=response_code, sign=False).replace(
+        b'</cac:DocumentReference>',
+        b'<cac:Attachment><cac:ExternalReference><cbc:DocumentHash>' + document_hash.encode()
+        + b'</cbc:DocumentHash></cac:ExternalReference></cac:Attachment></cac:DocumentReference>')
+    return DocumentCdrResult(
+        outcome=ReconcileOutcome.RESOLVED, status_code='0004',
+        cdr=ProviderResult(outcome=ProviderOutcome.ACCEPTED, response_code=response_code, safe_message='ok',
+                           cdr_xml=xml),
+        request_sha256='a' * 64, response_sha256='b' * 64)
+
+
+class RegisteredWithOtherDataNeedsReviewTest(_Base):
+    """
+    Re-review of #467, N1. 1033 says SUNAT holds THIS number with OTHER content (a correlative reused after a
+    restore or a migration). `getStatusCdr` looks up by RUC/type/series/number and the binding checks only
+    those, so SUNAT's CDR for the other content would pass and its verdict would land on our document. After a
+    1033 no verdict is applied automatically, unless the CDR proves it answers for OUR content (its
+    `DocumentHash` equals our signature's `DigestValue`).
+    """
+
+    def registered_elsewhere(self):
+        return self.sent(ProviderResult(outcome=ProviderOutcome.UNKNOWN_RESPONSE, response_code='1033',
+                                        safe_message='El comprobante fue registrado previamente con otros datos'))
+
+    def test_no_verdict_is_applied_without_proof_of_content(self):
+        for verdict, code in ((ProviderOutcome.ACCEPTED, '0'), (ProviderOutcome.REJECTED, '2335')):
+            with self.subTest(verdict=verdict):
+                document = self.registered_elsewhere()
+                outcome = reconcile_fiscal_document(document, _FakeConsultProvider(_resolved_cdr(
+                    reference_id=document.document_id, outcome=verdict, response_code=code)))
+                self.assertEqual(outcome.action, 'content_unverified')
+                row = FiscalDocument.objects.get(pk=document.pk)
+                self.assertEqual(row.status, FiscalDocumentStatus.SUBMISSION_UNKNOWN)
+                self.assertFalse(row.cdr_raw)
+
+    def test_a_cdr_with_a_different_hash_is_not_applied_either(self):
+        document = self.registered_elsewhere()
+        outcome = reconcile_fiscal_document(document, _FakeConsultProvider(
+            _cdr_with_hash(document.document_id, 'otro-hash')))
+        self.assertEqual(outcome.action, 'content_unverified')
+        self.assertFalse(FiscalDocument.objects.get(pk=document.pk).is_accepted)
+
+    def test_a_cdr_that_carries_our_hash_settles_it(self):
+        document = self.registered_elsewhere()
+        self.assertTrue(document.digest_value)
+        outcome = reconcile_fiscal_document(document, _FakeConsultProvider(
+            _cdr_with_hash(document.document_id, document.digest_value)))
+        self.assertEqual(outcome.action, 'reconciled')
+        self.assertTrue(FiscalDocument.objects.get(pk=document.pk).is_accepted)
+
+    def test_without_1033_the_lookup_settles_it_as_before(self):
+        document = self.sent(ProviderResult(outcome=ProviderOutcome.TRANSPORT_UNKNOWN, safe_message='x'))
+        outcome = reconcile_fiscal_document(document, _FakeConsultProvider(
+            _resolved_cdr(reference_id=document.document_id)))
+        self.assertEqual(outcome.action, 'reconciled')
+
+    def test_the_payload_and_the_endpoint_say_it_needs_review(self):
+        from unittest import mock
+
+        from store.fiscal_views import document_payload
+
+        document = self.registered_elsewhere()
+        self.assertTrue(document_payload(document)['registered_with_other_data'])
+        clean = self.sent(ProviderResult(outcome=ProviderOutcome.TRANSPORT_UNKNOWN, safe_message='x'))
+        self.assertFalse(document_payload(clean)['registered_with_other_data'])
+        with mock.patch('store.fiscal_views.resolve_consult_provider', return_value=_FakeConsultProvider(
+                _resolved_cdr(reference_id=document.document_id))):
+            response = self.client_for().post(f'/api/admin/fiscal-documents/{document.pk}/reconcile/')
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        self.assertEqual(response.data['reconcile_action'], 'content_unverified')
+        self.assertTrue(response.data['registered_with_other_data'])
+
+    def test_the_cdr_hash_is_read(self):
+        from store.fiscal.cdr import parse_cdr
+
+        self.assertEqual(parse_cdr(_cdr_with_hash('F001-1', 'abc=').cdr.cdr_xml).document_hash, 'abc=')
+        self.assertEqual(parse_cdr(_build_cdr_xml(sign=False)).document_hash, '')
+
+
+class TheDeadlineRunsForUncertainFacturasTest(_Base):
+    """Re-review of #467, N4: one rule for the preflight and the production marker. The 3 days run for every
+    factura without a verdict, uncertain too (if SUNAT never got it, it is late); its line says the way out is
+    the CDR, never a resend."""
+
+    def test_an_uncertain_factura_past_three_days_is_reported_against_its_deadline(self):
+        from store import fiscal_preflight
+        from store.management.commands.fiscal_production_state import production_state
+        from store.models import FiscalEnvironment
+
+        document = self.sent(ProviderResult(outcome=ProviderOutcome.TRANSPORT_UNKNOWN, safe_message='x'))
+        FiscalDocument.objects.filter(pk=document.pk).update(issued_at=timezone.now() - timedelta(days=4))
+
+        def deadline_lines(target):
+            return [(check.level, check.detail) for check in fiscal_preflight.run(self.company, target=target)
+                    if check.area == 'plazos']
+
+        beta = deadline_lines(FiscalEnvironment.BETA)
+        self.assertEqual([level for level, _ in beta], [fiscal_preflight.WARN])
+        self.assertIn('envío incierto', beta[0][1])
+        self.assertIn('no se reenvían', beta[0][1])
+
+        FiscalDocument.objects.filter(pk=document.pk).update(environment=FiscalEnvironment.PRODUCTION)
+        production = deadline_lines(FiscalEnvironment.PRODUCTION)
+        self.assertEqual([level for level, _ in production], [fiscal_preflight.NO_GO])
+        self.assertEqual(production_state()['earliest_deadline_kind'], 'factura_o_nota')

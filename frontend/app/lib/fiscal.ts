@@ -43,6 +43,11 @@ export type FiscalDocument = {
   can_reconcile?: boolean;
   /** El último envío pudo llegar a SUNAT: nunca se reenvía, se consulta su constancia. */
   submission_uncertain?: boolean;
+  /**
+   * SUNAT contestó 1033: tiene este número registrado con OTROS datos. Ningún
+   * veredicto se aplica solo; lo revisa una persona.
+   */
+  registered_with_other_data?: boolean;
   /** Sólo en la respuesta de `reconcileFiscalDocument`: qué contestó la consulta. */
   reconcile_action?: string;
 };

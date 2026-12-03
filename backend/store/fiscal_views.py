@@ -33,7 +33,7 @@ from .fiscal_config import (
 )
 from .fiscal_services import (
     FiscalError, FiscalSubmissionInProgress, FiscalSubmissionUncertain,
-    get_or_create_fiscal_document, reconcile_fiscal_document, sign_fiscal_document,
+    get_or_create_fiscal_document, reconcile_fiscal_document, registered_with_other_data, sign_fiscal_document,
     submission_uncertainty, submit_fiscal_document, original_fiscal_documents,
 )
 from .inventory_views import _company_context
@@ -250,6 +250,9 @@ def document_payload(document: FiscalDocument) -> dict:
         ) or bool(duda),
         # El último envío pudo llegar a SUNAT: se consulta el CDR, no se reenvía.
         'submission_uncertain': bool(duda),
+        # SUNAT contestó 1033: tiene este número con OTROS datos. Ningún veredicto
+        # se aplica solo (G5, revisión de #467): lo revisa una persona.
+        'registered_with_other_data': registered_with_other_data(document),
         # Se puede imprimir desde que está firmado: antes no hay valor resumen
         # y por tanto no hay QR. El papel dice el estado real, así que
         # «pendiente de envío» no se confunde con «aceptada».

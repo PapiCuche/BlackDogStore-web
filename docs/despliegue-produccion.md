@@ -669,6 +669,64 @@ $C exec -T backend python manage.py cancel_trade_in_quote_print_jobs --apply   #
 - La migración **se deja aplicada**. Deshacerla exige que no quede ningún ticket de recepción, ni siquiera cancelado:
   la guarda `refuse_reverse_with_trade_in_tickets` lo detiene y dice qué fila borrar.
 
+### 6.1.3h Envío incierto de comprobantes (SUNAT G5, al desplegar `0200`)
+
+`0200_fiscal_submission_unknown` sólo cambia el esquema:
+- añade el estado `submission_unknown` (sólo opciones, sin SQL);
+- añade dos columnas en `store_fiscalsubmissionattempt` (`discarded_cdr`, nula, y `discarded_cdr_sha256`, con
+  `db_default ''`) y un CHECK de 256 KiB.
+
+**No reescribe ninguna fila.** La versión anterior sigue atendiendo entre `migrate` y el cambio de contenedores, y no
+sabe leer `submission_unknown`. No añade líneas al `crontab`.
+
+*Después del cambio de contenedores* — marca de una vez los envíos inciertos que dejó la versión anterior:
+
+```sh
+$C exec -T backend python manage.py fiscal_submission_unknown --mark           # cuenta
+$C exec -T backend python manage.py fiscal_submission_unknown --mark --apply   # marca
+```
+
+- Marca como `submission_unknown` cada comprobante sin veredicto cuyo último intento quedó incierto o abandonado.
+- Es idempotente y vuelve a comprobar cada fila bajo su bloqueo. Sólo imprime cuentas.
+- **Mientras no se corra**, una de esas filas antiguas sigue en `submission_error` y la vista contable la nombra
+  «Error de envío: se reintenta el mismo documento». No se reenvía igualmente: el envío lee la duda del último
+  intento, se niega y en ese momento la marca.
+
+*Volver atrás sólo con el código* (lo normal) — la versión anterior no lee `submission_unknown`, y esta versión lo
+escribe. En este orden:
+
+1. Detén el backend de esta versión, para que no escriba ningún `submission_unknown` nuevo:
+   `$C stop backend`.
+2. Devuelve esas filas a `submission_error` con **la imagen de esta versión**, todavía compilada:
+   ```sh
+   $C run --rm --no-deps backend python manage.py fiscal_submission_unknown --unmark           # cuenta
+   $C run --rm --no-deps backend python manage.py fiscal_submission_unknown --unmark --apply   # devuelve
+   ```
+   Equivale a esta sentencia, que sirve también si ya compilaste la imagen anterior (así la web pasa menos tiempo
+   detenida):
+   ```sh
+   $C exec -T postgres sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "UPDATE store_fiscaldocument SET status='"'"'submission_error'"'"' WHERE status='"'"'submission_unknown'"'"';"'
+   ```
+3. Arranca la versión anterior: `git checkout <commit anterior>`, `$C build` (si no lo hiciste ya) y `$C up -d`.
+   La migración **se deja aplicada**: la versión anterior ignora las dos columnas.
+
+No se pierde nada: la versión anterior (FISCAL-PROD-02, ya en producción) lee la duda de ese mismo último intento.
+
+**Si te saltas el paso 2** (medido en la revisión de #467) y queda algún `submission_unknown` con la versión anterior:
+- su contabilidad (`DOCUMENT_STATUS[...]` sin respaldo) responde **HTTP 500** en las vistas contables que lo
+  incluyen;
+- su `fiscal_preflight` no lo ve, y la cola dice que no hay nada pendiente cuando sí lo hay;
+- **no hay emisión duplicada**: lee la duda del último intento y no lo transmite otra vez.
+
+Se arregla en cuanto corres la sentencia del paso 2.
+
+*Deshacer también el esquema* (`$C run --rm --no-deps backend python manage.py migrate store
+0199_trade_in_quote_print`):
+- el reverso hace lo mismo que el paso 2;
+- antes se niega mientras haya un CDR descartado guardado, sus bytes **o sólo su huella**, porque se borrarían las
+  columnas;
+- como todo nodo desde `0189`, pasa primero las guardas de tickets de cotización.
+
 ### 6.1.4 Saber que algo va mal
 
 ```sh

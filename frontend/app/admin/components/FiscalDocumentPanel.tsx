@@ -63,6 +63,10 @@ const RECONCILE_NOTICE: Record<string, string> = {
     "La constancia que entregó SUNAT no corresponde a este comprobante. No se aplicó; vuelva a consultar más tarde.",
   cdr_inconclusive:
     "La constancia que entregó SUNAT no cierra el envío. No se reenvía: vuelva a consultar más tarde.",
+  content_unverified:
+    "SUNAT tiene este número registrado con otros datos y su constancia no prueba que corresponda a este comprobante. No se aplicó nada: revíselo con el contador.",
+  reconciliation_conflict:
+    "SUNAT informa un resultado distinto del ya registrado. No se cambió nada: revíselo con el contador.",
 };
 
 export function FiscalDocumentPanel({ orderId, isPaid, receiptType, canIssue = false }: Props) {
@@ -219,6 +223,15 @@ export function FiscalDocumentPanel({ orderId, isPaid, receiptType, canIssue = f
               El último envío quedó con resultado incierto: SUNAT pudo haberlo recibido. No se reenvía;
               se consulta su constancia en SUNAT.
             </p>
+          ) : null}
+
+          {document?.registered_with_other_data ? (
+            <div className="mb-4 rounded-lg border border-danger-border bg-danger-surface px-4 py-3">
+              <p className="text-sm text-danger">
+                SUNAT indicó que este número ya está registrado con otros datos (código 1033). Ningún resultado
+                se aplica de forma automática: revíselo con el contador antes de cualquier acción.
+              </p>
+            </div>
           ) : null}
 
           {notice ? (

@@ -106,6 +106,29 @@ describe('an uncertain send', () => {
     expect(screen.queryByRole('button', { name: 'Reintentar el mismo comprobante' })).not.toBeInTheDocument();
   });
 
+  // Re-review of #467, N1/N5: after a 1033 SUNAT holds this number with OTHER data;
+  // no verdict is applied by itself and the panel says it needs a person.
+  it('warns when SUNAT holds the number with other data, and after a lookup', async () => {
+    const elsewhere = { ...uncertain, registered_with_other_data: true };
+    jest.mocked(fetchWithAuth)
+      .mockResolvedValueOnce(ok(elsewhere))
+      .mockResolvedValueOnce(ok({ ...elsewhere, reconcile_action: 'content_unverified' }));
+    render(<FiscalDocumentPanel orderId={1} isPaid receiptType="factura" canIssue />);
+    expect(await screen.findByText(/registrado con otros datos/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar constancia en SUNAT' }));
+    expect(await screen.findByText(/no prueba que corresponda a este comprobante/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Reintentar el mismo comprobante' })).not.toBeInTheDocument();
+  });
+
+  it('names a conflict with what was already recorded', async () => {
+    jest.mocked(fetchWithAuth)
+      .mockResolvedValueOnce(ok(uncertain))
+      .mockResolvedValueOnce(ok({ ...uncertain, reconcile_action: 'reconciliation_conflict' }));
+    render(<FiscalDocumentPanel orderId={1} isPaid receiptType="factura" canIssue />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Consultar constancia en SUNAT' }));
+    expect(await screen.findByText(/distinto del ya registrado/)).toBeInTheDocument();
+  });
+
   it('shows the reason when the consult service is not available', async () => {
     jest.mocked(fetchWithAuth)
       .mockResolvedValueOnce(ok(uncertain))

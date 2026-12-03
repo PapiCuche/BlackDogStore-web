@@ -4,15 +4,19 @@ SUNAT G5 — the uncertain send as a status, in both directions. A dry run unles
     python manage.py fiscal_submission_unknown --mark   [--apply]
     python manage.py fiscal_submission_unknown --unmark [--apply]
 
-`--mark`, AFTER the switch to the release that knows `submission_unknown`: every document without a verdict whose
+Procedure: docs/despliegue-produccion.md §6.1.3h.
+
+`--mark`, AFTER the switch to the release that knows `submission_unknown` (until it runs, a legacy uncertain row
+reads «Error de envío: se reintenta…» in the accounting views): every document without a verdict whose
 send is uncertain (its last attempt was transmitted without a usable answer, or was abandoned past
 `STALE_ATTEMPT_MINUTES`) gets the status. The same rule this release applies the moment somebody asks to send it;
 this does it for every row at once, so the accounting and the panel say «incierto» before anyone clicks. Each row is
 re-read and re-checked under its lock. Running it twice marks nothing the second time.
 
-`--unmark`, BEFORE a code-only rollback to a release that does not know `submission_unknown` (its accounting would
-answer HTTP 500 on such a row and its preflight would not see it): every `submission_unknown` goes back to
-`submission_error`. Nothing is lost: that release reads the doubt from the same last attempt. Migration 0200's
+`--unmark`, for a code-only rollback to a release that does not know `submission_unknown` (its accounting would
+answer HTTP 500 on such a row and its preflight would not see it), in this order: stop this release's backend (so it
+writes no new one), run this as a one-off with THIS release's image, then start the previous release. Every
+`submission_unknown` goes back to `submission_error`. Nothing is lost: that release reads the doubt from the same last attempt. Migration 0200's
 reverse does the same for a schema rollback.
 
 Writes only `status` and `updated_at`. Talks to no one, prints no identifier: only counts.

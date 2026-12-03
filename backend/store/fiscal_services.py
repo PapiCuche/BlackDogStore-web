@@ -1262,6 +1262,23 @@ def reconcile_fiscal_document(document: FiscalDocument, consult_provider
     return _apply_reconciliation(document, result)
 
 
+#: SUNAT: «El comprobante fue registrado previamente con otros datos».
+REGISTERED_WITH_OTHER_DATA_CODE = '1033'
+
+
+def registered_with_other_data(document: FiscalDocument) -> bool:
+    """¿Algún envío de este comprobante recibió un 1033? Entonces SUNAT guarda su
+    número con otro contenido, y ningún veredicto se aplica sin revisarlo."""
+    return FiscalSubmissionAttempt.objects.filter(
+        document=document, response_code=REGISTERED_WITH_OTHER_DATA_CODE).exists()
+
+
+def _cdr_proves_content(rep, document: FiscalDocument) -> bool:
+    """El CDR trae el hash del comprobante y es el `DigestValue` de NUESTRA firma."""
+    return bool(rep.document_hash and document.digest_value
+                and rep.document_hash.strip() == document.digest_value.strip())
+
+
 def _apply_reconciliation(document: FiscalDocument, result) -> ReconciliationResult:
     from .fiscal.cdr import CdrParseError, cdr_matches_document, parse_cdr
     from .fiscal.provider import ReconcileOutcome
@@ -1315,6 +1332,20 @@ def _apply_reconciliation(document: FiscalDocument, result) -> ReconciliationRes
                                     sunat_code=cdr_result.response_code)
 
     new_status = OUTCOME_TO_STATUS[cdr_result.outcome]
+
+    # G5 (revisión de #467, N1). Tras un 1033 «registrado previamente con otros
+    # datos», SUNAT guarda ESTE número con OTRO contenido (un correlativo reusado tras
+    # una restauración o una migración). La consulta busca por RUC/tipo/serie/número
+    # y el vínculo sólo mira eso: el CDR del otro contenido pasaría y su veredicto
+    # caería sobre nuestro comprobante. No se aplica nada salvo que el CDR pruebe el
+    # contenido: su `DocumentHash` es el `DigestValue` de nuestra firma. Sin esa
+    # prueba queda para revisión humana, sin tocar el estado.
+    if registered_with_other_data(document) and not _cdr_proves_content(rep, document):
+        logger.warning('Comprobante %s: SUNAT lo tiene registrado con otros datos (1033); el CDR '
+                       'consultado no prueba el contenido y no se aplica.', document.pk)
+        return ReconciliationResult(
+            document, 'content_unverified', new_status=new_status,
+            sunat_code=cdr_result.response_code, safe_message=cdr_result.safe_message)
 
     # FINALIZAR bajo bloqueo, releyendo el estado. La red YA ocurrió; el bloqueo
     # es breve y no envuelve ninguna llamada externa.
