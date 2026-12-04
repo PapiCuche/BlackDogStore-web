@@ -107,7 +107,7 @@ function HeroV4({ hero, hasModels }: { hero: HeroContent; hasModels: boolean }) 
 // ---------------------------------------------------------------------------
 
 function ModelCardV4({ model, lines, eager }: { model: CatalogModelCard; lines: Lines; eager: boolean }) {
-  const caption = model.image_url ? photoLabel(model.image_url, "catalog") : null;
+  const caption = model.image_url ? photoLabel(model.image_url, "catalog", model.image_is_demo) : null;
   const lineNames = [
     model.has_new ? lines.new?.label : "",
     model.has_used ? lines.used?.label : "",

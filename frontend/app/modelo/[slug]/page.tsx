@@ -8,6 +8,7 @@ import { isE2eMockedModel } from "../../lib/e2e-mocked-models";
 import { markdownToPlainText } from "../../lib/markdown-lite";
 import { canonical } from "../../lib/canonical";
 import { siteOrigin } from "../../lib/site-origin";
+import { fetchStorefrontConfig } from "../../lib/storefront";
 import { V3_MODEL_PATHS, breadcrumbJsonLd, modelGroupJsonLd, v3ModelPath, variantShareImage } from "../../lib/structured-data";
 // CATALOG-REFERENCE-01 · PR D: the configurator block's tokens. Every rule of this sheet is scoped to
 // `[data-design="v4"]` (`storefront-v4-route.test.tsx`), so loading it here restyles nothing outside the block.
@@ -54,14 +55,18 @@ const FAILED_READ: Metadata = { title: "Modelo", robots: { index: false, follow:
 /**
  * PR D (review of #373) — the picture a shared link shows. With `?variante=` naming one of the model's new variants:
  * that variant's own picture (`variantShareImage`: its gallery as the server resolved it, the shop's own, not a demo),
- * or NONE when it has none («Imagen pendiente») — never the cover, which is one colour's photo. Without it: the
- * model's cover, as before.
+ * or none of its own when it has none («Imagen pendiente») — never the cover, which is one colour's photo. Without
+ * it: the model's cover. COVER-LICENCE-GATE: the server sends a cover only once its licence is verified, and a demo
+ * cover is not presented as the product (the JSON-LD rule); with no picture the shop may show, the shop's own logo.
  */
 async function previewImages(model: CatalogModel, value: string | string[] | undefined) {
   const chosen = typeof value === "string" ? (model.variants ?? []).find((variant) => variant.slug === value) : undefined;
-  if (!chosen) return model.image_url ? [{ url: model.image_url }] : [];
-  const image = variantShareImage(chosen, await siteOrigin());
-  return image ? [{ url: image }] : [];
+  const image = chosen ? variantShareImage(chosen, await siteOrigin()) : model.image_is_demo ? "" : model.image_url;
+  if (image) return [{ url: image }];
+  // COVER-LICENCE-GATE: no picture the shop may show (the server sends the cover only once its licence is verified).
+  // The neutral fallback is the shop's own logo — the site-wide default of the root layout, never a product photo.
+  const logo = (await fetchStorefrontConfig()).branding.logo_url;
+  return logo ? [{ url: logo }] : [];
 }
 
 export async function generateMetadata(

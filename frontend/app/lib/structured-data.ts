@@ -171,7 +171,7 @@ export function variantShareImage(variant: Variant, origin: string | null): stri
   return variantPictures(variant).map((url) => absoluteUrl(url, origin)).find(Boolean) ?? "";
 }
 
-export type ModelForJsonLd = Pick<CatalogModel, "slug" | "name" | "image_url" | "attributes" | "variants">;
+export type ModelForJsonLd = Pick<CatalogModel, "slug" | "name" | "image_url" | "image_is_demo" | "attributes" | "variants">;
 
 /**
  * CATALOG-REFERENCE-01 · PR D — a variant's pictures for its `Product`: what the page shows for it, as the SERVER
@@ -254,7 +254,8 @@ export function modelGroupJsonLd(model: ModelForJsonLd, origin: string | null, s
     "@type": "ProductGroup",
     name: model.name,
     description: summary || undefined,
-    image: [absoluteUrl(model.image_url, origin)].filter(Boolean),
+    // COVER-LICENCE-GATE: the server sends only a verified cover; a demo resource is never presented as the product.
+    image: [model.image_is_demo ? "" : absoluteUrl(model.image_url, origin)].filter(Boolean),
     url,
     productGroupID: model.slug,
     variesBy: variants.some((variant) => "color" in variant) ? ["https://schema.org/color"] : undefined,
