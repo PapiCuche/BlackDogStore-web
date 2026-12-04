@@ -104,6 +104,9 @@ un fabricante.
 - E · modelo sin stock.
 
 Resultado local (Next `next start` en :3190, Django en :8190, PostgreSQL `catvis_e2e`): **Chromium 5/5, WebKit 5/5**.
+En CI (workflow `E2E catalog visual`, sobre la cabeza de #485): Chromium 5/5 y WebKit 5/5. El primer intento se canceló
+a los 30 min esperando un espejo de paquetes lento en `playwright install --with-deps`; el trabajo tiene ahora 45 min.
+Backend completo de #484 (`Django tests on PostgreSQL`, 6 fragmentos): verde.
 Backend: `test_catalog_photo_inventory` 13 pruebas; con `test_finish_images` y `test_finish_coverage`, 100 OK.
 Frontend: 337 suites, 5436 pruebas; `tsc`, `lint` y `build` OK.
 
