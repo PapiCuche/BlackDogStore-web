@@ -253,6 +253,19 @@ async function framesSinceMark(page: Page, colour: string) {
   return { wrong, seen };
 }
 
+/** A WebKit page error that is only Next cancelling a link prefetch (see its use). */
+const CANCELLED_PREFETCH = /\?_rsc=[\w-]+ due to access control checks\.$/;
+
+/**
+ * The stage has settled: one picture, loaded (`data-ready`), the cross-fade over — or no picture at all. Waiting for this
+ * replaces fixed pauses: after it nothing more is drawn for the current choice.
+ */
+async function settled(page: Page, pictures: 0 | 1) {
+  const layers = page.getByTestId("v4-stage").locator("[data-layer]");
+  await expect(layers).toHaveCount(pictures, { timeout: 15_000 });
+  if (pictures) await expect(layers.first()).toHaveAttribute("data-ready", "true");
+}
+
 const variantParam = (page: Page) => new URL(page.url()).searchParams.get("variante");
 
 async function openModel(page: Page, variant?: string) {
@@ -278,7 +291,13 @@ test("C · escritorio: Negro → Plata → Azul con sus fotos, capacidad, SIM y 
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const page = await context.newPage();
   const errors: string[] = [];
-  page.on("pageerror", (error) => { if (!/_rsc=.*access control checks/.test(error.message)) errors.push(error.message); });
+  page.on("pageerror", (error) => {
+    // WebKit, with the production build, reports every RSC prefetch of a Next link that a navigation cancels as a page
+    // error («… ?_rsc=… due to access control checks.»). It is Next's router leaving a page, not this one; Chromium never
+    // does it. Only THAT exact message, and only in WebKit, is left out (as in `trade-in-support.ts`).
+    if (browser.browserType().name() === "webkit" && CANCELLED_PREFETCH.test(error.message)) return;
+    errors.push(error.message);
+  });
   await openModel(page, seed.v.n128.slug);
   const { colour, capacity, sim, region } = seed.names;
 
@@ -306,7 +325,7 @@ test("C · escritorio: Negro → Plata → Azul con sus fotos, capacidad, SIM y 
   await expectChoice(page, seed.v.p128);
   await expect.poll(() => galleryKeys(page)).toEqual(["plata1", "plata2"]);
   await expect(thumbs.first(), "un color nuevo abre en su foto principal").toHaveAttribute("aria-pressed", "true");
-  await page.waitForTimeout(1500);
+  await settled(page, 1);
   expect(await framesSinceMark(page, "Plata")).toEqual({ wrong: [], seen: ["plata1", "plata2"] });
 
   // Plata → Azul: one picture, no thumbnail strip.
@@ -315,7 +334,7 @@ test("C · escritorio: Negro → Plata → Azul con sus fotos, capacidad, SIM y 
   await expectChoice(page, seed.v.a128);
   await expect.poll(() => galleryKeys(page)).toEqual(["azul1"]);
   await expect(gallery(page).getByRole("group", { name: "Elegir foto" })).toHaveCount(0);
-  await page.waitForTimeout(1500);
+  await settled(page, 1);
   expect(await framesSinceMark(page, "Azul")).toEqual({ wrong: [], seen: ["azul1"] });
 
   // Capacity changes, the colour stays (and so do its pictures).
@@ -349,7 +368,7 @@ test("C · escritorio: Negro → Plata → Azul con sus fotos, capacidad, SIM y 
     await expectChoice(page, variant);
     await expect(page.getByRole("img", { name: /^Imagen pendiente/ })).toBeVisible();
     await expect(page.getByTestId("v4-stage").locator("img")).toHaveCount(0);
-    await page.waitForTimeout(800);
+    await settled(page, 0);
     expect(await framesSinceMark(page, name), `${name}: ninguna foto`).toEqual({ wrong: [], seen: [] });
   }
 
@@ -395,19 +414,24 @@ test("D · móvil: sin desborde, chips de 44 px, foto sin deformar, deslizar, te
   expect(fit.fit).toBe("contain");
   expect(fit.natural).toBeCloseTo(480 / 600, 1);
 
+  // The stage pans vertically and lets the browser pinch-zoom; a horizontal swipe is the page's.
+  const touchAction = await stage.evaluate((element) => getComputedStyle(element).touchAction);
+  expect(touchAction).toContain("pan-y");
+  expect(touchAction).toContain("pinch-zoom");
   // A swipe to the left shows the next picture of the same finish.
   const thumbs = gallery(page).getByRole("group", { name: "Elegir foto" }).getByRole("button");
   // Desktop WebKit has no `Touch` constructor: the events carry the same touch points as plain objects (what the
   // page reads), so both engines run the same swipe.
   await stage.evaluate((element) => {
-    const fire = (type: string, touches: { clientX: number; clientY: number }[], changed: { clientX: number; clientY: number }[]) => {
+    type Point = { identifier: number; clientX: number; clientY: number };
+    const fire = (type: string, touches: Point[], changed: Point[]) => {
       const event = new Event(type, { bubbles: true, cancelable: true });
       Object.defineProperty(event, "touches", { value: touches });
       Object.defineProperty(event, "changedTouches", { value: changed });
       element.dispatchEvent(event);
     };
-    fire("touchstart", [{ clientX: 300, clientY: 300 }], [{ clientX: 300, clientY: 300 }]);
-    fire("touchend", [], [{ clientX: 100, clientY: 305 }]);
+    fire("touchstart", [{ identifier: 1, clientX: 300, clientY: 300 }], [{ identifier: 1, clientX: 300, clientY: 300 }]);
+    fire("touchend", [], [{ identifier: 1, clientX: 100, clientY: 305 }]);
   });
   await expect(thumbs.nth(1)).toHaveAttribute("aria-pressed", "true");
 
@@ -423,7 +447,8 @@ test("D · móvil: sin desborde, chips de 44 px, foto sin deformar, deslizar, te
   });
   expect(ring, "foco visible").toBe(true);
   await expect.poll(() => galleryKeys(page)).toEqual(["plata1", "plata2"]);
-  await page.waitForTimeout(1500);
+  await settled(page, 1);
+  await page.waitForLoadState("networkidle");
 
   // Weight: a finish not chosen is only asked for at chip size (≤ 96 px), never as a photo; B's never.
   const big = asked.filter((entry) => entry.w > 96).map((entry) => Object.entries(ids).find(([, value]) => value === entry.id)?.[0])
