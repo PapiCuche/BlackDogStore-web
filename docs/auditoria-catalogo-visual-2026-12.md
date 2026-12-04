@@ -28,15 +28,15 @@ Estados: `IMPLEMENTADO` · `PARCIAL` · `PENDIENTE` · `BLOCKED` (AGENTS §4).
 | `?variante=` (abre la variante en el primer HTML; `replaceState` al elegir; OpenGraph y JSON-LD con la foto de la variante) | IMPLEMENTADO | `model-configurator.ts:392`; `app/modelo/[slug]/page.tsx:60`, `:118` | Canónica sin parámetro | `storefront-v4-variant-url.test.tsx`, E2E `catalog-f12` | Ficha |
 | Cambio de foto sin mostrar otro color (`CrossfadeStage`: otro acabado vacía la caja al instante; 1,2 s máximo de espera) | IMPLEMENTADO | `components/v4/CrossfadeStage.tsx:63`, `:32` | — | unitarias; **E2E C nueva** con observador de fotogramas | Ficha |
 | «Imagen pendiente» en la misma caja, con nombre accesible | IMPLEMENTADO | `components/ImagePending.tsx:14`; `model-configurator.ts:289` | — | `finish-gallery.test.tsx`; E2E C y E | Ficha, carrito, checkout |
-| Chips de color con miniatura del acabado → muestra → sólo nombre; nombre del color elegido junto al título | **PARCIAL → corregido en #485** | Antes los chips miraban sólo el **tipo** `color` (`ModelConfiguratorV4.tsx:203` en `master`, `isColor = attribute.kind === "color"`), mientras servidor y `variantGallery` usan el **rol** primero (D-PRC-8). Ahora `isFinish = colourIds.includes(attribute.id)` (`ModelConfiguratorV4.tsx:211` en #485) | — | 2 pruebas nuevas en `finish-gallery.test.tsx` (rojas antes) | Ficha |
-| Navegación táctil de la galería | **PENDIENTE → corregido en #485** | Sólo las miniaturas cambiaban de foto. Ahora un deslizamiento horizontal sobre la foto pasa a la siguiente o anterior del mismo acabado (`SWIPE_MIN_PX = 40`, sin dar la vuelta; vertical = desplazar la página) | — | 2 pruebas nuevas (rojas antes); E2E D | Ficha (móvil y tableta) |
+| Chips de color con miniatura del acabado → muestra → sólo nombre; nombre del color elegido junto al título | **PARCIAL → corregido en #485** (fusionado, `2b5f7fff`, sin desplegar) | Antes los chips miraban sólo el **tipo** `color` (`ModelConfiguratorV4.tsx:203` en `master`, `isColor = attribute.kind === "color"`), mientras servidor y `variantGallery` usan el **rol** primero (D-PRC-8). Ahora `isFinish = colourIds.includes(attribute.id)` (`ModelConfiguratorV4.tsx:211` en #485) | — | 2 pruebas nuevas en `finish-gallery.test.tsx` (rojas antes) | Ficha |
+| Navegación táctil de la galería | **PENDIENTE → corregido en #485** (fusionado, `2b5f7fff`, sin desplegar) | Sólo las miniaturas cambiaban de foto. Ahora un deslizamiento horizontal sobre la foto pasa a la siguiente o anterior del mismo acabado (`SWIPE_MIN_PX = 40`, sin dar la vuelta; vertical = desplazar la página) | — | 2 pruebas nuevas (rojas antes); E2E D | Ficha (móvil y tableta) |
 | Foto del carrito y del checkout = la de la ficha | IMPLEMENTADO | `device_catalog.variant_pictures` | — | `CartPictureTest`, E2E `catalog-f12` | Carrito, checkout |
 | Fotos propias de una variante (galería de producto) con la misma compuerta de licencia | IMPLEMENTADO (IMG-GATE-01) | `product_media.py:183`; `device_catalog.py:1514` | `products.manage` | `test_product_images`, `PublicFinishLicenceTest.test_a_variants_own_pictures_are_gated_too` | Ficha del producto en el panel |
 | Fotos individuales de seminuevos («esta foto es de este equipo exacto») | IMPLEMENTADO | `unit_media.py:93` (`public_photos_q`: atestada + foto propia + licencia verificada), `:125`, `:483` (`attest`) | Panel de equipos | `test_unit_photos` | Línea seminuevos de la ficha |
 | Importar fotos por manifiesto, idempotente | IMPLEMENTADO | `management/commands/import_finish_images.py` | Comando; nunca marca una licencia como verificada | `test_finish_manifest` | — |
 | Cobertura de acabados (`report_finish_coverage`, informe F4 `licensing`) | IMPLEMENTADO | `catalog_image_sources.py:208`, `:281` | `products.view` | `test_finish_coverage`, `LicensingReportTest` | «Fotos por acabado y licencias» |
-| Inventario por modelo con opciones, variantes, publicación y procedencia | **PENDIENTE → #484** | `catalog_photo_inventory` (comando) y `backend/scripts/catalog_photo_inventory.sql` | Sólo lectura, sin personas ni textos de licencia ni direcciones | `test_catalog_photo_inventory` (19, el archivo SQL ejecutado con `psql` y comparado columna a columna con el comando) | — |
-| E2E autocontenida en CI (Chromium y WebKit) | **PENDIENTE → #485** | `catalog-f12` exige la copia de la base de desarrollo y no corre en CI. Nueva `e2e/catalog-visual.spec.ts` + workflow `e2e-catalog-visual.yml` | — | 5 escenarios × 2 motores | — |
+| Inventario por modelo con opciones, variantes, publicación y procedencia | **PENDIENTE → #484** (fusionado, `2b5f7fff`, sin desplegar) | `catalog_photo_inventory` (comando) y `backend/scripts/catalog_photo_inventory.sql` | Sólo lectura, sin personas ni textos de licencia ni direcciones | `test_catalog_photo_inventory` (19, el archivo SQL ejecutado con `psql` y comparado columna a columna con el comando) | — |
+| E2E autocontenida en CI (Chromium y WebKit) | **PENDIENTE → #485** (fusionado, `2b5f7fff`, sin desplegar) | `catalog-f12` exige la copia de la base de desarrollo y no corre en CI. Nueva `e2e/catalog-visual.spec.ts` + workflow `e2e-catalog-visual.yml` | — | 5 escenarios × 2 motores | — |
 | Fotos autorizadas por color | **BLOCKED: LICENSING** | ADR §11: 0 de 205 acabados con foto en producción (2026-11-22) | Propietario | — | «Imagen pendiente» en la tienda |
 | Códigos de color aprobados | **BLOCKED: propietario** | ADR §11, D-F12-5 | — | — | Chips muestran la muestra de la empresa o sólo el nombre |
 
@@ -56,7 +56,7 @@ verificada) salvo la **portada del modelo**, que salía tal como se guardó:
 - Producción (lectura del 2026-12-04, §5): las portadas externas apuntan a `store.storeimages.cdn-apple.com` (95),
   `images.openai.com` (19), `flexmobile.ca` (6), `www.apple.com` (6) y `cdsassets.apple.com` (1).
 
-Corrección (#489, PR propio, apilado sobre #485, sin desplegar): la portada sigue la misma regla que las fotos de
+Corrección (#489, PR propio sobre `master` con #485, abierto, sin desplegar): la portada sigue la misma regla que las fotos de
 acabado. El servidor la manda (`image_url`) sólo si es un archivo de la propia empresa con la licencia verificada, y
 `image_is_demo: true` si es un recurso demostrativo; si no, `''` y cada superficie muestra su marcador. La vista previa al
 compartir cae al logotipo de la tienda (el valor por omisión del sitio), nunca a otra foto; el JSON-LD nunca lleva un
@@ -72,6 +72,12 @@ barrido y las comprobaciones de propiedad. Pero se usaba también para decidir q
 portada sino también como foto de acabado, foto propia de una variante o miniatura del chip (esto ya ocurre en
 `master`). En #489 la tienda sirve sólo la ruta propia al principio de la dirección (`shop_public_id`) y siempre la
 dirección canónica (`shop_address`). El inventario (#484) clasifica igual: esa dirección es `external <host>`.
+
+Verificación de #489 (dos hallazgos más, corregidos en #489): el panel ya no **guarda** como portada una imagen de la
+tienda escrita con un dominio delante (cualquier dominio, también el propio: 400 con un mensaje que explica cómo
+elegirla; producción tenía 0 filas así); la que empieza por la ruta propia se guarda en su forma canónica. Y el
+informe de salud de imágenes (`image_health`) lee lo que la tienda sirve como la tienda: la portada ya no figura como
+«sin verificar pero visible» y nuestra ruta bajo otro host es un enlace externo de ese host.
 
 **Observación sin cambio:**
 
@@ -142,7 +148,7 @@ Portada (#489): `test_cover_licence_gate` (10), Jest `cover-licence-gate*.test.t
 
 ## 5. Inventario de fotos de sólo lectura (fase 3)
 
-Comando (#484, cuando esté desplegado):
+Comando (#484, en `master` desde `2b5f7fff`; en producción cuando se despliegue):
 
 ```
 python manage.py catalog_photo_inventory --company <slug> [--json]

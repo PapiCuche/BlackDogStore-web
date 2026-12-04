@@ -62,6 +62,7 @@ import {
   type VariantImage,
 } from "../../lib/catalog-models";
 import {
+  colourAttributeIds,
   isModelSoldOut,
   photoLabel,
   useCatalogModel,
@@ -186,10 +187,15 @@ function ChipGroup({
 }
 
 function AttributeChips({
-  attribute, index, attributes, variants, selection, preferred, onSelect, finishImages,
+  attribute, index, attributes, variants, selection, preferred, onSelect, finishImages, colourIds,
 }: {
   /** The model's finish pictures by colour: a colour chip shows its own (never a demo). */
   finishImages?: Record<string, VariantImage[]>;
+  /**
+   * The colour dimension (D-PRC-8, `colourAttributeIds`): the attribute with the `color` role, else those of the
+   * `color` kind — the same rule as the server and `variantGallery`. Only its chips draw finish pictures.
+   */
+  colourIds: number[];
   attribute: ModelAttribute;
   index: number;
   attributes: ModelAttribute[];
@@ -200,14 +206,17 @@ function AttributeChips({
   onSelect: (index: number, optionId: number) => void;
 }) {
   const chosenId = selection[String(attribute.id)];
-  const isColor = attribute.kind === "color";
+  // CATALOG-VISUAL: a colour is the colour DIMENSION (a `color` role on a `text` attribute too), as the server decides
+  // which pictures are a finish's; a legacy `color` kind attribute outside it keeps its swatch, never a finish picture.
+  const isFinish = colourIds.includes(attribute.id);
+  const isColor = isFinish || attribute.kind === "color";
   // PR D: what pressing it leads to (`chooseOption`): a buyable variant, a sold-out one, or none at all.
   const chips: Chip[] = attribute.options.map((option) => {
     return {
       key: String(option.id),
       label: option.label,
       state: choiceOutcome(variants, attributes, selection, index, option.id, { preferred }),
-      ...(isColor ? { swatch: option.swatch_hex, picture: chipPicture(finishImages, option.id) } : {}),
+      ...(isColor ? { swatch: option.swatch_hex, picture: isFinish ? chipPicture(finishImages, option.id) : null } : {}),
     };
   });
   const chosen = attribute.options.find((option) => option.id === chosenId) ?? null;
@@ -235,6 +244,8 @@ type Picture = { url: string; alt_text: string; is_demo?: boolean; view_label?: 
  * row, after the page padding and the 4 rem gap), capped by `max-w-7xl`.
  */
 const GALLERY_SIZES = "(min-width: 1280px) 610px, (min-width: 1024px) 47vw, 100vw";
+/** The shortest horizontal movement on the photo that counts as a swipe (CATALOG-VISUAL). */
+const SWIPE_MIN_PX = 40;
 
 function Gallery({
   pictures, index, onIndex, source, alt, emptyText, initial, pending = false, finishKey = null,
@@ -254,13 +265,66 @@ function Gallery({
 }) {
   const shown = pictures[index] ?? pictures[0] ?? null;
   const label = shown ? photoLabel(shown.url, source, shown.is_demo) : null;
+  // CATALOG-VISUAL (touch): a horizontal swipe on the photo shows the next or previous picture of the SAME finish (or
+  // device); the thumbnails stay the way that works with a keyboard and a screen reader. A short or mostly vertical
+  // movement is the page scrolling and changes nothing; the ends do not wrap. Review of #485: a gesture that starts
+  // with two fingers, or that a second finger joins, is a pinch (the stage lets the browser zoom it); only the finger
+  // that started the gesture counts; a cancelled gesture is forgotten.
+  const touchStart = useRef<{ id: number; x: number; y: number } | null>(null);
+  const thumbRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const stripRef = useRef<HTMLDivElement>(null);
+  const swiped = useRef(false);
+  const swipeable = pictures.length > 1;
+  function onTouchStart(event: React.TouchEvent<HTMLDivElement>) {
+    const touch = event.touches.length === 1 ? event.touches[0] : null;
+    touchStart.current = touch ? { id: touch.identifier, x: touch.clientX, y: touch.clientY } : null;
+  }
+  function onTouchCancel() {
+    touchStart.current = null;
+  }
+  function onTouchEnd(event: React.TouchEvent<HTMLDivElement>) {
+    const start = touchStart.current;
+    touchStart.current = null;
+    if (!start || event.touches.length > 0) return;
+    const touch = Array.from(event.changedTouches).find((candidate) => candidate.identifier === start.id);
+    if (!touch) return;
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+    if (Math.abs(dx) < SWIPE_MIN_PX || Math.abs(dx) <= Math.abs(dy)) return;
+    const current = pictures[index] ? index : 0;
+    const next = Math.min(pictures.length - 1, Math.max(0, current + (dx < 0 ? 1 : -1)));
+    if (next !== current) {
+      swiped.current = true;
+      onIndex(next);
+    }
+  }
+  // After a swipe, the thumbnail of the picture on show is centred in its own strip. Only the strip scrolls
+  // (`scrollIntoView` could scroll the window too on a phone); smoothly, unless the visitor prefers reduced motion.
+  useEffect(() => {
+    if (!swiped.current) return;
+    swiped.current = false;
+    const strip = stripRef.current;
+    const thumb = thumbRefs.current[index];
+    if (!strip || !thumb || typeof strip.scrollTo !== "function") return;
+    const box = strip.getBoundingClientRect();
+    const own = thumb.getBoundingClientRect();
+    const left = strip.scrollLeft + (own.left - box.left) - (strip.clientWidth - own.width) / 2;
+    const reduced = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    strip.scrollTo({ left: Math.max(0, left), behavior: reduced ? "auto" : "smooth" });
+  }, [index]);
   const caption = label && source === "device" && shown?.view_label ? `${label} · ${shown.view_label}` : label;
   return (
     <section data-testid="v4-gallery" aria-label="Fotos">
       <div className="v4-stage">
         {/* PR D: ONE box with a fixed aspect ratio whatever it holds (photo, «Imagen pendiente» or the initial), so
             a choice never moves the page; the photo cross-fades inside it (`CrossfadeStage`). */}
-        <div data-testid="v4-stage" className="relative aspect-square sm:aspect-[5/4]">
+        <div
+          data-testid="v4-stage"
+          className={`relative aspect-square sm:aspect-[5/4]${swipeable ? " touch-pan-y touch-pinch-zoom" : ""}`}
+          onTouchStart={swipeable ? onTouchStart : undefined}
+          onTouchEnd={swipeable ? onTouchEnd : undefined}
+          onTouchCancel={swipeable ? onTouchCancel : undefined}
+        >
           {/* Mounted while there is a photo or not: a pending finish empties it at once, never keeping a colour. */}
           <CrossfadeStage
             picture={pending ? null : shown}
@@ -284,10 +348,11 @@ function Gallery({
       {pictures.length > 1 ? (
         // V4-QA: the padding keeps the focus ring (2 px + 3 px offset) inside the scroller, which would clip it; the
         // negative margin and the shorter top margin leave the strip where it was.
-        <div role="group" aria-label="Elegir foto" className="-mx-1.5 mt-2.5 flex gap-2.5 overflow-x-auto p-1.5">
+        <div ref={stripRef} role="group" aria-label="Elegir foto" className="-mx-1.5 mt-2.5 flex gap-2.5 overflow-x-auto p-1.5">
           {pictures.map((picture, at) => (
             <button
               key={picture.url}
+              ref={(element) => { thumbRefs.current[at] = element; }}
               type="button"
               aria-label={`Ver imagen ${at + 1} de ${pictures.length}${picture.view_label ? `: ${picture.view_label}` : ""}`}
               aria-pressed={at === index}
@@ -407,6 +472,7 @@ function NewLineV4({
 }) {
   // P2 · V4: capacity, colour, SIM, region, then the rest (`ATTRIBUTE_ROLE_ORDER`), whatever their `sort_order`.
   const c = useNewLineConfigurator(model, onReload, { order: "role", initialVariant });
+  const colourIds = colourAttributeIds(model);
   const condition = model.lines?.new?.label ?? "";
   // V4-VARIANT-URL: the address always names the chosen variant (`?variante=`), so it can be shared.
   const chosenSlug = c.variant?.slug ?? null;
@@ -450,6 +516,7 @@ function NewLineV4({
             preferred={c.preferred}
             onSelect={c.choose}
             finishImages={model.finish_images}
+            colourIds={colourIds}
           />
         ) : null))}
       </div>

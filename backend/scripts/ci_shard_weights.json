@@ -8,6 +8,7 @@
   "store.test_bulk_visibility.ProductLoadAgainstBulkChangeTest",
   "store.test_bulk_visibility.TwoBulkRequestsAtOnceTest",
   "store.test_catalog_aliases.AliasConcurrencyTest",
+  "store.test_catalog_photo_inventory.CatalogPhotoInventoryReadOnlyTest",
   "store.test_catalog_proposal.TwoApprovalsAtOnceTest",
   "store.test_catalog_proposal_simreg.SimRegionApprovalsAtOnceTest",
   "store.test_catalog_reference_import.ApplyAgainstAModelLockTest",

@@ -201,3 +201,157 @@ describe('variantGallery: the colour dimension (D-PRC-8), on a server without `g
     expect(variantGallery(model, model.variants[0])).toEqual([]);
   });
 });
+
+describe('colour chips follow the colour dimension (D-PRC-8), not only the `color` kind', () => {
+  /** A company whose colour attribute has the `color` ROLE but kept the `text` kind (`update_attribute` allows it). */
+  function roleOnlyModel(): CatalogModel {
+    const base = finishModel();
+    return {
+      ...base,
+      attributes: base.attributes.map((attribute) => (
+        attribute.id === 4 ? { ...attribute, kind: 'text', role: 'color' } : attribute)),
+    };
+  }
+
+  it('the chosen colour is written beside the title and each chip shows its finish picture', async () => {
+    model = roleOnlyModel();
+    render(
+      <StorefrontProvider config={NEUTRAL_CONFIG}>
+        <ModelConfiguratorV4 slug="equipo-x" />
+      </StorefrontProvider>,
+    );
+    await screen.findByRole('heading', { level: 1, name: 'Equipo X' });
+    const group = colour();
+    // The group's name carries the chosen colour, so a colour is never a colour-only cue.
+    expect(group).toHaveAccessibleName(/^Color Azul$/);
+    expect(within(group).getByRole('radio', { name: /^Azul/ }).querySelector('[data-testid="v4-chip-picture"]'))
+      .not.toBeNull();
+    fireEvent.click(within(group).getByRole('radio', { name: /^Blanco/ }));
+    expect(colour()).toHaveAccessibleName(/^Color Blanco$/);
+  });
+
+  it('an attribute of the colour kind that is NOT the dimension draws no finish picture', async () => {
+    const base = finishModel();
+    // Another attribute holds the role: the colour-kind one lends no pictures (as `variantGallery` and the server).
+    model = {
+      ...base,
+      attributes: base.attributes.map((attribute) => (
+        attribute.id === 3 ? { ...attribute, role: 'color' } : { ...attribute, role: 'other' })),
+    };
+    render(
+      <StorefrontProvider config={NEUTRAL_CONFIG}>
+        <ModelConfiguratorV4 slug="equipo-x" />
+      </StorefrontProvider>,
+    );
+    await screen.findByRole('heading', { level: 1, name: 'Equipo X' });
+    expect(screen.queryAllByTestId('v4-chip-picture')).toHaveLength(0);
+  });
+});
+
+describe('touch: a horizontal swipe on the photo moves within the finish', () => {
+  async function renderBlue() {
+    model = finishModel();
+    render(
+      <StorefrontProvider config={NEUTRAL_CONFIG}>
+        <ModelConfiguratorV4 slug="equipo-x" />
+      </StorefrontProvider>,
+    );
+    await screen.findByRole('heading', { level: 1, name: 'Equipo X' });
+    return screen.getByTestId('v4-stage');
+  }
+  const thumbs = () => within(screen.getByRole('group', { name: 'Elegir foto' })).getAllByRole('button');
+  const swipe = (stage: HTMLElement, from: number, to: number, dy = 0) => {
+    fireEvent.touchStart(stage, { touches: [{ clientX: from, clientY: 100 }] });
+    fireEvent.touchEnd(stage, { changedTouches: [{ clientX: to, clientY: 100 + dy }] });
+  };
+
+  it('left shows the next picture, right the previous one, never past either end', async () => {
+    const stage = await renderBlue();
+    expect(thumbs()[0]).toHaveAttribute('aria-pressed', 'true');
+    swipe(stage, 300, 120);
+    expect(thumbs()[1]).toHaveAttribute('aria-pressed', 'true');
+    swipe(stage, 300, 120);
+    expect(thumbs()[1]).toHaveAttribute('aria-pressed', 'true');
+    swipe(stage, 120, 300);
+    expect(thumbs()[0]).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('a short or mostly vertical movement (scrolling the page) changes nothing', async () => {
+    const stage = await renderBlue();
+    swipe(stage, 300, 280);
+    expect(thumbs()[0]).toHaveAttribute('aria-pressed', 'true');
+    swipe(stage, 300, 200, 220);
+    expect(thumbs()[0]).toHaveAttribute('aria-pressed', 'true');
+  });
+});
+
+describe('touch: the swipe never fights a pinch, a cancelled gesture or another finger', () => {
+  async function renderBlue() {
+    model = finishModel();
+    render(
+      <StorefrontProvider config={NEUTRAL_CONFIG}>
+        <ModelConfiguratorV4 slug="equipo-x" />
+      </StorefrontProvider>,
+    );
+    await screen.findByRole('heading', { level: 1, name: 'Equipo X' });
+    return screen.getByTestId('v4-stage');
+  }
+  const thumbs = () => within(screen.getByRole('group', { name: 'Elegir foto' })).getAllByRole('button');
+  const point = (identifier: number, clientX: number) => ({ identifier, clientX, clientY: 100 });
+
+  it('lets the browser pinch-zoom the photo while it pans vertically', async () => {
+    const stage = await renderBlue();
+    expect(stage.className).toContain('touch-pan-y');
+    expect(stage.className).toContain('touch-pinch-zoom');
+  });
+
+  it('a gesture that starts with two fingers (a pinch) is not a swipe', async () => {
+    const stage = await renderBlue();
+    fireEvent.touchStart(stage, { touches: [point(1, 300), point(2, 340)] });
+    fireEvent.touchEnd(stage, { touches: [], changedTouches: [point(1, 100)] });
+    expect(thumbs()[0]).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('a second finger joining the gesture cancels it', async () => {
+    const stage = await renderBlue();
+    fireEvent.touchStart(stage, { touches: [point(1, 300)] });
+    fireEvent.touchStart(stage, { touches: [point(1, 300), point(2, 340)] });
+    fireEvent.touchEnd(stage, { touches: [point(2, 340)], changedTouches: [point(1, 100)] });
+    fireEvent.touchEnd(stage, { touches: [], changedTouches: [point(2, 100)] });
+    expect(thumbs()[0]).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('only the finger that started counts, and a cancelled gesture is forgotten', async () => {
+    const stage = await renderBlue();
+    fireEvent.touchStart(stage, { touches: [point(7, 300)] });
+    fireEvent.touchEnd(stage, { touches: [], changedTouches: [point(8, 100)] });
+    expect(thumbs()[0]).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.touchStart(stage, { touches: [point(7, 300)] });
+    fireEvent.touchCancel(stage, { touches: [], changedTouches: [point(7, 300)] });
+    fireEvent.touchEnd(stage, { touches: [], changedTouches: [point(7, 100)] });
+    expect(thumbs()[0]).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('after a swipe only the thumbnail strip scrolls, centring the chosen one; the page never moves', async () => {
+    const intoView = jest.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = intoView;
+    try {
+      const stage = await renderBlue();
+      const strip = screen.getByRole('group', { name: 'Elegir foto' });
+      const scrollTo = jest.fn();
+      Object.assign(strip, { scrollTo, scrollLeft: 0 });
+      Object.defineProperty(strip, 'clientWidth', { value: 200, configurable: true });
+      strip.getBoundingClientRect = () => ({ left: 10, width: 200 } as DOMRect);
+      thumbs()[1].getBoundingClientRect = () => ({ left: 300, width: 72 } as DOMRect);
+      fireEvent.touchStart(stage, { touches: [point(3, 300)] });
+      fireEvent.touchEnd(stage, { touches: [], changedTouches: [point(3, 100)] });
+      expect(thumbs()[1]).toHaveAttribute('aria-pressed', 'true');
+      // 0 + (300 - 10) - (200 - 72) / 2 = 226: the thumbnail in the middle of the strip.
+      expect(scrollTo).toHaveBeenCalledWith({ left: 226, behavior: 'smooth' });
+      expect(intoView).not.toHaveBeenCalled();
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+});
