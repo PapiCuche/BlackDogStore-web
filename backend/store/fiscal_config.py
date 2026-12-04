@@ -213,8 +213,8 @@ def lock_environment(*, exclusive: bool) -> None:
             if time.monotonic() >= deadline:
                 raise EnvironmentBusy(
                     'Hay emisiones de comprobantes en curso: el cambio de la consola SUNAT no se aplicó. '
-                    'Reintenta en unos segundos; una pausa de emergencia, de inmediato: se aplica en cuanto '
-                    'terminen las emisiones en curso.')
+                    'Reintenta en unos segundos; si es una pausa de emergencia, reintenta la pausa de inmediato: '
+                    'se aplicará cuando no haya emisiones en curso.')
             time.sleep(0.05)
 
 

@@ -75,11 +75,35 @@ def issuing_credentials(request, company, *, endpoint, target_type='', target_id
     try:
         return resolve_credentials(company, signing=True), None
     except FiscalConfigError as exc:
-        audit_refusal(request, company, action='fiscal_issue_refused', reason='issuing_unavailable',
-                      endpoint=endpoint, detail=str(exc), target_type=target_type, target_id=target_id)
-        # `issuing_unavailable`: a stable code for clients that cannot parse the text (C3b, mobile contract).
-        return None, Response(
-            {'detail': str(exc), 'code': 'issuing_unavailable'}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        return None, config_refusal(request, company, exc, endpoint=endpoint, target_type=target_type,
+                                    target_id=target_id)
+
+
+def config_code(company, exc) -> str:
+    """
+    C3b: the stable code of a `FiscalConfigError` (mobile contract). `environment_unavailable` when the environment
+    itself cannot be decided (production chosen and not usable) — the same code the till answers — and
+    `issuing_unavailable` for anything else (issuing off, credentials or certificate not usable).
+    """
+    from . import fiscal_config
+    from .fiscal_services import FiscalEnvironmentUnavailable
+
+    if isinstance(exc, FiscalEnvironmentUnavailable):
+        return 'environment_unavailable'
+    if fiscal_config.fiscal_enabled():
+        try:
+            fiscal_config.resolve_environment(company)
+        except FiscalConfigError:
+            return 'environment_unavailable'
+    return 'issuing_unavailable'
+
+
+def config_refusal(request, company, exc, *, endpoint, target_type='', target_id=''):
+    """A `FiscalConfigError` as the 503 that refuses the act: its code, audited with the company. No secret."""
+    code = config_code(company, exc)
+    audit_refusal(request, company, action='fiscal_issue_refused', reason=code,
+                  endpoint=endpoint, detail=str(exc), target_type=target_type, target_id=target_id)
+    return Response({'detail': str(exc), 'code': code}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
 
 
 def provider_or_refusal(request, company, *, resolver, issuer_tax_id, endpoint, target_type, target_id,
@@ -369,6 +393,9 @@ class AdminOrderFiscalDocumentView(APIView):
                 return None, Response({'detail': str(exc), 'code': 'environment_unavailable'},
                                       status=status.HTTP_503_SERVICE_UNAVAILABLE)
 
+        # C3b: whether a console is there, sampled at THIS first check (see `issuing_still_running`).
+        had_console = fiscal_config._console_row() is not None
+
         # H-01: el interruptor y las credenciales, antes de reservar el número.
         credentials, refused = issuing_credentials(
             request, company, endpoint='order_fiscal_document', target_type='order', target_id=order.pk)
@@ -418,7 +445,8 @@ class AdminOrderFiscalDocumentView(APIView):
         # with what the screen said if it said something.
         confirmed = pinned if existing is None else expected
         try:
-            document, created = get_or_create_fiscal_document(order, expected_environment=confirmed)
+            document, created = get_or_create_fiscal_document(order, expected_environment=confirmed,
+                                                              had_console=had_console)
         except FiscalEnvironmentChanged as exc:
             # What the server operates now, read without a second audit entry; the exception's value otherwise.
             try:
@@ -471,12 +499,10 @@ class AdminOrderFiscalDocumentView(APIView):
                     credentials_environment=credentials.get('environment'),
                 )
             except FiscalConfigError as exc:
-                # C3b: an environment that cannot be decided while signing has its own code (never BETA instead).
-                code = 'environment_unavailable' if isinstance(exc, FiscalEnvironmentUnavailable) else 'issuing_unavailable'
-                return Response(
-                    {'detail': str(exc), 'code': code},
-                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
-                )
+                # C3b: an environment that cannot be decided while signing has its own code (never BETA instead),
+                # audited like every other refusal of «Emitir».
+                return config_refusal(request, company, exc, endpoint='order_fiscal_document',
+                                      target_type='order', target_id=order.pk)
             except FiscalError as exc:
                 # ERP-FISCAL-1E. Regla fiscal incumplida al firmar (p. ej. un
                 # descuadre de redondeo, VEN-02A): 400 de dominio, no 500.
@@ -592,28 +618,30 @@ class _AdminFiscalNoteView(APIView):
                 original, note_type=self.note_type, reason_code=reason_code,
                 reason_description=reason_description, request_key=request_key,
                 taxable_amount=taxable, tax_amount=tax,
+                # C3b + G6: numbered only in the environment its credentials were resolved and vetted for.
+                credentials_environment=credentials.get('environment'),
             )
         except FiscalIssuingStopped as exc:
             # C3b: paused or switched off, also between the first check and the number (read under the lock).
             audit_refusal(request, original.company, action='fiscal_issue_refused', reason=exc.code,
-                          endpoint='fiscal_note', target_type='fiscal_document', target_id=original.pk)
+                          endpoint=f'fiscal_note_{self.note_type}', target_type='fiscal_document', target_id=original.pk)
             return Response({'detail': str(exc), 'code': exc.code},
                             status=(status.HTTP_400_BAD_REQUEST if exc.code == 'issuing_paused'
                                     else status.HTTP_503_SERVICE_UNAVAILABLE))
         except FiscalEnvironmentChanged as exc:
             audit_refusal(request, original.company, action='fiscal_issue_refused', reason='environment_changed',
-                          endpoint='fiscal_note', detail=f'{exc.expected} -> {exc.current}',
+                          endpoint=f'fiscal_note_{self.note_type}', detail=f'{exc.expected} -> {exc.current}',
                           target_type='fiscal_document', target_id=original.pk)
             return Response({'detail': str(exc), 'code': 'environment_changed', 'environment': exc.current},
                             status=status.HTTP_409_CONFLICT)
         except FiscalEnvironmentUnavailable as exc:
-            return Response({'detail': str(exc), 'code': 'environment_unavailable'},
-                            status=status.HTTP_503_SERVICE_UNAVAILABLE)
+            return config_refusal(request, original.company, exc, endpoint=f'fiscal_note_{self.note_type}',
+                                  target_type='fiscal_document', target_id=original.pk)
         except FiscalError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         except FiscalConfigError as exc:
-            return Response(
-                {'detail': str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+            return config_refusal(request, original.company, exc, endpoint=f'fiscal_note_{self.note_type}',
+                                  target_type='fiscal_document', target_id=original.pk)
 
         if created:
             AdminAuditLog.log(
@@ -637,9 +665,8 @@ class _AdminFiscalNoteView(APIView):
                     cert_pem=credentials['cert_pem'],
                     credentials_environment=credentials.get('environment'))
             except FiscalConfigError as exc:
-                return Response(
-                    {'detail': str(exc)},
-                    status=status.HTTP_503_SERVICE_UNAVAILABLE)
+                return config_refusal(request, note.company, exc, endpoint=f'fiscal_note_{self.note_type}',
+                                      target_type='fiscal_document', target_id=note.pk)
             except FiscalError as exc:
                 return Response(
                     {'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)

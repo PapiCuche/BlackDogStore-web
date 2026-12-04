@@ -1580,6 +1580,7 @@ def create_pos_sale(
     # C3b: the SUNAT environment this charge is pinned to, decided once below and the only one its document
     # may be issued in. None for a sale without a fiscal receipt.
     pinned_environment = None
+    had_console = None
     if receipt_type is not None:
         from .tenancy import has_capability
         if receipt_type not in ('sales_note', *Order.ReceiptType.values):
@@ -1607,22 +1608,23 @@ def create_pos_sale(
                     # names no secret by construction.
                     raise PosEnvironmentUnavailable(str(exc)) from None
 
-            # C3b: the environment on both sides of the credential check. The issuer checks run for the
-            # environment that is then pinned; a switch while they ran is the same 409 as any other.
-            before_credentials = environment_now()
+            # C3b: whether a console is there, sampled at THIS first check: a console revoked between here and the
+            # number (with issuing off in the settings) stops the sale (`issuing_still_running`).
+            had_console = fiscal_config._console_row() is not None
             # FISCAL-PROD-02 (revisión de #176): también las credenciales y el par
             # de firma, ANTES de crear la venta y su correlativo. Con la emisión
             # encendida pero sin poder firmar, la caja gastaba un número que nadie
             # podría firmar después.
             try:
-                resolve_credentials(company, signing=True)
+                credentials = fiscal_config.resolve_credentials(company, signing=True)
             except FiscalConfigError as exc:
+                environment_now()                 # production chosen and not usable: its own code
                 raise PosValidationError(str(exc)) from None
-            # C3: the environment the cashier was shown. A difference is a 409 before
-            # anything is written, like a price that changed.
-            current = environment_now()
-            if current != before_credentials:
-                raise PosEnvironmentChanged(before_credentials, current)
+            # C3b + G6: PINNED to the environment the credentials were resolved and vetted for (ONE read,
+            # `credentials['environment']`), like «Emitir»; a credentials double without the mark reads it once.
+            # The environment the cashier was shown is compared with it: a difference is a 409 before anything is
+            # written, like a price that changed.
+            current = credentials.get('environment') or environment_now()
             if expected_environment in (None, ''):
                 # C3b, owner decision 2026-11-30: every NEW fiscal receipt says which environment it was shown
                 # in, BETA too. A till that does not say it (an old tab, the mobile POS v1) issues nothing: its
@@ -1764,7 +1766,8 @@ def create_pos_sale(
             get_or_create_fiscal_document,
         )
         try:
-            document, _ = get_or_create_fiscal_document(order, expected_environment=pinned_environment)
+            document, _ = get_or_create_fiscal_document(order, expected_environment=pinned_environment,
+                                                        had_console=had_console)
         except FiscalEnvironmentChanged as exc:
             raise PosEnvironmentChanged(exc.expected, exc.current) from None
         except FiscalEnvironmentUnavailable as exc:

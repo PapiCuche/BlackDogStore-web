@@ -766,7 +766,8 @@ class OneEnvironmentFromResolvingToSigningTest(_NoNetwork):
 
         from store import fiscal_summary_views, fiscal_views, fiscal_void_views
 
-        for module, calls in ((fiscal_views, 2), (fiscal_summary_views, 1), (fiscal_void_views, 1)):
+        # fiscal_views: «Emitir» and note signing, plus the note's numbering (C3b, #476).
+        for module, calls in ((fiscal_views, 3), (fiscal_summary_views, 1), (fiscal_void_views, 1)):
             with self.subTest(module=module.__name__):
                 self.assertEqual(inspect.getsource(module).count("credentials_environment="), calls)
 

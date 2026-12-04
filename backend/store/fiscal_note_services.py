@@ -96,7 +96,8 @@ def create_fiscal_note(original: FiscalDocument, *, note_type: str,
                        reason_code: str, reason_description: str,
                        request_key: str = '',
                        taxable_amount: Decimal | None = None,
-                       tax_amount: Decimal | None = None) -> tuple[FiscalDocument, bool]:
+                       tax_amount: Decimal | None = None,
+                       credentials_environment: str | None = None) -> tuple[FiscalDocument, bool]:
     """
     Crea (sin firmar) una nota sobre `original`. Idempotente por `request_key`.
 
@@ -151,15 +152,29 @@ def create_fiscal_note(original: FiscalDocument, *, note_type: str,
         total = taxable + tax
 
     from . import fiscal_config
-    from .fiscal_services import FiscalIssuingStopped, _environment_still, issuing_still_running
+    from .fiscal_services import (
+        FiscalEnvironmentChanged, FiscalEnvironmentUnavailable, FiscalIssuingStopped, _environment_still,
+        issuing_still_running,
+    )
 
     # C3: en pausa no nace ninguna nota nueva. Antes de la serie y del número (y otra vez bajo el candado).
     if fiscal_config.new_documents_paused():
         raise FiscalIssuingStopped(fiscal_config.PAUSED, code='issuing_paused')
     had_console = fiscal_config._console_row() is not None
-    series = fiscal_config.resolve_note_series(
-        original.company, branch=original.order.fulfillment_branch,
-        note_type=note_type, original_type=original.document_type)
+    try:
+        series = fiscal_config.resolve_note_series(
+            original.company, branch=original.order.fulfillment_branch,
+            note_type=note_type, original_type=original.document_type)
+    except fiscal_config.FiscalConfigError as exc:
+        try:
+            fiscal_config.resolve_environment(original.company)
+        except fiscal_config.FiscalConfigError:
+            raise FiscalEnvironmentUnavailable(str(exc)) from None     # C3b: its own code, never BETA instead
+        raise
+    if credentials_environment and credentials_environment != series.environment:
+        # C3b + G6: the credentials were resolved and vetted for another environment than the series the note would
+        # be numbered in. Refused before the number: none is spent.
+        raise FiscalEnvironmentChanged(credentials_environment, series.environment)
     if series.environment != original.environment:
         # C3: una nota modifica un comprobante DE SU AMBIENTE. Una nota de producción
         # sobre una factura de BETA citaría un número que SUNAT no conoce.

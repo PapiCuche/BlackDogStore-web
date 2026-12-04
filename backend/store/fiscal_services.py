@@ -658,8 +658,8 @@ def _refuse_external_receipt(order: Order) -> None:
             f'Si ese registro es un error, anúlalo con su motivo antes de emitir otro.')
 
 
-def get_or_create_fiscal_document(order: Order, *, expected_environment: str | None
-                                  ) -> tuple[FiscalDocument, bool]:
+def get_or_create_fiscal_document(order: Order, *, expected_environment: str | None,
+                                  had_console: bool | None = None) -> tuple[FiscalDocument, bool]:
     """
     El comprobante de esta venta, creándolo si no existe. IDEMPOTENTE.
 
@@ -728,7 +728,9 @@ def get_or_create_fiscal_document(order: Order, *, expected_environment: str | N
 
     if _console.new_documents_paused():
         raise FiscalIssuingStopped(_console.PAUSED, code='issuing_paused')
-    had_console = _console._console_row() is not None
+    if had_console is None:
+        # The caller did not sample it at its own first check (the till and «Emitir» do): sampled here.
+        had_console = _console._console_row() is not None
 
     # LA SERIE LA ELIGE UN RESOLVER, no `order_by('pk').first()`.
     #

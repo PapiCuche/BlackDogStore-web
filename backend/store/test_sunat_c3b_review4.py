@@ -29,9 +29,12 @@ def _accepted_original(test):
     """A BETA invoice of the sale, accepted (as SUNAT would answer), and a BETA credit-note series."""
     FiscalSeries.objects.create(company=test.company, document_type=FiscalDocumentType.CREDIT_NOTE, series='FN01',
                                 environment=FiscalEnvironment.BETA)
+    from store.fiscal_services import sign_fiscal_document
+
     original, _ = get_or_create_fiscal_document(test.order(), expected_environment=FiscalEnvironment.BETA)
-    FiscalDocument.objects.filter(pk=original.pk).update(status=FiscalDocumentStatus.ACCEPTED,
-                                                         signed_xml='<Invoice/>')
+    credentials = fiscal_config.resolve_credentials(test.company, signing=True)
+    original = sign_fiscal_document(original, key_pem=credentials['key_pem'], cert_pem=credentials['cert_pem'])
+    FiscalDocument.objects.filter(pk=original.pk).update(status=FiscalDocumentStatus.ACCEPTED)
     original.refresh_from_db()
     return original
 

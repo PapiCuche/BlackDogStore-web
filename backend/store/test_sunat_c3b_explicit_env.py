@@ -324,11 +324,17 @@ class IssuingAPaidOrderIsExplicitTest(_IssueBase):
         self.assertEqual(self.numbers(), [('beta', 501)])
 
     def test_issuing_that_cannot_run_has_a_stable_code(self):
-        self.production_series()
-        self.go_live('production')
+        from unittest import mock
+
+        from store import fiscal_config
+
+        self.go_live('beta')
         order = self.order()
-        with override_settings(FISCAL_PRODUCTION_ENABLED=False):
-            response = self.issue(order, expected_environment='production', confirm_real_emission=True)
+        with override_settings(FISCAL_ENABLED=False), \
+                mock.patch('store.fiscal_views.resolve_credentials',
+                           side_effect=fiscal_config.FiscalConfigError('La emisión electrónica no está habilitada.')), \
+                mock.patch('store.fiscal_config.fiscal_enabled', return_value=False):
+            response = self.issue(order, expected_environment='beta')
         self.assertEqual((response.status_code, response.data['code']), (503, 'issuing_unavailable'))
         self.assertFalse(FiscalDocument.objects.exists())
 
