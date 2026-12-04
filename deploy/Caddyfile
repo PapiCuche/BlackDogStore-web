@@ -183,6 +183,18 @@
 			}
 		}
 
+		@limit_fiscal_review path_regexp ^/api/admin/fiscal-documents/[0-9]+/administrative-reviews/?$
+		handle @limit_fiscal_review {
+			import too_large fiscal_review 16777216
+			request_body {
+				max_size 16MiB
+			}
+			reverse_proxy backend:8000 {
+				header_up X-Forwarded-For {client_ip}
+				header_up X-Forwarded-Host {host}
+			}
+		}
+
 		# El resto de la API. Además del tope, Caddy LEE EL CUERPO ENTERO antes
 		# de pasar la petición (SLOW-BODY): Django atiende con ocho hilos, y un
 		# cuerpo que llega a cuentagotas ocuparía uno mientras dure. Con nueve

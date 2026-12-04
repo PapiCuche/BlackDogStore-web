@@ -9,6 +9,7 @@ number, and the production preflight stays NO-GO.
 
 No test here talks to SUNAT: every provider is a fake.
 """
+import atexit
 import shutil
 import tempfile
 from decimal import Decimal
@@ -41,16 +42,14 @@ KEY, CERT = self_signed_pem(RUC)
 ON = dict(FISCAL_ENABLED=True, FISCAL_SOL_RUC=RUC, FISCAL_SOL_USER='MODDATOS', FISCAL_SOL_PASSWORD='moddatos',
           FISCAL_CERT_PEM=CERT.decode(), FISCAL_KEY_PEM=KEY.decode())
 _ROOT = tempfile.mkdtemp(prefix='rev1033-')
+# Only the creating process removes it: `--parallel` workers share it (test_parallel_tempdir_guard).
+atexit.register(shutil.rmtree, _ROOT, True)
 STORAGE = dict(EVIDENCE_STORAGE_BACKEND='filesystem', EVIDENCE_STORAGE_ROOT=_ROOT)
 
 PDF = b'%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n'
 PNG = b'\x89PNG\r\n\x1a\n' + b'\x00' * 32
 
 User = get_user_model()
-
-
-def tearDownModule():
-    shutil.rmtree(_ROOT, ignore_errors=True)
 
 
 @override_settings(**ON, **STORAGE)
@@ -496,6 +495,21 @@ class TheEvidenceIsPrivateTest(_Base):
                                                                      'fiscal', str(document.pk)))
                   for name in names]
         self.assertEqual(stored, [])
+
+
+class TheUploadRouteHasItsOwnTierTest(SimpleTestCase):
+    """Three evidence files of 5 MB do not fit the 1 MB default: the route has its own tier (and the proxy too)."""
+
+    def test_three_full_files_fit_and_the_rest_of_the_api_keeps_the_default(self):
+        from store import fiscal_review_services as svc
+        from store import request_limits
+
+        limit = request_limits.limit_for('/api/admin/fiscal-documents/7/administrative-reviews/')
+        self.assertGreater(limit, svc.MAX_EVIDENCE_FILES * svc.evidence_max_bytes())
+        self.assertEqual(request_limits.limit_for('/api/admin/fiscal-documents/7/submit/'),
+                         request_limits.default_max_bytes())
+        self.assertEqual(request_limits.limit_for('/api/admin/fiscal-documents/7/administrative-reviews/evidence/1/'),
+                         request_limits.default_max_bytes())
 
 
 class TheMigrationTest(SimpleTestCase):

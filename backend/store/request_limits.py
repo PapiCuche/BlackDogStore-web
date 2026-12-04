@@ -60,13 +60,16 @@ class Tier:
 
 def tiers() -> tuple:
     """The routes that take more — or less — than the default, in proxy order."""
-    from . import evidence_images, import_media, storefront_media, xlsx_reader
+    from . import evidence_images, fiscal_review_services, import_media, storefront_media, xlsx_reader
 
     image = storefront_media.max_upload_bytes() + MULTIPART_SLACK
     evidence = evidence_images.max_upload_bytes() + MULTIPART_SLACK
     workbook = xlsx_reader.MAX_UPLOAD_BYTES + MULTIPART_SLACK
     # A product import carries the workbook and its images in ONE request.
     bulk = xlsx_reader.MAX_UPLOAD_BYTES + import_media.max_total_bytes() + MULTIPART_SLACK
+    # SUNAT 1033: an administrative review carries up to three evidence files in ONE request.
+    fiscal_review = (fiscal_review_services.MAX_EVIDENCE_FILES * fiscal_review_services.evidence_max_bytes()
+                     + MULTIPART_SLACK)
     return (
         Tier('payment_notification',
              r'^/api/payments/(izipay|micuentaweb)/notification/?$',
@@ -86,6 +89,9 @@ def tiers() -> tuple:
         Tier('product_import',
              r'^/api/admin/products/import/preview/?$',
              bulk),
+        Tier('fiscal_review',
+             r'^/api/admin/fiscal-documents/[0-9]+/administrative-reviews/?$',
+             fiscal_review),
     )
 
 
