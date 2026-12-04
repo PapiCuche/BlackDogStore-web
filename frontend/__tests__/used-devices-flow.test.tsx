@@ -5,7 +5,9 @@ import {
 } from '@/app/admin/components/UnitPhotoManager';
 import { fetchWithAuth } from '@/app/lib/auth';
 import type { UnitPhoto } from '@/app/lib/stock-units';
-import { UNIT_PHOTO_MAX_EDGE, fittedSize, prepareUnitPhoto } from '@/app/lib/unit-photo-prepare';
+import {
+  UNIT_PHOTO_MAX_EDGE, fittedSize, outputType, prepareUnitPhoto, usesTransparency,
+} from '@/app/lib/unit-photo-prepare';
 
 import { reply } from './support/device-commerce-fixtures';
 
@@ -88,6 +90,13 @@ describe('subir desde el teléfono', () => {
     expect(((writes[0].body as FormData).get('file') as File).name).toBe('bien.jpg');
     expect(screen.getByRole('status')).toHaveTextContent('Se subieron 1 de 2 fotos');
     expect(screen.getByRole('alert')).toHaveTextContent('raro.jpg: Sube la imagen en PNG, JPEG o WebP.');
+    // Retrying sends ONLY the refused file again: the one that went up is never uploaded twice.
+    expect(screen.getByRole('button', { name: 'Subir foto' })).toBeEnabled();
+    expect((screen.getByLabelText('Tomar foto') as HTMLInputElement).value).toBe('');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Subir foto' })); });
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(((writes[1].body as FormData).get('file') as File).name).toBe('raro.jpg');
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });
 
@@ -104,6 +113,8 @@ describe('la guía de fotos recomendadas', () => {
     expect(screen.getByLabelText('Texto alternativo')).toHaveValue('Accesorios incluidos');
     expect(guide).toHaveTextContent('Tapa la etiqueta de la caja');
     expect(guide).toHaveTextContent('no va aquí: estas fotos son públicas');
+    expect(guide).toHaveTextContent('después pulsa «Subir foto»');
+    expect(screen.getByRole('status')).toHaveTextContent('pulsa «Subir foto»');
     // Never a gate: the upload button does not ask for the guide.
     fireEvent.change(screen.getByLabelText('Nueva foto'), { target: { files: [jpeg('x.jpg')] } });
     expect(screen.getByRole('button', { name: 'Subir foto' })).toBeEnabled();
@@ -159,6 +170,13 @@ describe('preparar una foto grande en el teléfono', () => {
     expect(fittedSize(8064, 6048)).toEqual({ width: UNIT_PHOTO_MAX_EDGE, height: 1800 });
     expect(fittedSize(3000, 4000)).toEqual({ width: 1800, height: UNIT_PHOTO_MAX_EDGE });
     expect(fittedSize(1200, 900)).toEqual({ width: 1200, height: 900 });
+  });
+
+  it('sale en JPEG salvo que de verdad use transparencia', () => {
+    expect(usesTransparency([10, 20, 30, 255, 1, 2, 3, 255])).toBe(false);
+    expect(usesTransparency([10, 20, 30, 255, 1, 2, 3, 0])).toBe(true);
+    expect(outputType(false)).toEqual({ type: 'image/jpeg', extension: 'jpg' });
+    expect(outputType(true)).toEqual({ type: 'image/png', extension: 'png' });
   });
 
   it('lo que no puede dibujar lo deja igual: el servidor responde por él', async () => {

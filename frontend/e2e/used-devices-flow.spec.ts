@@ -2,7 +2,7 @@ import { expect, test, type BrowserContext } from "@playwright/test";
 import { usedEntry } from "./used-units-support";
 import {
   BASE_URL, MODEL, PHONE, api, bytes, expectNoPageOverflow, generarImagenes, limpiarSeminuevos, login, pageOf, publicId,
-  sembrarSeminuevos, served, upload, type Pictures, type UsedSeed,
+  recordUploads, sembrarSeminuevos, sentUploads, served, upload, type Pictures, type UsedSeed,
 } from "./used-devices-flow-support";
 
 /**
@@ -162,6 +162,7 @@ test("4 · el recorrido en el teléfono: evaluar, fotografiar, corregir, precio,
   const walk = seed.units.walk;
   const jefe = await as(browser, "jefe", PHONE);
   const page = await pageOf(jefe, errors, "jefe");
+  await recordUploads(page);
   await page.goto("/admin/inventory/used", { waitUntil: "domcontentloaded" });
   await expect(usedEntry(page, walk.serial)).toBeVisible({ timeout: 60_000 });
   await expectNoPageOverflow(page, "Seminuevos, 390 px");
@@ -192,9 +193,18 @@ test("4 · el recorrido en el teléfono: evaluar, fotografiar, corregir, precio,
   await manager.getByLabel("Texto alternativo").fill("");
   await manager.getByLabel("Nueva foto").setInputFiles([
     jpeg("reverso.jpg", pictures.photos[1]), jpeg("otro.jpg", pictures.wrong), jpeg("grande.jpg", pictures.large)]);
+  // Review N5: what LEAVES the phone for the 3200 × 2400 photo is already at most 2400 px. Read from the very Blob the
+  // page hands to the upload request (`recordUploads`): the browsers do not expose a multipart file body to the test.
   await manager.getByRole("button", { name: "Subir 3 fotos" }).click();
   await expect(manager.getByRole("status")).toContainText("Se subieron 3 de 3 fotos");
   await expect(manager.getByTestId("unit-photo")).toHaveCount(4);
+  await expect.poll(async () => (await sentUploads(page)).filter((sent) => sent.width !== undefined).length).toBe(4);
+  const sent = await sentUploads(page);
+  const large = sent.find((upload) => upload.name.startsWith("grande"));
+  expect(large, `subidas vistas: ${JSON.stringify(sent)}`).toBeTruthy();
+  expect([large!.type, Math.max(large!.width!, large!.height!)]).toEqual(["image/jpeg", 2400]);
+  expect(large!.width! / large!.height!).toBeCloseTo(3200 / 2400, 2);
+  expect(sent.filter((upload) => upload.name.startsWith("reverso")).map((upload) => upload.width)).toEqual([1200]);
 
   // The wrong photo (the 3rd) is identified and deleted; the 4th becomes the cameras shot by its side and text.
   await manager.getByRole("button", { name: "Eliminar foto 3 (Posterior)" }).click();

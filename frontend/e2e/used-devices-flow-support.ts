@@ -325,3 +325,36 @@ export async function expectNoPageOverflow(page: Page, where: string) {
 
 /** El identificador público de un archivo de la tienda (los 32 caracteres finales de su dirección). */
 export const publicId = (url: string) => url.replace(/\/$/, "").slice(-32);
+
+export type SentUpload = { name: string; type: string; size: number; width?: number; height?: number };
+
+/**
+ * Records every file the page appends as `file` to a FormData — exactly what the upload request carries — with its
+ * decoded width and height. Installed before the page loads.
+ */
+export async function recordUploads(page: Page) {
+  await page.addInitScript(() => {
+    const seen: SentUploadInPage[] = [];
+    type SentUploadInPage = { name: string; type: string; size: number; width?: number; height?: number };
+    (window as unknown as { __unitUploads: SentUploadInPage[] }).__unitUploads = seen;
+    const append = FormData.prototype.append;
+    FormData.prototype.append = function (this: FormData, ...args: unknown[]) {
+      const [name, value] = args;
+      if (name === "file" && value instanceof Blob) {
+        const entry: SentUploadInPage = { name: (value as File).name ?? "", type: value.type, size: value.size };
+        seen.push(entry);
+        createImageBitmap(value).then((bitmap) => {
+          entry.width = bitmap.width;
+          entry.height = bitmap.height;
+          bitmap.close();
+        }, () => { entry.width = -1; entry.height = -1; });
+      }
+      return (append as (...rest: unknown[]) => void).apply(this, args);
+    } as typeof FormData.prototype.append;
+  });
+}
+
+export async function sentUploads(page: Page): Promise<SentUpload[]> {
+  return page.evaluate(() => [...((window as unknown as { __unitUploads?: SentUpload[] }).__unitUploads ?? [])]
+    .map((entry) => ({ ...entry })));
+}

@@ -140,7 +140,10 @@ export function UnitPhotoManager({
     if (cameraInput.current) cameraInput.current.value = "";
   }
 
-  /** Each chosen file in turn, with the same side and text; one refused file does not stop the others. */
+  /**
+   * Each chosen file in turn, with the same side and text; one refused file does not stop the others. Afterwards only
+   * the REFUSED files stay chosen (review I1): «Subir» again retries them, never re-sends one that went up.
+   */
   async function upload() {
     if (files.length === 0) return;
     if (view === "defect" && !defectNote.trim()) {
@@ -151,6 +154,7 @@ export function UnitPhotoManager({
     setError(null);
     setNotice(null);
     const refused: string[] = [];
+    const failed: File[] = [];
     let sent = 0;
     for (const [index, chosen] of files.entries()) {
       if (files.length > 1) setProgress(`Subiendo ${index + 1} de ${files.length}…`);
@@ -159,6 +163,7 @@ export function UnitPhotoManager({
         onChange(await uploadUnitPhoto(unitId, ready, { view, defectNote: defectNote.trim(), altText: alt.trim() }));
         sent += 1;
       } catch (err) {
+        failed.push(chosen);
         refused.push(files.length > 1 ? `${chosen.name}: ${message(err, "No se pudo subir la foto.")}` : message(err, "No se pudo subir la foto."));
       }
     }
@@ -169,9 +174,11 @@ export function UnitPhotoManager({
         ? `Se subieron ${sent} de ${files.length} fotos. No se muestran en la tienda hasta que se confirme que son de este equipo.`
         : "Foto subida. No se muestra en la tienda hasta que se confirme que es de este equipo.");
     }
-    if (refused.length > 0) setError(refused.join(" · "));
-    if (refused.length === 0) {
-      clearChosen();
+    clearChosen();
+    if (failed.length > 0) {
+      setFiles(failed);
+      setError(`${refused.join(" · ")}${failed.length > 1 ? " Quedan elegidas las rechazadas." : ""}`);
+    } else {
       setAlt("");
       setDefectNote("");
     }
@@ -181,7 +188,7 @@ export function UnitPhotoManager({
     setView(shot.view);
     setAlt(shot.alt);
     if (shot.view !== "defect") setDefectNote("");
-    setNotice(`Preparada: ${shot.label}. Toma la foto o elígela.`);
+    setNotice(`Preparada: ${shot.label}. Toma la foto (o elígela) y pulsa «Subir foto».`);
     setError(null);
     cameraInput.current?.click();
   }
@@ -368,7 +375,7 @@ export function UnitPhotoManager({
             Fotos recomendadas ({taken} de {RECOMMENDED_UNIT_PHOTOS.length}) · guía opcional
           </summary>
           <p className="mt-1.5 text-muted">
-            Toca «Preparar» y toma la foto: se sube con su lado y su texto. Nada de esto es obligatorio. La evidencia
+            «Preparar» deja elegidos el lado y el texto de la toma y abre la cámara; después pulsa «Subir foto». Nada de esto es obligatorio. La evidencia
             de la inspección (diagnóstico, capturas de Ajustes) no va aquí: estas fotos son públicas.
           </p>
           <ol className="mt-1.5 space-y-1.5">
