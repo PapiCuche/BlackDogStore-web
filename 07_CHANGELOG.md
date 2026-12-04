@@ -3,6 +3,12 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-04 — Ops: R18 `c1f76641` desplegada en prod-02
+
+**Ops**
+- «GO despliegue c1f7664 prod-02»: despliegue 04:09–04:12 (Lima) `D_DONE fails=0`; migraciones 0200 y 0201; R18POST
+  `fails=0`. SUNAT C3b, G5 y G6-1 en producción con SUNAT producción y G6 apagados.
+
 ## 2026-12-04 — Docs: auditoría de seminuevos (USED-DEVICES-FLOW)
 
 **Docs**
