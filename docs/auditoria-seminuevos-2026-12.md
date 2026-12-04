@@ -1,8 +1,8 @@
 # Auditoría de seminuevos — 2026-12 (USED-DEVICES-FLOW)
 
 El código citado como «corregido» es el del PR #486 (`feat/used-devices-flow`), **fusionado en `master` con el merge
-`a91951cf` y SIN DESPLEGAR**: necesita su propio release y su GO. Fuera de R18 (congelada en `c1f76641`). Verificado en código,
-migraciones y pruebas; las líneas citadas son las de #486.
+`a91951cf` y SIN DESPLEGAR**: necesita su propio release y su GO. Fuera de R18 (congelada en `c1f76641`). Verificado en
+código, migraciones y pruebas; las líneas citadas son las de master `a91951cf`.
 
 Clasificación: **IMPLEMENTADO** · **PARCIAL** · **PENDIENTE** · **PROPUESTA** · **BLOCKED**.
 
@@ -15,34 +15,34 @@ Clasificación: **IMPLEMENTADO** · **PARCIAL** · **PENDIENTE** · **PROPUESTA*
   nota de defecto de una foto, «Detalles para el comprador», «Defectos», «Accesorios») aceptaban el IMEI completo o
   la serie del equipo, que la tienda publicaba tal cual. Ahora se rechazan con `private_identifier` (§3): números de
   14–16 dígitos con forma de IMEI (también con separadores, espacios invisibles o dígitos de ancho completo) y partes
-  del IMEI (7+ dígitos) o de la serie (6+ caracteres) del propio equipo. Los textos anteriores a la regla se listan
+  del IMEI (7+ dígitos seguidos) o de la serie (6+ caracteres seguidos con al menos un dígito) del propio equipo. Los textos anteriores a la regla se listan
   con `check_unit_public_texts` (sólo lectura, sólo ids).
 - Flujo del personal en el teléfono **mejorado** (§5): cámara (`capture`), varias fotos a la vez, reducción en el
   teléfono de fotos grandes, «Cambiar lado» de una foto equivocada y una guía opcional de fotos recomendadas.
 - E2E nueva en Chromium y WebKit con su propio flujo de CI (§6).
 - Plantillas: cubren lo que el personal llena; huecos documentados, **sin cambios de formato** (§7).
 
-## 2. Ficha por equipo (`StockUnit`, `backend/store/models.py:12184`)
+## 2. Ficha por equipo (`StockUnit`, `backend/store/models.py:12315`)
 
 | Dato | Estado | Dónde |
 |---|---|---|
-| IMEI / IMEI 2 | IMPLEMENTADO — únicos por empresa salvo anulados | `models.py:12246-12247`, restricciones en `Meta` |
-| Número de serie | IMPLEMENTADO — opcional si la variante lleva IMEI y trae uno válido (SERIAL-OPTIONAL-01) | `models.py:12245`; `stock_unit_services.py` (`clean_unit`) |
+| IMEI / IMEI 2 | IMPLEMENTADO — únicos por empresa salvo anulados | `models.py:12377-12378`, restricciones en `Meta` |
+| Número de serie | IMPLEMENTADO — opcional si la variante lleva IMEI y trae uno válido (SERIAL-OPTIONAL-01) | `models.py:12376`; `stock_unit_services.py` (`clean_unit`) |
 | Modelo / variante | IMPLEMENTADO — `product` es la variante (modelo + opciones), línea `used` | `models.py` `StockUnit.product`; `device_catalog.set_variant` |
-| Capacidad, color, región | IMPLEMENTADO — opciones de la variante por rol (región = procedencia) | `models.py:1037` (roles); `device_catalog.resolve_variant_spec` |
-| Salud de batería | IMPLEMENTADO — 0–100 o vacío («no informado») | `models.py:12285`, restricción `battery_health <= 100` |
-| Grado estético | IMPLEMENTADO — escala propia de cada empresa | `models.py:12288`, `CosmeticGrade` `models.py:13615` |
-| Estado funcional | IMPLEMENTADO — `full` / `with_faults`; «con fallas» exige «Defectos» | `models.py:12338`; `stock_unit_services.refuse_undescribed_faults` |
-| Defectos | IMPLEMENTADO — texto público (500) | `models.py:12342` |
+| Capacidad, color, región | IMPLEMENTADO — opciones de la variante por rol (región = procedencia) | `VariantAttribute.ROLE_*` (`models.py:13297`); `device_catalog.resolve_variant_spec` |
+| Salud de batería | IMPLEMENTADO — 0–100 o vacío («no informado») | `models.py:12416`, restricción `battery_health <= 100` |
+| Grado estético | IMPLEMENTADO — escala propia de cada empresa | `models.py:12419`, `CosmeticGrade` `models.py:13746` |
+| Estado funcional | IMPLEMENTADO — `full` / `with_faults`; «con fallas» exige «Defectos» | `models.py:12469`; `stock_unit_services.refuse_undescribed_faults` |
+| Defectos | IMPLEMENTADO — texto público (500) | `models.py:12473` |
 | Reparaciones / piezas reemplazadas | **PENDIENTE** — no hay campo; hoy sólo cabe en «Defectos» o en notas internas | — |
-| Accesorios | IMPLEMENTADO — texto público (300) | `models.py:12344` |
-| Precio individual | IMPLEMENTADO — `sale_price` propio, sin precio de respaldo; sólo `products.manage` | `models.py:12295`; `stock_unit_views.py:577` |
-| Garantía | IMPLEMENTADO — días propios, si no la de la empresa, si no su política; `products.manage` | `models.py:12336`; `stock_unit_views.py:585`; `device_catalog.public_unit` |
-| Inspección | IMPLEMENTADO — `pending/approved/rejected`, nota, quién y cuándo; `inventory.units.inspect` | `models.py:12320`; `used_unit_services.py:231`; `stock_unit_views.py:647` |
+| Accesorios | IMPLEMENTADO — texto público (300) | `models.py:12475` |
+| Precio individual | IMPLEMENTADO — `sale_price` propio, sin precio de respaldo; sólo `products.manage` | `models.py:12426`; `stock_unit_views.py:577` |
+| Garantía | IMPLEMENTADO — días propios, si no la de la empresa, si no su política; `products.manage` | `models.py:12467`; `stock_unit_views.py:585`; `device_catalog.public_unit` |
+| Inspección | IMPLEMENTADO — `pending/approved/rejected`, nota, quién y cuándo; `inventory.units.inspect` | `models.py:12451`; `used_unit_services.py:231`; `stock_unit_views.py:647` |
 | Evaluación técnica detallada (checklist de pruebas) | **PARCIAL** — sólo estado funcional + defectos + batería + grado; no hay lista de pruebas (Face ID, cámaras, altavoces…) | — |
 | Evidencia privada de la inspección | **PENDIENTE** — el almacén privado de evidencias es de órdenes de reparación (`RepairEvidence`), no de equipos | `evidence_services.py` |
-| Fotos propias | IMPLEMENTADO — `UnitPhoto`, máx. 12, lado, principal, orden, atestación | `models.py:13640`; `unit_media.py` |
-| Publicación | IMPLEMENTADO — por equipo, `products.manage`; restricción de BD «publicado ⇒ inspección aprobada» | `used_unit_services.py:276`; `models.py:12411` |
+| Fotos propias | IMPLEMENTADO — `UnitPhoto`, máx. 12, lado, principal, orden, atestación | `models.py:13771`; `unit_media.py` |
+| Publicación | IMPLEMENTADO — por equipo, `inventory.adjust` + `products.manage`; restricción de BD «publicado ⇒ inspección aprobada» | `used_unit_services.py:276`; `models.py:12541-12542` |
 | Disponibilidad en caja | IMPLEMENTADO — exige inspección aprobada y precio propio > 0; la publicación no se pide | `used_unit_services.py:127` (`sale_refusal`), `:199` (`till_refusal`) |
 | Disponibilidad en la tienda | IMPLEMENTADO — `web_ready_q`: precio > 0, aprobada, publicada, ≥ 1 foto pública; se lee al consultar | `used_unit_services.py:103`; `device_catalog.py:1344` |
 | Reinspección tras devolución | IMPLEMENTADO — vuelve a pendiente y despublicado | `used_unit_services.py:306` |
@@ -52,11 +52,11 @@ Clasificación: **IMPLEMENTADO** · **PARCIAL** · **PENDIENTE** · **PROPUESTA*
 | Regla | Estado | Dónde / prueba |
 |---|---|---|
 | Las fotos de referencia del modelo nunca se mezclan con las del equipo en la página pública | IMPLEMENTADO — la línea seminueva sólo pasa `chosen.photos` a la galería (`source="device"`); la API pública sólo da `unit_media.public_photos` | `frontend/app/components/v4/ModelConfiguratorV4.tsx:523-537`; `device_catalog.py:1425`; `test_unit_photos` («a used variant never shows its catalogue picture») |
-| Sólo fotos confirmadas («Confirmo que esta foto es de este equipo exacto») y verificadas son públicas | IMPLEMENTADO | `unit_media.py:93` (`public_photos_q`), `:500` (`attest`) |
+| Sólo fotos confirmadas («Confirmo que esta foto es de este equipo exacto») y verificadas son públicas | IMPLEMENTADO | `unit_media.py:93` (`public_photos_q`), `:503` (`attest`) |
 | El público nunca ve el IMEI completo ni la serie | IMPLEMENTADO — `imei_hint` = últimos 4; la serie no sale | `device_catalog.py:1314`, `:1444`; E2E paso 4 |
-| Textos públicos sin IMEI/serie | **CORREGIDO en #486** (era hueco) — número largo de cualquier equipo (14–16 dígitos; agrupado sólo si un grupo tiene 6+ dígitos o pasa Luhn, así las listas de precios, capacidades, fechas y teléfonos pasan) o parte del propio equipo (7 dígitos del IMEI / 6 caracteres de la serie: umbrales por omisión, D-USED-6); al editar sólo se comprueba lo que cambia; `check_unit_public_texts` lista por id los textos ya guardados | `backend/store/unit_privacy.py`; `stock_unit_services.refuse_private_identifiers`; `unit_media._refuse_private`; `management/commands/check_unit_public_texts.py` |
+| Textos públicos sin IMEI/serie | **CORREGIDO en #486** (era hueco) — número largo de cualquier equipo (14–16 dígitos seguidos, o en 2–4 grupos sólo si un grupo tiene 6+ dígitos o son exactamente 15 y pasan Luhn; así las listas de precios, capacidades, fechas y teléfonos pasan) o parte del propio equipo (7 dígitos seguidos del IMEI / 6 caracteres seguidos de la serie con al menos un dígito: umbrales por omisión, D-USED-6); al editar sólo se comprueba lo que cambia; `check_unit_public_texts` lista por id los textos ya guardados | `backend/store/unit_privacy.py`; `stock_unit_services.refuse_private_identifiers`; `unit_media._refuse_private`; `management/commands/check_unit_public_texts.py` |
 | EXIF (GPS, cámara, serie de la cámara) eliminado al subir | IMPLEMENTADO — se vuelve a codificar desde los píxeles; se aplica antes la orientación EXIF | `storefront_media.py:128-155`; `test_used_devices_flow.HostileFileTest`; E2E paso 2 |
-| Tipo decidido por el decodificador: sólo PNG/JPEG/WebP de un fotograma; SVG, GIF, HTML rechazados | IMPLEMENTADO | `storefront_media.py:96` |
+| Tipo decidido por el decodificador: sólo PNG/JPEG/WebP de un fotograma (MPO, el JPEG de varias imágenes de algunas cámaras, se acepta y se reduce a JPEG); SVG, GIF, HTML rechazados | IMPLEMENTADO | `storefront_media.py:96` |
 | Políglota (JPEG + HTML/ZIP detrás) | IMPLEMENTADO — la carga no llega al archivo guardado | `test_used_devices_flow`; E2E paso 2 |
 | Tope de tamaño antes de leer (8 MB) y de píxeles (40 MP) | IMPLEMENTADO | `storefront_media.py:75`, `:112` |
 | Servido con su tipo y `nosniff` | IMPLEMENTADO | `storefront_media_views.py:88` |
@@ -67,15 +67,18 @@ Clasificación: **IMPLEMENTADO** · **PARCIAL** · **PENDIENTE** · **PROPUESTA*
 ## 4. Reglas de publicación (servidor)
 
 Todas en `used_unit_services.used_unit_publish_blockers` (`used_unit_services.py:186`) y aplicadas en
-`set_publication` (`:276`), única ruta que escribe `published_online` (búsqueda en todo `backend/store`):
+`set_publication` (`:276`), la única ruta que pone `published_online` en verdadero (búsqueda en todo `backend/store`).
+Lo ponen en falso: `set_publication(published=False)`, el rechazo de la inspección (`set_inspection`, `:254-255`) y la
+reinspección tras una devolución (`require_reinspection`, `:318-319`).
 
 | Regla | Estado | Prueba |
 |---|---|---|
 | Sin inspección aprobada no se publica (409 `not_inspected` / `inspection_rejected`) + restricción de BD | IMPLEMENTADO | `test_used_ready.PublicationApiTest`; E2E paso 1 |
 | Sin precio propio > 0 no se publica (409 `no_price`) | IMPLEMENTADO | ídem |
 | Sin al menos una foto pública no se publica (409 `no_photo` / `photo_not_attested`) | IMPLEMENTADO — mínimo `MIN_REAL_PHOTOS = 1` (`:47`) | `test_unit_photos`; E2E paso 1 |
-| Retirar la última foto, el precio o la inspección lo saca de la tienda sin despublicarlo | IMPLEMENTADO — `web_ready_q` se evalúa al consultar | `test_used_ready.WebRuleTest` |
-| Publicar pide `products.manage`; inspeccionar, `inventory.units.inspect`; subir fotos, `inventory.adjust` | IMPLEMENTADO | `stock_unit_views.py:647`, `:673`, `:760`, `:841` |
+| Quitar la última foto pública o el precio lo saca de la tienda SIN despublicarlo | IMPLEMENTADO — `web_ready_q` se evalúa al consultar | `test_used_ready.WebRuleTest.test_deleting_the_last_photo_takes_it_off_the_web_without_unpublishing`, `…test_each_condition_alone_hides_it` |
+| Rechazar la inspección o la reinspección tras una devolución lo DESPUBLICAN | IMPLEMENTADO | `test_used_ready.InspectionApiTest.test_a_rejection_needs_its_reason_and_takes_the_device_off_the_web`, `TillTest.test_a_returned_device_is_inspected_again` |
+| Publicar pide `inventory.adjust` + `products.manage`; inspeccionar y confirmar una foto, `inventory.units.inspect`; subir fotos, `inventory.adjust` | IMPLEMENTADO | `stock_unit_views.py:647`, `:673`, `:760`, `:841` |
 
 Ninguna regla era sólo de cliente: `publicationBlockers` (`UsedUnitsPanel.tsx`) repite la del servidor para no ofrecer
 un botón que el servidor negaría.
@@ -118,8 +121,8 @@ En orden de lectura del comprador; cada paso prepara el lado y el texto:
 10. Accesorios incluidos (`other`) — tapando la etiqueta de la caja (lleva IMEI y serie).
 
 La evidencia de la inspección (diagnóstico, capturas de Ajustes) **no** va aquí: estas fotos son públicas. Para ella
-falta un almacén privado por equipo (PENDIENTE, §2). Con el máximo de 12 fotos caben las 10 tomas y 2–3 defectos;
-PROPUESTA: subir el máximo a 15 (`UNIT_PHOTO_MAX_PER_UNIT`) si el propietario quiere más defectos.
+falta un almacén privado por equipo (PENDIENTE, §2). Con el máximo de 12 fotos caben las 9 tomas fijas y hasta 3
+defectos; PROPUESTA: subir el máximo a 15 (`UNIT_PHOTO_MAX_PER_UNIT`) si el propietario quiere más defectos.
 
 ## 6. Pruebas
 
@@ -170,10 +173,11 @@ Huecos (sin cambiar formatos; el kit `stockreal-preview-r17` depende de ellos):
 
 - D-USED-1: ¿mínimo de fotos mayor que 1 o tomas obligatorias? (hoy 1 confirmada).
 - D-USED-2: ¿exigir batería, grado y estado funcional para aprobar la inspección?
-- D-USED-3: campo «Reparaciones / piezas reemplazadas» (público o interno) y su columna.
-- D-USED-4: almacén PRIVADO de evidencia de inspección por equipo.
-- D-USED-5: máximo de fotos por equipo (12 → 15).
+- D-USED-3: ¿añadir un campo «Reparaciones / piezas reemplazadas» (público o interno) y su columna en la plantilla?
+- D-USED-4: ¿crear un almacén PRIVADO de evidencia de inspección por equipo?
+- D-USED-5: ¿subir el máximo de fotos por equipo de 12 a 15?
 - D-USED-6: umbrales de «parte del propio equipo» (por omisión 7 dígitos del IMEI y 6 caracteres de la serie) y si
   «S/ 12345678901234» (14 dígitos seguidos) debe seguir rechazándose.
-- Correr en producción, en modo lectura, `python manage.py check_unit_public_texts --json` (sesión principal).
+- `python manage.py check_unit_public_texts --json`: sólo DESPUÉS de desplegar #486 (su propio release y su GO), y en
+  producción sólo en modo lectura con el GO de esa operación (sesión principal).
 - Quitar fondos de fotos: sigue esperando la herramienta aprobada (UNIT-PHOTO-02).
