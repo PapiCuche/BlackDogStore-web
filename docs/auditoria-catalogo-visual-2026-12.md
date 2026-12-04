@@ -65,6 +65,14 @@ consigue la licencia) y dice si la tienda la muestra (`cover_public`) y cómo ha
 sobre una foto verificada de una variante. Al desplegarse, las portadas externas de producción dejan de verse hasta que
 se reemplacen (GO propio).
 
+**Dirección de otro host con nuestra ruta — corregido en #489 (segunda revisión).** `managed_public_id`
+(`storefront_media.py:262`) encuentra `/api/storefront/images/<id>` en cualquier parte de la dirección; lo necesitan el
+barrido y las comprobaciones de propiedad. Pero se usaba también para decidir qué sirve la tienda, así que
+`https://otro-host/api/storefront/images/<id verificado>` pasaba por «nuestra» y se servía tal cual, no sólo como
+portada sino también como foto de acabado, foto propia de una variante o miniatura del chip (esto ya ocurre en
+`master`). En #489 la tienda sirve sólo la ruta propia al principio de la dirección (`shop_public_id`) y siempre la
+dirección canónica (`shop_address`). El inventario (#484) clasifica igual: esa dirección es `external <host>`.
+
 **Observación sin cambio:**
 
 - **Cabecera V3 con un nombre de tienda largo.** A 390 px en emulación móvil, un nombre de texto largo («Tienda visual de
