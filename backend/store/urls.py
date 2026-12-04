@@ -28,6 +28,7 @@ from .fiscal_views import (
     AdminFiscalDocumentReconcileView, AdminFiscalDocumentSubmitView,
     AdminFiscalDocumentXmlView, AdminOrderFiscalDocumentView,
 )
+from .fiscal_review_views import AdminFiscalDocumentReviewEvidenceView, AdminFiscalDocumentReviewView
 from .fiscal_summary_views import (
     AdminFiscalSummaryDetailView, AdminFiscalSummaryListView,
     AdminFiscalSummaryStatusView, AdminFiscalSummarySubmitView,
@@ -512,6 +513,11 @@ urlpatterns = [
     path('admin/fiscal-void-communications/<int:pk>/status/', AdminFiscalVoidStatusView.as_view(), name='admin-fiscal-void-status'),
     path('admin/fiscal-documents/<int:pk>/submit/', AdminFiscalDocumentSubmitView.as_view(), name='admin-fiscal-document-submit'),
     path('admin/fiscal-documents/<int:pk>/reconcile/', AdminFiscalDocumentReconcileView.as_view(), name='admin-fiscal-document-reconcile'),
+    # SUNAT 1033 — the administrative review (docs/adr-fiscal-1033-review.md). Records only; never a verdict.
+    path('admin/fiscal-documents/<int:pk>/administrative-reviews/', AdminFiscalDocumentReviewView.as_view(),
+         name='admin-fiscal-document-reviews'),
+    path('admin/fiscal-documents/<int:pk>/administrative-reviews/evidence/<int:evidence_id>/',
+         AdminFiscalDocumentReviewEvidenceView.as_view(), name='admin-fiscal-document-review-evidence'),
     path('admin/fiscal-summaries/', AdminFiscalSummaryListView.as_view(), name='admin-fiscal-summaries'),
     path('admin/fiscal-summaries/<int:pk>/', AdminFiscalSummaryDetailView.as_view(), name='admin-fiscal-summary-detail'),
     path('admin/fiscal-summaries/<int:pk>/submit/', AdminFiscalSummarySubmitView.as_view(), name='admin-fiscal-summary-submit'),

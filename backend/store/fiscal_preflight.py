@@ -310,6 +310,7 @@ def _queue(company, target: str, now) -> list[Check]:
             f'{abandoned} envío(s) abandonado(s) sin terminar: pudieron llegar a SUNAT, se reconcilian por su CDR')))
     if running:
         checks.append(Check(WARN, 'cola', f'{running} envío(s) en curso'))
+    checks += _registered_elsewhere(documents, production)
 
     # Sent one by one: facturas and the notes of a factura. The 3 days run for every one without a verdict from
     # SUNAT, as `fiscal_production_state` counts them (G5, re-review of #467): not yet sent, refused before SUNAT
@@ -395,6 +396,39 @@ def _queue(company, target: str, now) -> list[Check]:
     if not checks:
         checks.append(Check(GO, 'cola', 'nada pendiente con SUNAT ni cerca de su plazo'))
     return checks
+
+
+#: How many documents the 1033 line names; the rest are counted.
+REGISTERED_ELSEWHERE_SHOWN = 10
+
+
+def _registered_elsewhere(documents, production: bool) -> list[Check]:
+    """
+    SUNAT 1033 (docs/adr-fiscal-1033-review.md): documents SUNAT holds with OTHER content, still without a verdict.
+    NO-GO in production whether or not they were reviewed: the administrative review is shown next to each one,
+    for information only. It never resolves the doubt.
+    """
+    from .fiscal_review_services import VERDICT_STATUSES, latest_reviews
+    from .fiscal_services import _REGISTERED_WITH_OTHER_DATA_RE
+
+    pending = list(documents.exclude(status__in=VERDICT_STATUSES)
+                   .filter(attempts__response_code__regex=_REGISTERED_WITH_OTHER_DATA_RE)
+                   .distinct().order_by('pk').only('pk', 'document_type', 'series', 'number'))
+    if not pending:
+        return []
+    reviewed = latest_reviews(document.pk for document in pending)
+    named = []
+    for document in pending[:REGISTERED_ELSEWHERE_SHOWN]:
+        review = reviewed.get(document.pk)
+        named.append(
+            f'{document.document_id} (revisado administrativamente el '
+            f'{timezone.localtime(review.created_at):%d/%m/%Y}: «{review.get_outcome_display()}»)' if review
+            else f'{document.document_id} (sin revisión administrativa)')
+    more = len(pending) - len(named)
+    return [Check(NO_GO if production else WARN, 'cola', (
+        f'{len(pending)} comprobante(s) con código 1033 de SUNAT (registrado previamente con otros datos), sin '
+        f'veredicto: {", ".join(named)}{f" y {more} más" if more > 0 else ""}. La revisión administrativa es '
+        f'informativa: no acepta ni rechaza, no libera el número y no autoriza reenviar'))]
 
 
 def _consult(target: str) -> list[Check]:
