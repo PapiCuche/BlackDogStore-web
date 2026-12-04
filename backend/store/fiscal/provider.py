@@ -297,6 +297,69 @@ def _provably_unsent(exc: BaseException) -> bool:
     return False
 
 
+#: El texto EXACTO que `http.client.HTTPConnection._tunnel` (y las copias que
+#: urllib3 trae para Python antiguos) pone en su `OSError` cuando el proxy no
+#: contesta 200 al CONNECT: f"Tunnel connection failed: {code} {message.strip()}".
+#: `code` es el entero que ya leyó `_read_status`; el resto es la frase del proxy.
+_TUNNEL_REFUSED = re.compile(r'Tunnel connection failed: ([1-5][0-9]{2})(?: [^\r\n]*)?')
+
+
+def _refused_tunnel_status(exc: BaseException) -> int | None:
+    """
+    El estado HTTP con que el proxy de salida RECHAZÓ el CONNECT, o None. (FISCAL-PROXY-01)
+
+    Detrás de un proxy, el túnel hacia SUNAT se abre con CONNECT ANTES del TLS y
+    antes de escribir la petición. Si el proxy no contesta 200, la biblioteca
+    estándar cierra el socket y lanza `OSError('Tunnel connection failed: 403 …')`;
+    urllib3 lo envuelve en SU `ProxyError` (aún no había conexión con el destino),
+    luego en `MaxRetryError`, y requests lo entrega como `ProxyError`. Del sobre
+    SOAP no salió un byte: el TLS con SUNAT ni siquiera empezó.
+
+    Ninguna excepción tipada distingue este caso; la única señal es el texto del
+    `OSError`. Por eso la regla es estricta y exige TODA la forma que producen
+    las bibliotecas, no sólo el texto:
+
+    - `requests.exceptions.ProxyError` cuyo primer argumento es un
+      `MaxRetryError` con `reason` = `urllib3.exceptions.ProxyError` (o ese
+      `ProxyError` de urllib3 directamente, que requests también propaga);
+    - cuya causa es un `OSError` de tipo EXACTO (no una subclase como
+      `ConnectionResetError`), sin `errno`, con un único argumento de texto, que
+      es también el segundo argumento del `ProxyError` (así lo arma
+      `urllib3.connection._wrap_proxy_error`);
+    - cuyo texto completo es `Tunnel connection failed: <NNN>[ <frase>]`, con un
+      estado de tres cifras entre 100 y 599 y FUERA de 2xx.
+
+    Cualquier otra forma —un `ProxyError` sin estado, uno que envuelve un
+    timeout o un corte, el mismo texto dentro de un `ProtocolError`— devuelve
+    None, y el envío sigue siendo INCIERTO.
+    """
+    import requests
+    from urllib3.exceptions import MaxRetryError
+    from urllib3.exceptions import ProxyError as Urllib3ProxyError
+
+    if not isinstance(exc, requests.exceptions.ProxyError) or not exc.args:
+        return None
+    inner = exc.args[0]
+    if isinstance(inner, MaxRetryError):
+        inner = inner.reason
+    if not isinstance(inner, Urllib3ProxyError):
+        return None
+    cause = inner.__cause__
+    if type(cause) is not OSError or cause.errno is not None:
+        return None
+    if len(inner.args) < 2 or inner.args[1] is not cause:
+        return None
+    if len(cause.args) != 1 or not isinstance(cause.args[0], str):
+        return None
+    match = _TUNNEL_REFUSED.fullmatch(cause.args[0])
+    if match is None:
+        return None
+    status = int(match.group(1))
+    if 200 <= status <= 299:
+        return None
+    return status
+
+
 def _carries_fault(body: bytes) -> bool:
     """
     ¿Trae esta respuesta un SOAP Fault legible? (FISCAL-PROD-02, revisión de #176)
@@ -396,6 +459,14 @@ class _SunatSoapClient:
             # Sólo un fallo ANTES de escribir la petición prueba que no se
             # transmitió (reintentar es seguro): ver `_provably_unsent`. Un
             # `ReadTimeout` o un corte tras enviar dejan el resultado INCIERTO (§16).
+            refused = _refused_tunnel_status(exc)
+            if refused is not None:
+                # Sólo el estado entra en el mensaje: la frase del proxy y su URL
+                # (que puede llevar usuario y clave) no se guardan.
+                raise _TransportError(
+                    f'{type(exc).__name__} al contactar con el servicio: el proxy de '
+                    f'salida rechazó el túnel CONNECT (HTTP {refused}); la petición '
+                    f'no se transmitió', never_sent=True) from exc
             never_sent = _provably_unsent(exc)
             raise _TransportError(
                 f'{type(exc).__name__} al contactar con el servicio',
