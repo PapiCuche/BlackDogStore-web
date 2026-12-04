@@ -284,3 +284,67 @@ describe('touch: a horizontal swipe on the photo moves within the finish', () =>
     expect(thumbs()[0]).toHaveAttribute('aria-pressed', 'true');
   });
 });
+
+describe('touch: the swipe never fights a pinch, a cancelled gesture or another finger', () => {
+  async function renderBlue() {
+    model = finishModel();
+    render(
+      <StorefrontProvider config={NEUTRAL_CONFIG}>
+        <ModelConfiguratorV4 slug="equipo-x" />
+      </StorefrontProvider>,
+    );
+    await screen.findByRole('heading', { level: 1, name: 'Equipo X' });
+    return screen.getByTestId('v4-stage');
+  }
+  const thumbs = () => within(screen.getByRole('group', { name: 'Elegir foto' })).getAllByRole('button');
+  const point = (identifier: number, clientX: number) => ({ identifier, clientX, clientY: 100 });
+
+  it('lets the browser pinch-zoom the photo while it pans vertically', async () => {
+    const stage = await renderBlue();
+    expect(stage.className).toContain('touch-pan-y');
+    expect(stage.className).toContain('touch-pinch-zoom');
+  });
+
+  it('a gesture that starts with two fingers (a pinch) is not a swipe', async () => {
+    const stage = await renderBlue();
+    fireEvent.touchStart(stage, { touches: [point(1, 300), point(2, 340)] });
+    fireEvent.touchEnd(stage, { touches: [], changedTouches: [point(1, 100)] });
+    expect(thumbs()[0]).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('a second finger joining the gesture cancels it', async () => {
+    const stage = await renderBlue();
+    fireEvent.touchStart(stage, { touches: [point(1, 300)] });
+    fireEvent.touchStart(stage, { touches: [point(1, 300), point(2, 340)] });
+    fireEvent.touchEnd(stage, { touches: [point(2, 340)], changedTouches: [point(1, 100)] });
+    fireEvent.touchEnd(stage, { touches: [], changedTouches: [point(2, 100)] });
+    expect(thumbs()[0]).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('only the finger that started counts, and a cancelled gesture is forgotten', async () => {
+    const stage = await renderBlue();
+    fireEvent.touchStart(stage, { touches: [point(7, 300)] });
+    fireEvent.touchEnd(stage, { touches: [], changedTouches: [point(8, 100)] });
+    expect(thumbs()[0]).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.touchStart(stage, { touches: [point(7, 300)] });
+    fireEvent.touchCancel(stage, { touches: [], changedTouches: [point(7, 300)] });
+    fireEvent.touchEnd(stage, { touches: [], changedTouches: [point(7, 100)] });
+    expect(thumbs()[0]).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('after a swipe the chosen thumbnail is scrolled into view, without moving the page', async () => {
+    const scroll = jest.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scroll;
+    try {
+      const stage = await renderBlue();
+      fireEvent.touchStart(stage, { touches: [point(3, 300)] });
+      fireEvent.touchEnd(stage, { touches: [], changedTouches: [point(3, 100)] });
+      expect(thumbs()[1]).toHaveAttribute('aria-pressed', 'true');
+      expect(scroll).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
+      expect(scroll.mock.contexts.at(-1)).toBe(thumbs()[1]);
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+});

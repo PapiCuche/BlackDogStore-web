@@ -267,25 +267,43 @@ function Gallery({
   const label = shown ? photoLabel(shown.url, source, shown.is_demo) : null;
   // CATALOG-VISUAL (touch): a horizontal swipe on the photo shows the next or previous picture of the SAME finish (or
   // device); the thumbnails stay the way that works with a keyboard and a screen reader. A short or mostly vertical
-  // movement is the page scrolling and changes nothing; the ends do not wrap.
-  const touchStart = useRef<{ x: number; y: number } | null>(null);
+  // movement is the page scrolling and changes nothing; the ends do not wrap. Review of #485: a gesture that starts
+  // with two fingers, or that a second finger joins, is a pinch (the stage lets the browser zoom it); only the finger
+  // that started the gesture counts; a cancelled gesture is forgotten.
+  const touchStart = useRef<{ id: number; x: number; y: number } | null>(null);
+  const thumbRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const swiped = useRef(false);
   const swipeable = pictures.length > 1;
   function onTouchStart(event: React.TouchEvent<HTMLDivElement>) {
-    const touch = event.touches[0];
-    touchStart.current = touch ? { x: touch.clientX, y: touch.clientY } : null;
+    const touch = event.touches.length === 1 ? event.touches[0] : null;
+    touchStart.current = touch ? { id: touch.identifier, x: touch.clientX, y: touch.clientY } : null;
+  }
+  function onTouchCancel() {
+    touchStart.current = null;
   }
   function onTouchEnd(event: React.TouchEvent<HTMLDivElement>) {
     const start = touchStart.current;
-    const touch = event.changedTouches[0];
     touchStart.current = null;
-    if (!start || !touch) return;
+    if (!start || event.touches.length > 0) return;
+    const touch = Array.from(event.changedTouches).find((candidate) => candidate.identifier === start.id);
+    if (!touch) return;
     const dx = touch.clientX - start.x;
     const dy = touch.clientY - start.y;
     if (Math.abs(dx) < SWIPE_MIN_PX || Math.abs(dx) <= Math.abs(dy)) return;
     const current = pictures[index] ? index : 0;
     const next = Math.min(pictures.length - 1, Math.max(0, current + (dx < 0 ? 1 : -1)));
-    if (next !== current) onIndex(next);
+    if (next !== current) {
+      swiped.current = true;
+      onIndex(next);
+    }
   }
+  // After a swipe, the thumbnail of the picture on show comes into view in its own strip («nearest»: the page itself
+  // does not move).
+  useEffect(() => {
+    if (!swiped.current) return;
+    swiped.current = false;
+    thumbRefs.current[index]?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [index]);
   const caption = label && source === "device" && shown?.view_label ? `${label} · ${shown.view_label}` : label;
   return (
     <section data-testid="v4-gallery" aria-label="Fotos">
@@ -294,9 +312,10 @@ function Gallery({
             a choice never moves the page; the photo cross-fades inside it (`CrossfadeStage`). */}
         <div
           data-testid="v4-stage"
-          className={`relative aspect-square sm:aspect-[5/4]${swipeable ? " touch-pan-y" : ""}`}
+          className={`relative aspect-square sm:aspect-[5/4]${swipeable ? " touch-pan-y touch-pinch-zoom" : ""}`}
           onTouchStart={swipeable ? onTouchStart : undefined}
           onTouchEnd={swipeable ? onTouchEnd : undefined}
+          onTouchCancel={swipeable ? onTouchCancel : undefined}
         >
           {/* Mounted while there is a photo or not: a pending finish empties it at once, never keeping a colour. */}
           <CrossfadeStage
@@ -325,6 +344,7 @@ function Gallery({
           {pictures.map((picture, at) => (
             <button
               key={picture.url}
+              ref={(element) => { thumbRefs.current[at] = element; }}
               type="button"
               aria-label={`Ver imagen ${at + 1} de ${pictures.length}${picture.view_label ? `: ${picture.view_label}` : ""}`}
               aria-pressed={at === index}
