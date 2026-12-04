@@ -1,5 +1,35 @@
 # NEXT ACTION — 2026-12-04
 
+## SUNAT tras R18 (2026-12-04) — evidencia BETA autorizada, ensayo de activación, series, NV-300
+Decisiones del propietario del 2026-12-04 («GO BETA R18 Y DECISIONES DE ACTIVACIÓN SUNAT»), resumidas en
+[docs/sunat-series-g6-pausa-r18.md](sunat-series-g6-pausa-r18.md): series, orden de G6, pausa y primera emisión.
+
+- **GO dado: «GO evidencia BETA R18 copia aislada».** El diagnóstico mostró que la consola guarda el usuario SOL real y
+  el certificado real; el kit `backups/sunat-activation-r18/` se cambió para que la copia use las credenciales de prueba
+  de SUNAT (`RUC+MODDATOS` / `MODDATOS`) y un certificado autofirmado desechable, comprobados antes de que exista la
+  salida de red. XML firmados, CDR e intentos se guardan cifrados (CMS AES-256) para una clave que no está en el
+  servidor; en claro sólo en RAM. Revisión independiente sin bloqueos; pruebas 142/142; ensayo Docker 26/26. MANIFEST
+  `abef455c…`. Ejecución programada por `backups/sunat-beta-waiter.sh` en la franja sin ventas (01:00–07:59, nunca
+  03:xx); log `backups/sunat-beta-evidence.log`. **Resultado: pendiente** (se registra aquí cuando termine).
+- **Ensayo de activación sobre copia sin red** (`backups/sunat-activation-rehearsal-r18/`, MANIFEST `78a0c8e8…`):
+  series de producción F001=60, B001=193, FC01/FD01=1; borrador BETA desde la instalación; versión PRODUCCIÓN propia
+  verificada; su activación se niega con el interruptor apagado y funciona encendido; con G6 las credenciales salen de
+  la versión propia; consola a PRODUCCIÓN; pausa; apagado falla cerrado. Ningún comprobante creado. Docker en el Mac
+  rc=0; revisión sin bloqueos. Programado tras la evidencia BETA (`backups/sunat-activation-rehearsal-waiter.sh`).
+  **Resultado: pendiente.**
+- **Series (dato del propietario):** F001 sigue en **60**, B001 en **193** (el sistema anterior ya no emite); notas de
+  crédito y débito desde 1. El propietario confirmó las comprobaciones en SUNAT (F001-59 y B001-192 últimos emitidos;
+  el sistema anterior no vuelve a usarlas; boletas hasta B001-192 informadas). Las crea el MASTER en el panel. Guía
+  visual (PDF privado, fuera de git).
+- **Notas de venta internas:** el propietario quiere continuar en **NV-000300** (hoy NV-000014). El panel lo bloquea
+  tras la primera emisión. Script `backups/nv300/nv300_set.py` (sólo avanza, bajo el candado de fila, con auditoría)
+  probado en local; **espera «GO correlativo notas de venta NV-300 prod-02»** y el acceso SSH.
+- **#491 FUSIONADO (`b7991a49`), sin desplegar:** un CONNECT rechazado por el proxy de salida (403/407…) es «no
+  enviado»; cualquier otra forma sigue `submission_unknown`. Para una release futura.
+- **Acceso:** desde el 2026-12-04 ~11:00 el acceso SSH (puerto 22) a prod-02 no responde: cambió la IP pública del Mac y el firewall de
+  Lightsail sólo admite la IP del propietario. Los esperadores corren en el servidor igual.
+- **Producción sin cambios:** interruptores apagados, G6 apagado, 0 credenciales por empresa, 0 series.
+
 ## PRODUCCIÓN (prod-02) — R18 `c1f76641` desde 2026-12-04 04:10:34 (Lima, cambio de imágenes; despliegue terminado 04:12:40), esquema `0201_fiscal_credential`; sana
 Imágenes `rc-c1f7664` (backend `sha256:91dfe84e…`, frontend `sha256:34e0810d…`). Vuelta atrás sólo de código preparada
 hacia R17 `d9500293` (`release-d950029`) con `backups/release-r18/rollback_r18_driver.sh` (reintenta si el candado está
