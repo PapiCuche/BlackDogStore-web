@@ -1408,6 +1408,11 @@ def registered_with_other_data(document: FiscalDocument) -> bool:
         document=document, response_code__regex=_REGISTERED_WITH_OTHER_DATA_RE).exists()
 
 
+def with_registered_with_other_data(documents):
+    """The documents of `documents` some send of which SUNAT answered 1033 (each once)."""
+    return documents.filter(attempts__response_code__regex=_REGISTERED_WITH_OTHER_DATA_RE).distinct()
+
+
 def _cdr_proves_content(rep, document: FiscalDocument) -> bool:
     """El CDR trae el hash del comprobante y es el `DigestValue` de NUESTRA firma."""
     return bool(rep.document_hash and document.digest_value

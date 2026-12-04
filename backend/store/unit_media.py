@@ -230,6 +230,22 @@ def clean_defect_note(value, view: str) -> str:
     return note
 
 
+def _refuse_private(unit, **texts) -> None:
+    """
+    USED-DEVICES-FLOW — a photo's alternative text and defect note are read by the buyer: neither carries an IMEI-like
+    number nor a part of the device's own IMEI or serial (`unit_privacy`). Checked before any file is stored; on an
+    edit, only a text that changes (one written before the rule never blocks another change).
+    """
+    from .unit_privacy import PRIVATE_IDENTIFIER, message, private_identifier_reason
+
+    labels = {'alt_text': 'El texto alternativo de la foto', 'defect_note': 'La descripción del defecto'}
+    identifiers = (unit.serial_number, unit.imei, unit.imei2)
+    for field, text in texts.items():
+        reason = private_identifier_reason(text, identifiers=identifiers)
+        if reason:
+            raise UnitMediaError(message(labels[field], reason), field=field, code=PRIVATE_IDENTIFIER)
+
+
 def _require_used(unit) -> None:
     if Product.objects.filter(pk=unit.product_id, condition_line=Product.CONDITION_USED).exists():
         return
@@ -321,6 +337,7 @@ def add_photo(*, unit, actor, uploaded, alt_text='', view=None, defect_note='', 
     alt = clean_alt_text(alt_text)
     view = clean_view(view)
     note = clean_defect_note(defect_note, view)
+    _refuse_private(unit, alt_text=alt, defect_note=note)
     if UnitPhoto.objects.filter(unit_id=unit.pk).count() >= max_per_unit():
         raise _too_many()          # checked again under the lock
     raw = storefront_media.read_upload(uploaded)
@@ -365,6 +382,8 @@ def update_photo(*, unit, photo_id, actor, view=None, defect_note=None, alt_text
     if view is not None or defect_note is not None:
         chosen = clean_view(view) if view is not None else photo.view
         note = clean_defect_note(defect_note if defect_note is not None else photo.defect_note, chosen)
+        if note != photo.defect_note:
+            _refuse_private(locked, defect_note=note)
         if chosen != photo.view:
             changed['view'] = {'old': photo.view, 'new': chosen}
         if note != photo.defect_note:
@@ -373,6 +392,7 @@ def update_photo(*, unit, photo_id, actor, view=None, defect_note=None, alt_text
     if alt_text is not None:
         alt = clean_alt_text(alt_text)
         if alt != photo.alt_text:
+            _refuse_private(locked, alt_text=alt)
             changed['alt_text'] = {'old': photo.alt_text, 'new': alt}
             photo.alt_text = alt
     # Review: what the buyer is told the photo shows (its side, the defect) is part of what was confirmed. Changing

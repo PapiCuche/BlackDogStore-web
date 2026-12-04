@@ -11,6 +11,10 @@ name: E2E fiscal environment
 # application's services (`frontend/e2e/fiscal-env-support.ts`) on a throwaway PostgreSQL whose name says so
 # (`blackdog_e2e`): the seeding guard (`e2e/inventory-first-guard.ts`) refuses anything that is not local, DEBUG and
 # disposable. Production is reachable ONLY inside this job: FISCAL_PRODUCTION_ENABLED is set for it alone.
+#
+# The same job runs `frontend/e2e/fiscal-1033-review.spec.ts` (docs/adr-fiscal-1033-review.md): the MASTER records
+# the administrative review of a document SUNAT answered 1033 for, and a fiscal viewer gets only the summary. It
+# seeds its own document straight in the database; nothing is signed, sent or consulted.
 on:
   push:
     branches:
@@ -21,6 +25,7 @@ on:
       - "backend/**"
       - "frontend/app/**"
       - "frontend/e2e/fiscal-env*.ts"
+      - "frontend/e2e/fiscal-1033-review.spec.ts"
       - "frontend/e2e/inventory-first-support.ts"
       - "frontend/e2e/inventory-first-guard.ts"
       - "frontend/playwright.config.ts"
@@ -37,6 +42,7 @@ on:
       - "backend/**"
       - "frontend/app/**"
       - "frontend/e2e/fiscal-env*.ts"
+      - "frontend/e2e/fiscal-1033-review.spec.ts"
       - "frontend/e2e/inventory-first-support.ts"
       - "frontend/e2e/inventory-first-guard.ts"
       - "frontend/playwright.config.ts"
@@ -175,6 +181,24 @@ jobs:
           HTTP_PROXY: "http://127.0.0.1:9"
           NO_PROXY: "localhost,127.0.0.1"
         run: npx playwright test e2e/fiscal-env.spec.ts --reporter=list --trace=retain-on-failure --browser=webkit --output=test-results/webkit
+
+      - name: Run the 1033 administrative review spec (Chromium)
+        if: ${{ !cancelled() }}
+        working-directory: frontend
+        env:
+          HTTPS_PROXY: "http://127.0.0.1:9"
+          HTTP_PROXY: "http://127.0.0.1:9"
+          NO_PROXY: "localhost,127.0.0.1"
+        run: npx playwright test e2e/fiscal-1033-review.spec.ts --reporter=list --trace=retain-on-failure --output=test-results/1033-chromium
+
+      - name: Run the 1033 administrative review spec (WebKit)
+        if: ${{ !cancelled() }}
+        working-directory: frontend
+        env:
+          HTTPS_PROXY: "http://127.0.0.1:9"
+          HTTP_PROXY: "http://127.0.0.1:9"
+          NO_PROXY: "localhost,127.0.0.1"
+        run: npx playwright test e2e/fiscal-1033-review.spec.ts --reporter=list --trace=retain-on-failure --browser=webkit --output=test-results/1033-webkit
 
       - name: Server logs
         if: ${{ failure() }}

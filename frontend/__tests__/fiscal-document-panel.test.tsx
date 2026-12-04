@@ -217,11 +217,19 @@ describe('an uncertain send', () => {
   // no verdict is applied by itself and the panel says it needs a person.
   it('warns when SUNAT holds the number with other data, and after a lookup', async () => {
     const elsewhere = { ...uncertain, registered_with_other_data: true };
-    jest.mocked(fetchWithAuth)
-      .mockResolvedValueOnce(ok(elsewhere))
-      .mockResolvedValueOnce(ok({ ...elsewhere, reconcile_action: 'content_unverified' }));
+    // The administrative review (1033) reads its own route; the document answers come in order.
+    const answers = [ok(elsewhere), ok({ ...elsewhere, reconcile_action: 'content_unverified' })];
+    jest.mocked(fetchWithAuth).mockImplementation(async (url) => String(url).includes('/administrative-reviews/')
+      ? ok({ identifier: 'F001-7', applies: true, can_record: false, can_download_evidence: false,
+        notice: 'La revisión administrativa no es una aceptación ni un rechazo ante SUNAT.',
+        summary: { reviewed: false, last_reviewed_at: null, last_outcome: '', last_outcome_label: '',
+          text: '1033 — sin revisión administrativa' } })
+      : answers.shift()!);
     render(<FiscalDocumentPanel orderId={1} isPaid receiptType="factura" canIssue />);
     expect(await screen.findByText(/registrado con otros datos/)).toBeInTheDocument();
+    expect(await screen.findByText('Revisión administrativa (1033)')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Registrar revisión administrativa (1033)' })).not.toBeInTheDocument();
+    expect(screen.getByText('1033 — sin revisión administrativa')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Consultar constancia en SUNAT' }));
     expect(await screen.findByText(/no prueba que corresponda a este comprobante/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Reintentar el mismo comprobante' })).not.toBeInTheDocument();
