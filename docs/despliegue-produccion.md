@@ -741,10 +741,13 @@ una migración. Entonces:
 - la venta queda **bloqueada**: «Emitir» reutiliza ese comprobante, porque sólo un rechazo libera la venta;
 - el preflight de producción queda en **NO-GO** («cola»).
 
-No existe, a propósito, ningún reenvío automático ni manual: es regla del propietario. Hasta que el propietario
-apruebe un procedimiento, no se toca la base. Una posibilidad: el contador lo verifica en el portal de SUNAT y una
-acción sólo de MASTER, auditada y con confirmación escrita, lo marca «revisado: no corresponde» o lo sustituye;
-nunca se reenvía el mismo número. Anota el comprobante y avisa al propietario.
+No existe, a propósito, ningún reenvío automático ni manual: es regla del propietario. No se toca la base.
+Desde la migración `0202_fiscal_administrative_review` (`docs/adr-fiscal-1033-review.md`) el contador lo verifica
+en el portal de SUNAT y el MASTER **registra la revisión administrativa** en el panel del comprobante, con el
+identificador escrito como confirmación y, si hay, la captura o el PDF. Esa revisión **no** acepta ni rechaza, no
+cambia el estado, no reenvía y no libera el número: el preflight sigue en NO-GO y sólo muestra «revisado
+administrativamente». Sustituir el comprobante por otro con número nuevo **no** está implementado (decisión
+pendiente del propietario). Anota el comprobante y avisa al propietario.
 
 ### 6.1.4 Saber que algo va mal
 

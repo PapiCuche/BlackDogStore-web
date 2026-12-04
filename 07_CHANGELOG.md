@@ -3,6 +3,20 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-03 — SUNAT 1033: revisión administrativa (PR abierto, fuera de R18)
+
+**Backend**
+- `FiscalAdministrativeReview` y `FiscalAdministrativeReviewEvidence` (migración `0202_fiscal_administrative_review`),
+  append-only. `GET/POST /api/admin/fiscal-documents/<id>/administrative-reviews/` y la descarga de evidencias, sólo
+  el MASTER registra y descarga; auditoría `fiscal_1033_review_recorded` / `_refused` / `_evidence_downloaded`.
+- `fiscal_preflight`: línea de comprobantes con 1033 sin veredicto, NO-GO en producción con o sin revisión.
+
+**Frontend**
+- Panel del comprobante: historial de revisiones y «Registrar revisión administrativa (1033)» para el MASTER.
+
+**Docs**
+- `docs/adr-fiscal-1033-review.md`; `docs/despliegue-produccion.md` §6.1.3h.
+
 ## 2026-12-03 — Ops: R17 `d9500293` desplegada en prod-02
 
 **Ops**
