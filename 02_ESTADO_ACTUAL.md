@@ -52,7 +52,8 @@ confirmó quien cobra. No activa nada: `FISCAL_PRODUCTION_ENABLED` sigue apagado
   `environment_changed` y no escribe nada: ni venta, ni número, ni stock. Antes, sin `expected_environment`, el
   documento salía en el ambiente de la serie que tocara.
 - Un ambiente que el servidor no puede decidir (producción elegida y no disponible) es una negativa clara (400), no un 500.
-  Un cambio mientras se revisan las credenciales también es 409: el ambiente se lee antes y después.
+  Con G6 (#478) fusionado, la caja, la conversión, «Emitir» y las notas fijan el ambiente de las credenciales
+  (`credentials['environment']`, una sola lectura): nunca se gasta un correlativo con credenciales de otro ambiente.
 - «Emitir» sobre un pedido ya pagado (`POST admin/orders/<id>/fiscal-document/`) fija el ambiente igual: un cambio antes de
   reservar la serie es 409 auditado.
 - Decisión del propietario D1 (2026-11-30): antes de «Preparar» la pantalla muestra el emisor (razón social y nombre
@@ -88,7 +89,9 @@ confirmó quien cobra. No activa nada: `FISCAL_PRODUCTION_ENABLED` sigue apagado
 - Revisión 3: la pausa y el apagado también se releen bajo el candado (`issuing_paused`, `issuing_unavailable`); la
   consola no hace cola tras una venta lenta (409 «reintenta», auditado); tras un 409 de ambiente la confirmación de
   emisión real no se puede marcar hasta tener el emisor y la serie nuevos.
-- Queda para la siguiente parte de C3b: envío programado y Resumen Diario con alertas. Fuera: #467, G6 y `AddressTypeCode`.
+- Queda para la siguiente parte de C3b: envío programado y Resumen Diario con alertas. Las notas de crédito y débito
+  entran en esta (candado, pausa, apagado y ambiente). #467 (G5) y #478 (G6-1) están fusionados e integrados; fuera:
+  G6-2 y `AddressTypeCode`.
 
 ## 2026-11-30 — R17 candidata `d9500293` ENSAYADA en prod-02 · sin migraciones · NO desplegada (espera «GO despliegue d950029 prod-02»)
 

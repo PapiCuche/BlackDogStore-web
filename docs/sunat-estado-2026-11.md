@@ -149,7 +149,7 @@ Por eso «aceptado en BETA» no equivale a «listo para producción».
 | G3 | P1 | **Mezcla de credenciales entre empresas.**<br>• No se comprueba RUC de la SOL == RUC del emisor.<br>• Tampoco certificado vigente al firmar ni RUC en el OU (F8). | No | No | #461 |
 | G4 | P2 | Sin diagnóstico GO/NO-GO de sólo lectura por empresa (FP-1) | No | No | #459 |
 | G5 | P2 | La factura incierta no tiene estado propio (`SUBMISSION_UNKNOWN`) | No | **Sí**: opción nueva en `FiscalDocumentStatus` | Pedir número de migración antes de escribirla |
-| G6 | P2 | Credenciales y certificado **por empresa** y un ambiente por empresa | No para escribirla; sí para activarla | **Sí**: `0201_fiscal_credential` | **G6-1 en PR #478** (sin fusionar, apagado; §6.2). **G6-2** (ambiente, encendido y pausa por empresa) aprobada como fase posterior con ADR propia |
+| G6 | P2 | Credenciales y certificado **por empresa** y un ambiente por empresa | No para escribirla; sí para activarla | **Sí**: `0201_fiscal_credential` | **G6-1 fusionado** (#478, `223b9326`; sin desplegar, apagado; §6.2). **G6-2** (ambiente, encendido y pausa por empresa) aprobada como fase posterior con ADR propia |
 | G7 | P2 | Plazos y alertas: factura a +3 días, RC a +7, certificado por vencer | No | No | Parte en C (lectura); el bloqueo, aparte |
 | G8 | P2 | Reglas de validación del 26.08.2026 y normativa del 1-ene-2027 | No, pero hay que **descargar el xlsx a mano** | No | **BLOCKED** hasta tener el xlsx: `cpe.sunat.gob.pe` devuelve 403 a lecturas automatizadas |
 | G9 | P2 | NC parcial, tope de NC, NC/ND de boleta, baja de boleta, RC por sucursal (H-08), recuperación de `SUBMISSION_UNKNOWN` en RC y RA (H-09) | No | Posible | FISCAL-PROD-08 |
@@ -358,7 +358,7 @@ sabe enviarlos, consultarlos ni conciliarlos: no se vuelve atrás sin decisión 
 
 ### 6.2 G6-1 — credenciales SUNAT por empresa (PR #478, 2026-11-30)
 
-Estado: **en rama, sin fusionar, sin desplegar y apagado por defecto.** ADR:
+Estado: **fusionado en `master` (#478, `223b9326`), sin desplegar y apagado por defecto.** ADR:
 [adr-g6-fiscal-credentials-per-company.md](adr-g6-fiscal-credentials-per-company.md). El propietario cerró las
 preguntas P1–P7 el 2026-11-30 (ADR §9).
 
@@ -400,8 +400,10 @@ y no hay migraciones.
    opciones fiscales traen `series` por sucursal); «Emitir» la muestra en su contexto.
 3. **Un cambio de ambiente entre la confirmación y la emisión sigue siendo 409 `environment_changed`**, en los dos
    sentidos.
-   - El ambiente se lee antes y después de revisar las credenciales (caja y «Emitir»): las comprobaciones del emisor
-     son del ambiente que queda fijado.
+   - Con G6 (#478) fusionado, la caja, la conversión, «Emitir» y las notas **fijan el ambiente con el que se
+     resolvieron y revisaron las credenciales** (`credentials['environment']`, una sola lectura): las comprobaciones
+     del emisor son siempre las del ambiente fijado, y un correlativo nunca se gasta en un ambiente con
+     credenciales revisadas para otro (409 `environment_changed` antes de reservar nada).
    - Se vuelve a leer **con la fila de la serie bloqueada, en la transacción que reserva el correlativo**. Una
      diferencia deshace la reserva y responde el mismo 409.
    - **Un cambio de consola y una emisión no se cruzan** (PostgreSQL): la emisión toma un candado compartido del
@@ -455,11 +457,11 @@ y no hay migraciones.
 | 409 | `environment_missing` | Comprobante nuevo sin `expected_environment` (o vacío), en cualquier ambiente | `{detail, code, environment}` |
 | 409 | `environment_changed` | `expected_environment` distinto del ambiente actual, o la consola cambió entre la confirmación y el correlativo | `{detail, code, environment}` (+ `document_environment`, `document` si la venta ya tiene un documento de otro ambiente) |
 | 409 | `production_confirmation_required` | En PRODUCCIÓN, comprobante nuevo sin `confirm_real_emission: true` | `{detail, code, environment}` |
-| 400 | `environment_unavailable` | Caja o cotización: PRODUCCIÓN elegida y no disponible para la empresa ahora, también al resolver la serie o al reservar el correlativo (nunca se emite en BETA en su lugar) | `{detail, code}` |
-| 503 | `environment_unavailable` | «Emitir»: lo mismo, también al firmar (auditado con motivo `environment_unavailable`) | `{detail, code}` |
+| 400 | `environment_unavailable` | Caja o cotización: PRODUCCIÓN elegida y no disponible para la empresa ahora, al revisar las credenciales, al resolver la serie o al reservar el correlativo (nunca se emite en BETA en su lugar) | `{detail, code}` |
+| 503 | `environment_unavailable` | «Emitir» y notas: lo mismo, también al revisar las credenciales y al firmar (auditado con motivo `environment_unavailable`). Mismo código que la caja; el HTTP difiere como en el resto del contrato (400 caja, 503 «Emitir») | `{detail, code}` |
 | 400 | `issuing_paused` | Caja, cotización y «Emitir»: la consola está en PAUSA, también si se pausó entre las comprobaciones y el correlativo (auditado en «Emitir») | `{detail, code}` |
 | 400 | `issuing_unavailable` | Caja o cotización: la emisión está apagada, también si se apagó entre las comprobaciones y el correlativo | `{detail, code}` |
-| 503 | `issuing_unavailable` | «Emitir» y demás vistas de emisión: emisión apagada (también entre medias), credenciales o certificado no utilizables | `{detail, code}` |
+| 503 | `issuing_unavailable` | «Emitir», notas y demás vistas de emisión: emisión apagada (también entre medias), credenciales o certificado no utilizables; nunca por un ambiente indecidible | `{detail, code}` |
 | 409 | — (consola) | Un cambio de la consola SUNAT con emisiones en curso más de 5 s: no se aplica; reintentar | `{detail, reason: "emissions_in_flight"}` |
 | 403 | — | Sin el permiso del documento (`sales.fiscal.issue` o `sales.notes.manage`) | `{detail}` |
 
@@ -483,8 +485,9 @@ momento el ambiente que dice el servidor, desmarcan la confirmación y, en la ca
 fiscales (sucursales, serie, emisor) sólo si la caja sigue siendo de la misma empresa; cobran sólo si se vuelve a
 pulsar, con la misma clave. La pantalla de venta registrada dice el ambiente de su comprobante.
 
-**Fuera de esta parte:** notas de crédito y débito, Resumen Diario y bajas (documentos sobre comprobantes que ya
-tienen ambiente); el envío programado y sus alertas (fila 15); G6.
+**Fuera de esta parte:** Resumen Diario y bajas (documentos sobre comprobantes que ya tienen ambiente); el envío
+programado y sus alertas (fila 15); G6-2. Las notas de crédito y débito **sí** entran: candado, pausa, apagado y
+ambiente de sus credenciales, como arriba. G6-1 (#478) está fusionado y se respeta.
 
 ---
 
