@@ -3,6 +3,16 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-04 — SUNAT tras R18: evidencia BETA autorizada y programada · ensayo de activación · series F001=60 / B001=193 · #491 fusionado
+
+- GO «GO evidencia BETA R18 copia aislada»: kit cambiado para no usar nunca el usuario SOL ni el certificado reales
+  (credenciales de prueba de SUNAT y certificado desechable); evidencia cifrada; ejecución programada fuera de horas
+  de venta. Resultado pendiente.
+- Ensayo de activación sobre copia sin red preparado y programado (Docker rc=0). Hallazgo de R18: activar la consola en
+  PRODUCCIÓN desde desactivada la deja abierta en el acto; por eso es el último paso (docs/sunat-series-g6-pausa-r18.md §4.1).
+- Series: F001 desde 60, B001 desde 193, notas desde 1; NV-000300 espera su GO.
+- #491 (proxy que rechaza el CONNECT = no enviado) fusionado `b7991a49`, sin desplegar.
+
 ## 2026-12-04 — CATALOG-VISUAL: auditoría del catálogo visual de equipos nuevos · #484 y #485 fusionados (`2b5f7fff`) · #489 abierto · nada desplegado
 
 - Auditoría en `docs/auditoria-catalogo-visual-2026-12.md`: casi todo ya estaba implementado (Fase 1 y 1.2); se cierran

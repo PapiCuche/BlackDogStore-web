@@ -3,6 +3,17 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-04 — SUNAT: series, orden de G6, pausa y primera emisión (docs) · #491
+
+**Docs**
+- `docs/sunat-series-g6-pausa-r18.md`: reglas oficiales de series con fuentes SUNAT, inventario (F001=60, B001=193,
+  FC01/FD01=1), guía paso a paso del MASTER, requisitos externos, orden de G6 ajustado a R18, pausa/desactivación/
+  apagado y recuperación, procedimiento de la primera emisión legítima, deuda del filtro de red y GO pendientes.
+
+**Fiscal**
+- #491 (`b7991a49`): un CONNECT rechazado por el proxy de salida se clasifica «no enviado» (error de envío
+  reintentable) sólo con evidencia inequívoca; lo demás sigue `submission_unknown`. Sin desplegar.
+
 ## 2026-12-04 — Docs: auditoría del catálogo visual (CATALOG-VISUAL)
 
 **Docs**
