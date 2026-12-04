@@ -317,6 +317,28 @@ def _free_slug(company, base: str, *, exclude=None) -> str:
     return slug
 
 
+def _cover_address(value) -> str:
+    """
+    COVER-LICENCE-GATE (verification of #489) — the address a cover is SAVED with. The shop serves its own pictures
+    only by its own path at the START of the address (`storefront_media.shop_public_id`), so:
+
+      * an address that starts with it is saved in its canonical form (`shop_address`: no query, no fragment);
+      * one of OUR image ids inside another address (any domain, the shop's own included) is refused: the shop would
+        never show it, and the panel would say the picture is missing;
+      * anything else (an external picture) is saved as typed, as a reference, and never served.
+    """
+    address = str(value or '').strip()
+    public_id = storefront_media.shop_public_id(address)
+    if public_id:
+        return storefront_media.shop_address(public_id)
+    if storefront_media.managed_public_id(address):
+        raise CatalogError(
+            'Esa dirección lleva una imagen de la tienda escrita con un dominio delante: la tienda no la mostraría. '
+            'Elige la portada con «Usar como portada del modelo» sobre una foto de una variante, o escribe sólo la '
+            'ruta que empieza por /api/storefront/images/.', field='image_url')
+    return address
+
+
 def _claim_cover(address: str, *, company) -> None:
     """
     CATALOG-VARIANT-IMAGES: a cover uploaded here must exist and be `company`'s own.
@@ -420,7 +442,7 @@ def create_model(*, company, name, category_id=None, slug='', description='', im
     model = ProductModel(
         company=company, name=name, category=_category(company, category_id),
         slug=wanted or _free_slug(company, name),
-        description=_description(description), image_url=str(image_url or '').strip(),
+        description=_description(description), image_url=_cover_address(image_url),
         is_published_online=bool(is_published_online), sort_order=int(sort_order or 0),
     )
     try:
@@ -456,7 +478,7 @@ def update_model(model, *, actor=None, request=None, **fields) -> ProductModel:
     if 'description' in fields:
         model.description = _description(fields['description'])
     if 'image_url' in fields:
-        model.image_url = str(fields['image_url'] or '').strip()
+        model.image_url = _cover_address(fields['image_url'])
     if 'is_published_online' in fields:
         model.is_published_online = bool(fields['is_published_online'])
     if 'sort_order' in fields:
@@ -1576,9 +1598,13 @@ def variant_galleries(products) -> dict[int, dict]:
         {p.company_id for p in products})
 
     def public(product, address):
-        """(verified, is a demo) of a managed file of the product's company; None when the shop may not show it."""
-        found = states.get((product.company_id, storefront_media.managed_public_id(address)))
-        return found if found is not None and found[0] else None
+        """
+        `(canonical address, is a demo)` of a file the shop serves (its own path, a file of the product's company, licence
+        verified); None when the shop may not show it. Review of #489: never the stored string, never another host.
+        """
+        public_id = storefront_media.shop_public_id(address)
+        found = states.get((product.company_id, public_id)) if public_id else None
+        return (storefront_media.shop_address(public_id), found[1]) if found is not None and found[0] else None
 
     out: dict[int, tuple[str, list]] = {}
     plain = []
@@ -1587,12 +1613,12 @@ def variant_galleries(products) -> dict[int, dict]:
         for row in own.get(product.pk, ()):
             found = public(product, row['image_url'])
             if found:
-                gallery.append({'url': row['image_url'], 'alt_text': row['alt_text'], 'is_primary': row['is_primary'],
+                gallery.append({'url': found[0], 'alt_text': row['alt_text'], 'is_primary': row['is_primary'],
                                 'width': row['width'], 'height': row['height'], 'is_demo': found[1]})
         if not gallery and product.image_url:
             found = public(product, product.image_url)
             if found:
-                gallery = [{'url': product.image_url, 'alt_text': '', 'is_primary': True, 'width': 0, 'height': 0,
+                gallery = [{'url': found[0], 'alt_text': '', 'is_primary': True, 'width': 0, 'height': 0,
                             'is_demo': found[1]}]
         if not gallery and product.pk in colour_of:
             source = 'finish'
@@ -1616,7 +1642,7 @@ def variant_galleries(products) -> dict[int, dict]:
             # same licence gate (a managed file of the company, verified; its real demo flag).
             found = public(product, cover) if cover and product.product_model_id not in with_colour else None
             if found:
-                out[product.pk] = ('cover', [{'url': cover, 'alt_text': '', 'is_primary': True, 'width': 0,
+                out[product.pk] = ('cover', [{'url': found[0], 'alt_text': '', 'is_primary': True, 'width': 0,
                                               'height': 0, 'is_demo': found[1]}])
     result = {}
     for product_id, (source, gallery) in out.items():
@@ -1630,6 +1656,30 @@ def variant_galleries(products) -> dict[int, dict]:
             'image_is_demo': bool(primary and primary['is_demo']),
         }
     return result
+
+
+def public_covers(models) -> dict[int, tuple[str, bool]]:
+    """
+    COVER-LICENCE-GATE — the cover each model may show on the shop: model id → `(address, is a demo resource)`, or
+    `('', False)` when it may show none. The rule of every other device picture (owner, 2026-11-23; IMG-GATE-01;
+    `finish_media.is_public`): a managed upload of the model's OWN company whose licence somebody verified. An external
+    address (a manufacturer's CDN, another shop), an upload nobody verified or another company's file is never served
+    — the panel still keeps it as the company saved it (`cover_public` says so). A verified demo resource is served and
+    flagged, as the shop labels it «Imagen referencial». One query whatever the number of models.
+    """
+    from .finish_media import shop_states
+
+    models = [model for model in models if model is not None]
+    states = shop_states([model.image_url for model in models if model.image_url],
+                         {model.company_id for model in models})
+    out: dict[int, tuple[str, bool]] = {}
+    for model in models:
+        # Review of #489: only the shop's own path (never the same path under another host), served canonically.
+        public_id = storefront_media.shop_public_id(model.image_url)
+        found = states.get((model.company_id, public_id)) if public_id else None
+        out[model.pk] = ((storefront_media.shop_address(public_id), found[1]) if found is not None and found[0]
+                         else ('', False))
+    return out
 
 
 def variant_pictures(products) -> dict[int, tuple[str, bool, bool]]:
@@ -1687,7 +1737,7 @@ def public_model(model, branch) -> dict:
     from .accessory_compat import for_model_public
     from .finish_media import colour_attribute_ids, public_payload as finish_public_payload, shop_states
     from .models import ModelFinishImage, ModelOption
-    from .storefront_media import managed_public_id
+    from .storefront_media import shop_public_id
     from .supply_services import on_order_payload
 
     variants = list(
@@ -1782,8 +1832,11 @@ def public_model(model, branch) -> dict:
     states = shop_states([row.image_url for row in finish_rows], {model.company_id})
 
     def state(address) -> tuple[bool, bool]:
-        """(licence verified, is a demo) of a managed file of this company; (False, False) for any other address."""
-        return states.get((model.company_id, managed_public_id(address)), (False, False))
+        """
+        (licence verified, is a demo) of a file of this company the shop serves (its own path at the start, review of
+        #489); (False, False) for any other address.
+        """
+        return states.get((model.company_id, shop_public_id(address)), (False, False))
 
     # Owner, 2026-11-23: a finish picture is on the shop only once its licence is verified (`finish_media.is_public`);
     # until then the finish is `image_pending` here and the picture stays in the panel.
@@ -1820,11 +1873,16 @@ def public_model(model, branch) -> dict:
             used_units.append(public_unit(unit, product, labels, default_warranty_days=default_warranty))
 
     labels = line_labels(model.company)
+    cover, cover_is_demo = public_covers([model])[model.pk]
     return {
         'slug': model.slug,
         'name': model.name,
         'description': model.description,
-        'image_url': model.image_url,
+        # COVER-LICENCE-GATE: only a verified upload of the company (`public_covers`); '' otherwise, so every surface
+        # built on this page (OpenGraph, JSON-LD, the page of a model without a line) shows its placeholder.
+        'image_url': cover,
+        # Only on a demo cover (the shop labels it «Imagen referencial»): every other page keeps its known shape.
+        **({'image_is_demo': True} if cover_is_demo else {}),
         'category': (
             {'slug': model.category.slug, 'name': model.category.name} if model.category_id else None
         ),

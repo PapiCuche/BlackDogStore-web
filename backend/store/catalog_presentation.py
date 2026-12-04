@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from . import finish_media, model_palette
+from . import device_catalog, finish_media, model_palette
 from .models import ModelOption, Product, Promotion, SupplierOffer
 
 
@@ -69,7 +69,9 @@ def commercial_summary(model, *, may_view_costs: bool, may_view_promotions: bool
         'model_id': model.pk,
         'visibility': {'is_published_online': model.is_published_online, 'is_featured': model.is_featured,
                        'sort_order': model.sort_order},
+        # COVER-LICENCE-GATE: a saved cover (`has_cover`) and whether the shop shows it (`cover_public`, the shop's rule).
         'content': {'has_description': bool(model.description.strip()), 'has_cover': bool(model.image_url),
+                    'cover_public': bool(device_catalog.public_covers([model])[model.pk][0]),
                     'reference_key': model.reference_key},
         'palette': {
             'has_palette': bool(roles),

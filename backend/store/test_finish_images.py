@@ -753,6 +753,7 @@ class PublicFinishGalleryTest(FinishApiBase):
     def test_the_models_cover_is_never_a_variants_gallery(self):
         cover = self.stored()
         ProductModel.objects.filter(pk=self.model.pk).update(image_url=cover.url)
+        verify_files(cover.url)     # COVER-LICENCE-GATE: only a verified cover is served at all
         body = self.detail()
         self.assertEqual(body['image_url'], cover.url)   # the cover stays, for lists
         for row in body['variants']:

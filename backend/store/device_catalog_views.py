@@ -117,6 +117,9 @@ class PublicModelListView(APIView):
 
         line = request.query_params.get('line')
         results = []
+        # COVER-LICENCE-GATE: a card shows the cover only when the shop may (`public_covers`, one query for the page).
+        models = list(models)
+        covers = device_catalog.public_covers(models)
         for model in models:
             has_new, has_units = bool(new_by_model.get(model.pk)), bool(used_by_model.get(model.pk))
             # A model sold only as used devices, with none on the shelf, is
@@ -136,7 +139,10 @@ class PublicModelListView(APIView):
             }
             sold_out = not (for_sale[line] if line in for_sale else any(for_sale.values()))
             results.append({
-                'slug': model.slug, 'name': model.name, 'image_url': model.image_url,
+                'slug': model.slug, 'name': model.name,
+                'image_url': covers[model.pk][0],
+                # Only on a demo cover, like `is_featured`: every other card keeps the shape it always had.
+                **({'image_is_demo': True} if covers[model.pk][1] else {}),
                 'category': {'slug': model.category.slug, 'name': model.category.name} if model.category_id else None,
                 # Sold out, it is the last configured price: shown, not sold.
                 'from_price': f'{min(prices):.2f}' if prices else None,
@@ -228,6 +234,8 @@ def _model_payload(model, *, variants=False, has_palette=None, counts=None):
         'id': model.pk, 'name': model.name, 'slug': model.slug,
         'category_id': model.category_id, 'category_name': model.category.name if model.category_id else '',
         'description': model.description, 'image_url': model.image_url,
+        # COVER-LICENCE-GATE: whatever was saved stays in `image_url`; whether the shop shows it is said here.
+        'cover_public': bool(device_catalog.public_covers([model])[model.pk][0]) if variants else None,
         'is_published_online': model.is_published_online, 'sort_order': model.sort_order,
         # PR E: shown first in the public list.
         'is_featured': model.is_featured,

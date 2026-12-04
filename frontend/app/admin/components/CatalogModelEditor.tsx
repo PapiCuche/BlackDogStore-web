@@ -1441,7 +1441,17 @@ export function CatalogModelEditor({
             <div><dt className="text-xs text-muted">Dirección</dt><dd className="font-mono text-foreground">/modelo/{model.slug}</dd></div>
             <div><dt className="text-xs text-muted">Categoría</dt><dd className="text-foreground">{categories.find((c) => c.id === model.category_id)?.name ?? (model.category_id ? "—" : "Sin categoría")}</dd></div>
             <div><dt className="text-xs text-muted">Tienda</dt><dd className="text-foreground">{model.is_published_online ? "Publicado" : "Oculto"}{model.is_featured ? " · destacado" : ""} · orden {model.sort_order ?? 0}</dd></div>
-            <div className="md:col-span-2"><dt className="text-xs text-muted">Imagen</dt><dd className="text-foreground"><ModelImage url={model.image_url} name={model.name} /></dd></div>
+            <div className="md:col-span-2">
+              <dt className="text-xs text-muted">Imagen</dt>
+              <dd className="text-foreground"><ModelImage url={model.image_url} name={model.name} /></dd>
+              {model.image_url && model.cover_public === false ? (
+                // COVER-LICENCE-GATE: kept as saved, never shown on the shop until it is a verified upload.
+                <dd data-testid="cover-not-public" className="mt-2 max-w-xl text-xs leading-5 text-muted">
+                  No visible en la tienda: la portada debe ser una imagen subida a la tienda con su licencia verificada.
+                  Usa «Usar como portada del modelo» sobre una foto verificada de una variante.
+                </dd>
+              ) : null}
+            </div>
             <div className="md:col-span-2">
               <dt className="text-xs text-muted">Descripción</dt>
               <dd className="mt-1">

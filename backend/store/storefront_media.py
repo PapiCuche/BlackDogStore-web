@@ -265,9 +265,33 @@ _NO_LONGER_EXISTS = 'Esa imagen ya no existe. Súbela de nuevo.'
 
 
 def managed_public_id(value) -> str | None:
-    """El identificador, si `value` es la dirección de una imagen subida aquí."""
+    """
+    El identificador, si `value` NOMBRA una imagen subida aquí, esté donde esté la ruta dentro de la dirección.
+
+    Es la lectura del barrido y de las comprobaciones de propiedad: una dirección que nombra un archivo lo mantiene
+    vivo. NO decide qué muestra la tienda: para eso, `shop_public_id` (revisión de #489).
+    """
     match = _MANAGED_ADDRESS.search(str(value or ''))
     return match.group(1) if match else None
+
+
+#: Lo que la tienda SIRVE (revisión de #489): una dirección que EMPIEZA por la ruta propia de las imágenes. La misma ruta
+#: bajo otro host (`https://otro/api/storefront/images/<id>`) es una imagen de ese host, nunca nuestra, aunque el
+#: identificador sea de un archivo verificado.
+_SHOP_ADDRESS = re.compile(r'^/api/storefront/images/([0-9a-f]{32})(?:/|$|[?#])')
+#: The ASCII whitespace `urlsplit` drops at both ends (the inventory SQL trims exactly these characters).
+SHOP_ADDRESS_TRIM = ' \t\n\r\f\v'
+
+
+def shop_public_id(value) -> str | None:
+    """El identificador de una imagen que la tienda puede SERVIR: sólo su propia ruta, al principio de la dirección."""
+    match = _SHOP_ADDRESS.match(str(value or '').strip(SHOP_ADDRESS_TRIM))
+    return match.group(1) if match else None
+
+
+def shop_address(public_id: str) -> str:
+    """La dirección canónica que la tienda sirve para un archivo: nunca la cadena guardada (revisión de #489)."""
+    return f'/api/storefront/images/{public_id}'
 
 
 def reference_fields() -> list[tuple[type[models.Model], str]]:

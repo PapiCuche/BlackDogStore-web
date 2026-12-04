@@ -21,9 +21,13 @@
 --     `#` or its end (`catalog_photo_inventory.shop_public_id`, case-sensitive). The same path under another host is
 --     that host's picture (review of #489);
 --   * an external cover's host: what `urllib.parse.urlsplit(address).hostname` reads — after `scheme://` or a bare
---     `//`, without user information or port, an IPv6 literal without its brackets, lower-cased; else `other`;
+--     `//`, without user information or port, an IPv6 (or IPvFuture `v…`) literal without its brackets, lower-cased;
+--     else `other`. Brackets that hold no IPv6 shape (`[foo]`, `[1.2.3.4]`) are `other`, as `urlsplit` refuses them;
+--     a malformed IPv6 such as `[:::::]` is the one known difference (the SQL does not validate the address);
 --   * option labels in a list: by their position, then `lower(label)`, then the label, in code-point order (the
---     command does the same; `lower()` of a non-ASCII letter follows the database's locale);
+--     command does the same). Known caveat: PostgreSQL's `lower()` of a NON-ASCII letter follows the database's
+--     LC_CTYPE (with the C locale `Á` stays `Á`), while Python lowers every letter; two labels at the same position
+--     that differ only there may list in another order. ASCII labels always agree;
 --   * colour dimension (D-PRC-8): the company's attribute with role `color`; with none, its attributes of kind `color`;
 --   * a model's options: its palette plus the options of its ACTIVE variants; a finish: a colour of those, or a colour
 --     that already has finish pictures; the per-finish variant counts are NEW, active variants only;
@@ -54,9 +58,9 @@ WITH company AS (
            CASE
              WHEN m.address = '' THEN 'none'
              WHEN m.address ~ '^/api/storefront/images/[0-9a-f]{32}(?:/|$|[?#])' THEN 'managed'
-             WHEN m.address ~ '^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//(?:[^/?#]*@)?(?:\[[^]/?#]+\]|[^/:?#@[]+)'
+             WHEN m.address ~ '^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//(?:[^/?#]*@)?(?:\[(?:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*|[vV][0-9A-Fa-f]+\.[^]/?#]+)\]|[^/:?#@[]+)(?:[:/?#]|$)'
                THEN 'external ' || lower(btrim(substring(m.address
-                      FROM '^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//(?:[^/?#]*@)?(\[[^]/?#]+\]|[^/:?#@[]+)'), '[]'))
+                      FROM '^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//(?:[^/?#]*@)?(\[(?:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*|[vV][0-9A-Fa-f]+\.[^]/?#]+)\]|[^/:?#@[]+)(?:[:/?#]|$)'), '[]'))
              ELSE 'other'
            END AS cover
       FROM (SELECT p.id, p.name, p.slug, (p.is_published_online AND p.is_active) AS published,

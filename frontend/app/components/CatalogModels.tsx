@@ -17,6 +17,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { ProductImage } from "./ProductImage";
 import { formatMoney } from "../lib/format";
+import { REFERENCE_IMAGE_LABEL } from "../lib/model-configurator";
 import {
   SOLD_OUT_LABEL,
   fetchCatalogModels,
@@ -116,6 +117,12 @@ export function CatalogModels({ category, line, onLineChange, onLoaded }: Props)
                       </div>
                     </div>
                   )}
+                  {model.image_url && model.image_is_demo ? (
+                    // COVER-LICENCE-GATE: a demo resource is said, never presented as the product.
+                    <span className="absolute bottom-3 left-3 rounded-full border border-bd-border bg-background px-2 py-0.5 text-[10px] font-medium text-muted">
+                      {REFERENCE_IMAGE_LABEL}
+                    </span>
+                  ) : null}
                   {model.sold_out ? (
                     <div className="absolute left-3 top-3">
                       <span className="rounded-full border border-danger-border bg-danger-surface px-2 py-0.5 text-[9px] font-bold uppercase tracking-widest text-danger">

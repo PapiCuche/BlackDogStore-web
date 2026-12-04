@@ -824,7 +824,7 @@ export function ModelConfiguratorV4({
             <Slots
               gallery={
                 <Gallery
-                  pictures={model.image_url ? [{ url: model.image_url, alt_text: "" }] : []}
+                  pictures={model.image_url ? [{ url: model.image_url, alt_text: "", is_demo: model.image_is_demo }] : []}
                   index={0}
                   onIndex={() => {}}
                   source="catalog"

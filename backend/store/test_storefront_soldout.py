@@ -167,7 +167,8 @@ class UsedOnlyModelTest(SoldOutShop, TestCase):
         card = self.card(model=self.old)
         self.assertIsNotNone(card)
         self.assertEqual((card['has_new'], card['has_used'], card['sold_out']), (False, True, True))
-        self.assertEqual(card['image_url'], '/api/storefront/images/viejo')
+        # COVER-LICENCE-GATE: that address is no verified upload of the company, so the card shows no cover.
+        self.assertEqual(card['image_url'], '')
         self.assertIsNone(card['from_price'], 'a used variant has no price of its own')
         self.assertIsNotNone(self.card('?line=used', model=self.old))
         self.assertIsNone(self.card('?line=new', model=self.old))

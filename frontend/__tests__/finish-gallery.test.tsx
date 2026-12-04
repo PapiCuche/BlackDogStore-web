@@ -248,6 +248,20 @@ describe('colour chips follow the colour dimension (D-PRC-8), not only the `colo
   });
 });
 
+describe('variantGallery on an older server: a colourless model\'s demo cover stays a demo', () => {
+  it('keeps `image_is_demo` on the cover it falls back to', () => {
+    const model = {
+      ...(modelFixture() as unknown as CatalogModel),
+      attributes: [{ id: 3, name: 'Capacidad', kind: 'text', role: 'capacity', sort_order: 0, options: [] }],
+      image_url: MANAGED(99), image_is_demo: true,
+    } as CatalogModel;
+    const variant = { ...model.variants[0], options: { '3': 11 }, image_url: '', images: [] } as Variant;
+    delete variant.gallery;
+    model.variants = [variant];
+    expect(variantGallery(model, variant)).toEqual([expect.objectContaining({ url: MANAGED(99), is_demo: true })]);
+  });
+});
+
 describe('touch: a horizontal swipe on the photo moves within the finish', () => {
   async function renderBlue() {
     model = finishModel();
@@ -330,6 +344,26 @@ describe('touch: the swipe never fights a pinch, a cancelled gesture or another 
     fireEvent.touchCancel(stage, { touches: [], changedTouches: [point(7, 300)] });
     fireEvent.touchEnd(stage, { touches: [], changedTouches: [point(7, 100)] });
     expect(thumbs()[0]).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('with reduced motion the strip jumps instead of gliding', async () => {
+    const original = window.matchMedia;
+    window.matchMedia = jest.fn((query: string) => ({
+      matches: query.includes('prefers-reduced-motion: reduce'), media: query, onchange: null,
+      addListener: jest.fn(), removeListener: jest.fn(), addEventListener: jest.fn(), removeEventListener: jest.fn(),
+      dispatchEvent: jest.fn(),
+    })) as unknown as typeof window.matchMedia;
+    try {
+      const stage = await renderBlue();
+      const strip = screen.getByRole('group', { name: 'Elegir foto' });
+      const scrollTo = jest.fn();
+      Object.assign(strip, { scrollTo, scrollLeft: 0 });
+      fireEvent.touchStart(stage, { touches: [point(4, 300)] });
+      fireEvent.touchEnd(stage, { touches: [], changedTouches: [point(4, 100)] });
+      expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ behavior: 'auto' }));
+    } finally {
+      window.matchMedia = original;
+    }
   });
 
   it('after a swipe only the thumbnail strip scrolls, centring the chosen one; the page never moves', async () => {

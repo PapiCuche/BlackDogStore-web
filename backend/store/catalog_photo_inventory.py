@@ -18,11 +18,10 @@ options, variants and publication around them, so the owner sees what to photogr
 """
 from __future__ import annotations
 
-import re
-
 from urllib.parse import urlsplit
 
 from .finish_media import colour_attribute_ids
+from .storefront_media import SHOP_ADDRESS_TRIM, shop_public_id
 from .models import (
     BranchStock, ModelFinishImage, ModelOption, Product, ProductModel, ProductVariantOption, StorefrontImage,
     VariantAttribute,
@@ -40,19 +39,10 @@ _ROLE_KEYS = {
 }
 
 
-#: What the shop itself serves (review of #489): an address that STARTS with the shop's own image path. The same
-#: path under another host (`https://elsewhere/api/storefront/images/<id>`) is that host's picture, never ours. The
-#: SQL script uses the same pattern.
-_SHOP_ADDRESS = re.compile(r'^/api/storefront/images/([0-9a-f]{32})(?:/|$|[?#])')
-#: The ASCII whitespace `urlsplit` drops at both ends; the SQL trims exactly these characters. (Whitespace INSIDE an
-#: address is not normalised on either side: the panel strips what it saves.)
-_TRIM = ' \t\n\r\f\v'
-
-
-def shop_public_id(address) -> str | None:
-    """The public id of an address the shop itself serves, or None (anchored, unlike the sweep's `managed_public_id`)."""
-    match = _SHOP_ADDRESS.match(str(address or '').strip(_TRIM))
-    return match.group(1) if match else None
+#: What the shop itself serves is `storefront_media.shop_public_id` (its own path at the START of the address; the same
+#: path under another host is that host's picture, review of #489). The SQL script uses the same pattern and trims the
+#: same characters (`SHOP_ADDRESS_TRIM`; whitespace INSIDE an address is not normalised on either side).
+_TRIM = SHOP_ADDRESS_TRIM
 
 
 def _cover(address: str) -> dict:

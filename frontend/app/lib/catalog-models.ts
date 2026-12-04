@@ -30,7 +30,10 @@ export type CategoryRef = { slug: string; name: string } | null;
 export type CatalogModelCard = {
   slug: string;
   name: string;
+  /** COVER-LICENCE-GATE: only a verified upload of the shop; '' when it may show none (the card's placeholder). */
   image_url: string;
+  /** Sent only on a demo cover: the card says «Imagen referencial». */
+  image_is_demo?: boolean;
   category: CategoryRef;
   from_price: string | null;
   has_new: boolean;
@@ -188,7 +191,10 @@ export type CatalogModel = {
   slug: string;
   name: string;
   description: string;
+  /** COVER-LICENCE-GATE: only a verified upload of the shop; '' when it may show none. */
   image_url: string;
+  /** Sent only on a demo cover: shown as «Imagen referencial», never presented as the product (JSON-LD). */
+  image_is_demo?: boolean;
   category: CategoryRef;
   attributes: ModelAttribute[];
   lines: Lines;

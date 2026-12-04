@@ -171,7 +171,23 @@ export function variantShareImage(variant: Variant, origin: string | null): stri
   return variantPictures(variant).map((url) => absoluteUrl(url, origin)).find(Boolean) ?? "";
 }
 
-export type ModelForJsonLd = Pick<CatalogModel, "slug" | "name" | "image_url" | "attributes" | "variants">;
+/**
+ * COVER-LICENCE-GATE (V3 and V4 model pages share it) — the picture a shared link shows, or '' for none:
+ *  · with a variant of the model chosen (`?variante=`): its own picture (`variantShareImage`), never the cover;
+ *  · otherwise the model's cover — the server sends one only once its licence is verified — unless it is a demo
+ *    resource, which is not presented as the product (the JSON-LD rule);
+ *  · with no picture the shop may show: the shop's own logo (the root layout's default), never another photo.
+ */
+export function shareImage(
+  model: Pick<CatalogModel, "image_url" | "image_is_demo" | "variants">, variantSlug: string | undefined,
+  origin: string | null, logoUrl: string,
+): string {
+  const chosen = variantSlug ? (model.variants ?? []).find((variant) => variant.slug === variantSlug) : undefined;
+  const image = chosen ? variantShareImage(chosen, origin) : model.image_is_demo ? "" : absoluteUrl(model.image_url, origin);
+  return image || absoluteUrl(logoUrl, origin) || "";
+}
+
+export type ModelForJsonLd = Pick<CatalogModel, "slug" | "name" | "image_url" | "image_is_demo" | "attributes" | "variants">;
 
 /**
  * CATALOG-REFERENCE-01 · PR D — a variant's pictures for its `Product`: what the page shows for it, as the SERVER
@@ -254,7 +270,8 @@ export function modelGroupJsonLd(model: ModelForJsonLd, origin: string | null, s
     "@type": "ProductGroup",
     name: model.name,
     description: summary || undefined,
-    image: [absoluteUrl(model.image_url, origin)].filter(Boolean),
+    // COVER-LICENCE-GATE: the server sends only a verified cover; a demo resource is never presented as the product.
+    image: [model.image_is_demo ? "" : absoluteUrl(model.image_url, origin)].filter(Boolean),
     url,
     productGroupID: model.slug,
     variesBy: variants.some((variant) => "color" in variant) ? ["https://schema.org/color"] : undefined,

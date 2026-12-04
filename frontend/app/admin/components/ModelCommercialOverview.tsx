@@ -108,9 +108,18 @@ export function SummaryRows({ summary, canSeeCosts }: { summary: CommercialSumma
         {visibility.is_featured ? " · destacado (va primero en la lista)" : " · no destacado"}
         {` · orden ${visibility.sort_order}`}
       </Row>
-      <Row title="Texto comercial y descripción" tone={content.has_description ? "ok" : "todo"} href="#modelo" action="Ir a la descripción">
+      {/* COVER-LICENCE-GATE: a saved cover the shop does not show is something left to do, not «Listo». */}
+      <Row
+        title="Texto comercial y descripción"
+        tone={content.has_description && !(content.has_cover && content.cover_public === false) ? "ok" : "todo"}
+        href="#modelo"
+        action="Ir a la descripción"
+      >
         {content.has_description ? "Tiene descripción con sus características." : "Sin descripción: escribe el texto comercial y las características."}
-        {content.has_cover ? " Tiene portada para las listas." : " Sin portada para las listas."}
+        {!content.has_cover ? " Sin portada para las listas."
+          : content.cover_public === false
+            ? " Tiene portada, pero la tienda no la muestra: falta una imagen subida a la tienda con la licencia verificada."
+            : " Tiene portada para las listas."}
       </Row>
       <Row title="Capacidades, colores, SIM y regiones" tone={palette.has_palette ? "ok" : "todo"} href="#paleta" action="Ir a las opciones">
         {palette.has_palette ? options.join(" · ") : "Sin paleta: marca qué opciones admite el modelo."}

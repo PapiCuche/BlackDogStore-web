@@ -3,12 +3,12 @@ import { notFound } from "next/navigation";
 import { JsonLd } from "../../components/JsonLd";
 import ModelDetail from "../../components/ModelDetail";
 import type { CatalogModel } from "../../lib/catalog-models";
-import { readCatalogModel, type ServerModelRead } from "../../lib/catalog-models-server";
+import { readCatalogModel, readStorefrontConfig, type ServerModelRead } from "../../lib/catalog-models-server";
 import { isE2eMockedModel } from "../../lib/e2e-mocked-models";
 import { markdownToPlainText } from "../../lib/markdown-lite";
 import { canonical } from "../../lib/canonical";
 import { siteOrigin } from "../../lib/site-origin";
-import { V3_MODEL_PATHS, breadcrumbJsonLd, modelGroupJsonLd, v3ModelPath, variantShareImage } from "../../lib/structured-data";
+import { V3_MODEL_PATHS, breadcrumbJsonLd, modelGroupJsonLd, shareImage, v3ModelPath } from "../../lib/structured-data";
 // CATALOG-REFERENCE-01 · PR D: the configurator block's tokens. Every rule of this sheet is scoped to
 // `[data-design="v4"]` (`storefront-v4-route.test.tsx`), so loading it here restyles nothing outside the block.
 import "../../v4/v4.css";
@@ -54,13 +54,13 @@ const FAILED_READ: Metadata = { title: "Modelo", robots: { index: false, follow:
 /**
  * PR D (review of #373) — the picture a shared link shows. With `?variante=` naming one of the model's new variants:
  * that variant's own picture (`variantShareImage`: its gallery as the server resolved it, the shop's own, not a demo),
- * or NONE when it has none («Imagen pendiente») — never the cover, which is one colour's photo. Without it: the
- * model's cover, as before.
+ * or none of its own when it has none («Imagen pendiente») — never the cover, which is one colour's photo. Without
+ * it: the model's cover. COVER-LICENCE-GATE: the server sends a cover only once its licence is verified, and a demo
+ * cover is not presented as the product (the JSON-LD rule); with no picture the shop may show, the shop's own logo.
  */
 async function previewImages(model: CatalogModel, value: string | string[] | undefined) {
-  const chosen = typeof value === "string" ? (model.variants ?? []).find((variant) => variant.slug === value) : undefined;
-  if (!chosen) return model.image_url ? [{ url: model.image_url }] : [];
-  const image = variantShareImage(chosen, await siteOrigin());
+  const [origin, config] = await Promise.all([siteOrigin(), readStorefrontConfig()]);
+  const image = shareImage(model, typeof value === "string" ? value : undefined, origin, config.branding.logo_url);
   return image ? [{ url: image }] : [];
 }
 

@@ -2336,6 +2336,11 @@ export type AdminCatalogModel = {
   used_unit_count: number;
   /** A1: whether the model says which options it admits («Opciones de este modelo»). */
   has_palette?: boolean;
+  /**
+   * COVER-LICENCE-GATE: whether the shop shows the saved cover (a verified upload of the company). Only on a model's
+   * detail; `null` in a list, absent from an older server.
+   */
+  cover_public?: boolean | null;
   /** VARIANT-SAFE-01: a deactivated model is out of the public shop (absent from an older server). */
   is_active?: boolean;
   /**
