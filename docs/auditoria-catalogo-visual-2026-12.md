@@ -21,32 +21,52 @@ Estados: `IMPLEMENTADO` · `PARCIAL` · `PENDIENTE` · `BLOCKED` (AGENTS §4).
 |---|---|---|---|---|---|
 | Galería por acabado (`ModelFinishImage`: empresa, modelo, color, orden, principal única, vista) | IMPLEMENTADO | `backend/store/models.py:13342`; migraciones 0182 y 0185 (`view`) | — | `test_finish_images.FinishImageModelTest` | — |
 | Procedencia y licencia del archivo (`source_kind`, `source_url`, `license`, `attribution`, `license_verified_by/at`) | IMPLEMENTADO | `backend/store/models.py:10552`–`10585` | De la procedencia sólo `is_demo` es público | `ProvenanceFieldsTest`, `PublicFinishLicenceTest` | Panel: «Revisé la licencia o la autorización» (`FinishImagesManager.tsx:706`) |
-| Subir, reemplazar, editar, ordenar y quitar fotos de un acabado | IMPLEMENTADO | `finish_media.py:424` (`add_image`), `:456` (`replace_image`), `finish_media_views.py:58` | Ver = `products.view`, escribir = `products.manage`; empresa del contexto; modelo, foto o color ajenos = 404; tope `FINISH_IMAGE_MAX_PER_COLOUR` (`finish_media.py:72`) | `FinishUploadTest`, `FinishEditTest`, `FinishPermissionsTest` | `/admin/products/models/<id>` · «Imágenes por acabado» |
+| Subir, reemplazar, editar, ordenar y quitar fotos de un acabado | IMPLEMENTADO | `finish_media.py:424` (`add_image`), `:456` (`replace_image`); `finish_media_views.py:58` (empresa y permiso), `:79` (subida, `POST`) | Ver = `products.view`, escribir = `products.manage`; empresa del contexto; modelo, foto o color ajenos = 404; tope `FINISH_IMAGE_MAX_PER_COLOUR` (`finish_media.py:72`) | `FinishUploadTest`, `FinishEditTest`, `FinishPermissionsTest` | `/admin/products/models/<id>` · «Imágenes por acabado» |
 | Validación de archivos (decodificador decide el tipo; sólo PNG/JPEG/WebP de un fotograma; tope antes de leer; recodificado desde los píxeles) | IMPLEMENTADO · **pruebas en la ruta de acabados añadidas (#484)** | `storefront_media.py:75` (`read_upload`), `:96` (`_open`), `:154` (píxeles nuevos); `finish_media_views.py:90` (413); `next.config.ts:129` (`dangerouslyAllowSVG: false`) | — | antes sólo en la ruta de imágenes de la tienda (`test_storefront_media`); ahora también `test_catalog_photo_inventory.FinishUploadHardeningTest` y E2E A | — |
 | Regla pública: la variante muestra sus fotos verificadas → las verificadas de su acabado → «Imagen pendiente»; nunca otro color ni la portada (salvo modelo sin color) | IMPLEMENTADO | `device_catalog.py:1514` (`variant_galleries`), `:1657` (`public_model`), `:1790` (sólo licencia verificada, propietario 2026-11-23); `finish_media.py:86` (dimensión de color, D-PRC-8), `:160` (`is_public`) | `GET /api/catalog/models/<slug>/`: `gallery`, `image_pending`, `finish_images` | `PublicFinishGalleryTest`, `CoverOnlyForAColourlessModelTest` | Ficha `/modelo/<slug>` |
 | Configurador: elegir una opción conserva lo compatible y dice lo que movió; preferencia recordada | IMPLEMENTADO | `catalog-models.ts:542` (`chooseOption`), `:583` (`choiceOutcome`); `model-configurator.ts:259` | — | `storefront-v4-*.test.tsx`, E2E `storefront-v4-configurator` (simulado) | Ficha |
 | `?variante=` (abre la variante en el primer HTML; `replaceState` al elegir; OpenGraph y JSON-LD con la foto de la variante) | IMPLEMENTADO | `model-configurator.ts:392`; `app/modelo/[slug]/page.tsx:60`, `:118` | Canónica sin parámetro | `storefront-v4-variant-url.test.tsx`, E2E `catalog-f12` | Ficha |
 | Cambio de foto sin mostrar otro color (`CrossfadeStage`: otro acabado vacía la caja al instante; 1,2 s máximo de espera) | IMPLEMENTADO | `components/v4/CrossfadeStage.tsx:63`, `:32` | — | unitarias; **E2E C nueva** con observador de fotogramas | Ficha |
 | «Imagen pendiente» en la misma caja, con nombre accesible | IMPLEMENTADO | `components/ImagePending.tsx:14`; `model-configurator.ts:289` | — | `finish-gallery.test.tsx`; E2E C y E | Ficha, carrito, checkout |
-| Chips de color con miniatura del acabado → muestra → sólo nombre; nombre del color elegido junto al título | **PARCIAL → corregido en #485** | Antes los chips miraban sólo el **tipo** `color` (`ModelConfiguratorV4.tsx`, `isColor = attribute.kind === "color"`), mientras servidor y `variantGallery` usan el **rol** primero (D-PRC-8). Ahora `isFinish = colourIds.includes(attribute.id)` (`ModelConfiguratorV4.tsx:211` en #485) | — | 2 pruebas nuevas en `finish-gallery.test.tsx` (rojas antes) | Ficha |
+| Chips de color con miniatura del acabado → muestra → sólo nombre; nombre del color elegido junto al título | **PARCIAL → corregido en #485** | Antes los chips miraban sólo el **tipo** `color` (`ModelConfiguratorV4.tsx:203` en `master`, `isColor = attribute.kind === "color"`), mientras servidor y `variantGallery` usan el **rol** primero (D-PRC-8). Ahora `isFinish = colourIds.includes(attribute.id)` (`ModelConfiguratorV4.tsx:211` en #485) | — | 2 pruebas nuevas en `finish-gallery.test.tsx` (rojas antes) | Ficha |
 | Navegación táctil de la galería | **PENDIENTE → corregido en #485** | Sólo las miniaturas cambiaban de foto. Ahora un deslizamiento horizontal sobre la foto pasa a la siguiente o anterior del mismo acabado (`SWIPE_MIN_PX = 40`, sin dar la vuelta; vertical = desplazar la página) | — | 2 pruebas nuevas (rojas antes); E2E D | Ficha (móvil y tableta) |
 | Foto del carrito y del checkout = la de la ficha | IMPLEMENTADO | `device_catalog.variant_pictures` | — | `CartPictureTest`, E2E `catalog-f12` | Carrito, checkout |
 | Fotos propias de una variante (galería de producto) con la misma compuerta de licencia | IMPLEMENTADO (IMG-GATE-01) | `product_media.py:183`; `device_catalog.py:1514` | `products.manage` | `test_product_images`, `PublicFinishLicenceTest.test_a_variants_own_pictures_are_gated_too` | Ficha del producto en el panel |
 | Fotos individuales de seminuevos («esta foto es de este equipo exacto») | IMPLEMENTADO | `unit_media.py:93` (`public_photos_q`: atestada + foto propia + licencia verificada), `:125`, `:483` (`attest`) | Panel de equipos | `test_unit_photos` | Línea seminuevos de la ficha |
 | Importar fotos por manifiesto, idempotente | IMPLEMENTADO | `management/commands/import_finish_images.py` | Comando; nunca marca una licencia como verificada | `test_finish_manifest` | — |
 | Cobertura de acabados (`report_finish_coverage`, informe F4 `licensing`) | IMPLEMENTADO | `catalog_image_sources.py:208`, `:281` | `products.view` | `test_finish_coverage`, `LicensingReportTest` | «Fotos por acabado y licencias» |
-| Inventario por modelo con opciones, variantes, publicación y procedencia | **PENDIENTE → #484** | `catalog_photo_inventory` (comando) y `backend/scripts/catalog_photo_inventory.sql` | Sólo lectura, sin personas ni textos de licencia ni direcciones | `test_catalog_photo_inventory` (13) | — |
+| Inventario por modelo con opciones, variantes, publicación y procedencia | **PENDIENTE → #484** | `catalog_photo_inventory` (comando) y `backend/scripts/catalog_photo_inventory.sql` | Sólo lectura, sin personas ni textos de licencia ni direcciones | `test_catalog_photo_inventory` (19, el archivo SQL ejecutado con `psql` y comparado columna a columna con el comando) | — |
 | E2E autocontenida en CI (Chromium y WebKit) | **PENDIENTE → #485** | `catalog-f12` exige la copia de la base de desarrollo y no corre en CI. Nueva `e2e/catalog-visual.spec.ts` + workflow `e2e-catalog-visual.yml` | — | 5 escenarios × 2 motores | — |
 | Fotos autorizadas por color | **BLOCKED: LICENSING** | ADR §11: 0 de 205 acabados con foto en producción (2026-11-22) | Propietario | — | «Imagen pendiente» en la tienda |
 | Códigos de color aprobados | **BLOCKED: propietario** | ADR §11, D-F12-5 | — | — | Chips muestran la muestra de la empresa o sólo el nombre |
 
-**Observaciones sin cambio (decisiones del propietario):**
+**Portada del modelo sin compuerta de licencia — PARCIAL → corregido en #489 (revisión independiente de #488).**
+Toda foto de un equipo pasa la regla del propietario del 2026-11-23 (sólo un archivo subido a la tienda con la licencia
+verificada) salvo la **portada del modelo**, que salía tal como se guardó:
 
-- **Portada del modelo en listas.** `public_model` devuelve `image_url` del modelo tal cual (`device_catalog.py:1827`),
-  sin la compuerta de licencia que sí pasa una portada dentro de la galería de una variante. Según el ADR §11, en
-  producción hay productos con la foto enlazada a sitios ajenos (incluido el CDN de un fabricante). El inventario
-  nuevo informa el **host** de cada portada externa (`cover`). Reemplazarlas es decisión del propietario
-  (`BLOCKED: LICENSING`).
+- Origen: `public_model` (ficha, `device_catalog.py:1827`) y la lista pública (`device_catalog_views.py:139`) devuelven
+  `ProductModel.image_url` sin mirar la licencia; la portada sólo pasa la compuerta dentro de la galería de una variante
+  de un modelo sin color (`variant_galleries`).
+- Dónde se ve: tarjetas del catálogo V3 (`CatalogModels.tsx:105`) y de la portada V4 (`HomeV4.tsx:110`–`120`), vista
+  previa al compartir (`app/modelo/[slug]/page.tsx:62`), JSON-LD `ProductGroup.image` (`structured-data.ts:257`) y la
+  galería de un modelo sin línea que mostrar (`ModelConfiguratorV4.tsx:760`).
+- El panel acepta cualquier dirección externa como portada: `_claim_cover` (`device_catalog.py:320`–`331`) llama a
+  `storefront_media.claim`, que no comprueba lo que no es una imagen de la tienda (`storefront_media.py:323`–`325`).
+- Una portada subida a la tienda sin licencia verificada se mostraba sin rótulo (como foto propia).
+- Producción (lectura del 2026-12-04, §5): las portadas externas apuntan a `store.storeimages.cdn-apple.com` (95),
+  `images.openai.com` (19), `flexmobile.ca` (6), `www.apple.com` (6) y `cdsassets.apple.com` (1).
+
+Corrección (#489, PR propio, apilado sobre #485, sin desplegar): la portada sigue la misma regla que las fotos de
+acabado. El servidor la manda (`image_url`) sólo si es un archivo de la propia empresa con la licencia verificada, y
+`image_is_demo: true` si es un recurso demostrativo; si no, `''` y cada superficie muestra su marcador. La vista previa al
+compartir cae al logotipo de la tienda (el valor por omisión del sitio), nunca a otra foto; el JSON-LD nunca lleva un
+recurso demostrativo. El panel sigue guardando cualquier portada (una dirección de referencia puede quedarse mientras se
+consigue la licencia) y dice si la tienda la muestra (`cover_public`) y cómo hacerlo: «Usar como portada del modelo»
+sobre una foto verificada de una variante. Al desplegarse, las portadas externas de producción dejan de verse hasta que
+se reemplacen (GO propio).
+
+**Observación sin cambio:**
+
 - **Cabecera V3 con un nombre de tienda largo.** A 390 px en emulación móvil, un nombre de texto largo («Tienda visual de
   prueba») empuja el carrito fuera de la pantalla. Es la cabecera V3 del propietario y está fuera de este alcance
   (`PENDIENTE`, sin PR). La E2E usa un nombre corto.
@@ -76,7 +96,7 @@ un fabricante.
 
 | Aspecto | Hallazgo | Estado |
 |---|---|---|
-| Imagen grande y nítida | Caja 1:1 en móvil y 5:4 desde `sm`; `sizes` acotado (`ModelConfiguratorV4.tsx:246`); optimizador AVIF/WebP sólo para `/api/storefront/images/*` (`next.config.ts:126`) | Bien |
+| Imagen grande y nítida | Caja 1:1 en móvil y 5:4 desde `sm`; `sizes` acotado (`ModelConfiguratorV4.tsx:237` en `master`); optimizador AVIF/WebP sólo para `/api/storefront/images/*` (`next.config.ts:126`) | Bien |
 | Miniaturas | 72 px, `sizes="72px"`, diferidas (`loading="lazy"`, comprobado en E2E D), `aria-pressed` y «Ver imagen N de M» | Bien |
 | Contraste del selector | Elegido con borde y peso, agotado tachado y discontinuo, nunca sólo color; el nombre del color se escribe junto al título | Bien (ahora también con rol `color` y tipo `text`, #485) |
 | Proporción sin deformar | `object-fit: contain`; E2E D comprueba la proporción original 480×600 | Bien |
@@ -107,8 +127,10 @@ Resultado local (Next `next start` en :3190, Django en :8190, PostgreSQL `catvis
 En CI (workflow `E2E catalog visual`, sobre la cabeza de #485): Chromium 5/5 y WebKit 5/5. El primer intento se canceló
 a los 30 min esperando un espejo de paquetes lento en `playwright install --with-deps`; el trabajo tiene ahora 45 min.
 Backend completo de #484 (`Django tests on PostgreSQL`, 6 fragmentos): verde.
-Backend: `test_catalog_photo_inventory` 13 pruebas; con `test_finish_images` y `test_finish_coverage`, 100 OK.
-Frontend: 337 suites, 5436 pruebas; `tsc`, `lint` y `build` OK.
+Backend: `test_catalog_photo_inventory` 19 pruebas (incluida la ejecución del archivo SQL con `psql` y la prueba de que la
+transacción READ ONLY rechaza una escritura). Frontend: 337 suites y 5441 pruebas en #485; `tsc`, `lint` y `build` OK.
+Portada (#489): `test_cover_licence_gate` (10), Jest `cover-licence-gate*.test.tsx` (10) y escenario F de la E2E
+(Chromium y WebKit).
 
 ## 5. Inventario de fotos de sólo lectura (fase 3)
 
@@ -119,11 +141,23 @@ python manage.py catalog_photo_inventory --company <slug> [--json]
 ```
 
 Sin desplegar nada, el mismo informe en SQL (una fila por modelo × acabado), en una transacción `READ ONLY` que termina
-en `ROLLBACK`:
+en `ROLLBACK`; un slug desconocido es un error, nunca un informe vacío:
 
 ```
 psql "$DATABASE_URL" --csv -v company=<slug> -f backend/scripts/catalog_photo_inventory.sql
 ```
+
+En producción (prod-02), con la sesión también de sólo lectura:
+
+```
+docker exec -i -e PGOPTIONS='-c default_transaction_read_only=on' blackdog-postgres-1 \
+  sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" --csv -v company=<slug> -f -' \
+  < backend/scripts/catalog_photo_inventory.sql
+```
+
+**Resultado en producción** (lectura de la sesión principal, 2026-12-04, empresa piloto): 52 modelos, 30 publicados;
+**205 acabados, los 205 `missing`** (ninguna foto por acabado); portadas externas: `store.storeimages.cdn-apple.com` 95,
+`images.openai.com` 19, `flexmobile.ca` 6, `www.apple.com` 6, `cdsassets.apple.com` 1 (§1).
 
 Informa por modelo: nombre, slug, publicado, si viene del catálogo de referencia, capacidades, colores, SIM, regiones,
 variantes (nuevas, seminuevas, publicadas, con stock) y dónde vive la portada (sólo el host si es externa); por acabado:
@@ -138,8 +172,9 @@ vencimiento de una licencia o el documento de la autorización, sería una propu
 
 1. Fotos por acabado con licencia demostrable (propias, de proveedor autorizado o de banco con licencia), subidas desde el
    panel con su procedencia y verificadas por una persona. Sin ellas, «Imagen pendiente» (`BLOCKED: LICENSING`).
-2. Qué hacer con las portadas enlazadas a sitios ajenos (el inventario las lista por host).
+2. Reemplazar las portadas enlazadas a sitios ajenos (el inventario las lista por host) por fotos con licencia, y el GO
+   para desplegar #489 (con él dejan de verse hasta reemplazarlas).
 3. Códigos de color aprobados (`BLOCKED: propietario`).
-4. GO para desplegar #484 y #485 en una release futura (no entran en R18). Ejecutar el inventario en producción es una
+4. GO para desplegar #484, #485 y #489 en una release futura (no entran en R18). Ejecutar el inventario en producción es una
    lectura: no necesita GO ni candado (AGENTS §10).
 5. Cabecera V3 con nombres largos a 390 px, si se quiere abordar.

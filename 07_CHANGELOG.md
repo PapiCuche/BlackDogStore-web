@@ -8,7 +8,9 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
 **Docs**
 - `docs/auditoria-catalogo-visual-2026-12.md`: capacidades con evidencia archivo:línea, requisitos de la elección de color
   verificados en navegador, revisión de experiencia, pruebas, inventario de fotos de sólo lectura y dependencias del
-  propietario. Código en #484 (inventario) y #485 (chips, deslizar, E2E).
+  propietario. Código en #484 (inventario), #485 (chips, deslizar, E2E) y #489 (portada con licencia verificada).
+  Corregido tras la revisión independiente: citas de líneas, todas las salidas públicas de la portada, forma del comando
+  de producción y resultado del inventario en producción.
 
 ## 2026-12-03 — Ops: R17 `d9500293` desplegada en prod-02
 

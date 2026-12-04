@@ -3,7 +3,7 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
-## 2026-12-04 — CATALOG-VISUAL: auditoría del catálogo visual de equipos nuevos · #484 y #485 abiertos · nada desplegado
+## 2026-12-04 — CATALOG-VISUAL: auditoría del catálogo visual de equipos nuevos · #484, #485 y #489 abiertos · nada desplegado
 
 - Auditoría en `docs/auditoria-catalogo-visual-2026-12.md`: casi todo ya estaba implementado (Fase 1 y 1.2); se cierran
   sólo los huecos reales. Fuera de R18.
@@ -12,6 +12,9 @@ documentación real, sin reemplazar su historial.
   `E2E catalog visual`.
 - #484 (abierto): `catalog_photo_inventory` y `backend/scripts/catalog_photo_inventory.sql`, inventario de fotos por
   modelo y acabado, de sólo lectura; pruebas de archivos maliciosos en la ruta de fotos por acabado.
+- #489 (abierto, apilado sobre #485): la portada del modelo sólo es pública con la licencia verificada (era la única foto
+  de un equipo sin esa regla). Producción (lectura 2026-12-04): 52 modelos, 30 publicados, 205 acabados sin foto y 127
+  portadas externas (95 del CDN de un fabricante); al desplegar #489 dejan de verse hasta reemplazarlas.
 - Sigue `BLOCKED: LICENSING`: fotos autorizadas por color. El pedido de usar fotos de la web de Apple o de internet se
   rechazó (sin licencia); las pruebas usan sólo dibujos sintéticos generados en la corrida.
 
