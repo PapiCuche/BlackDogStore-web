@@ -144,11 +144,13 @@ def stored_of(images) -> dict[str, StorefrontImage]:
 
 def shop_states(addresses, company_ids) -> dict[tuple[int, str], tuple[bool, bool]]:
     """
-    `(company id, public id)` → `(licence verified, is a demo resource)` of the `StorefrontImage` behind each managed
-    address, for the shop. One query whatever the number of addresses (none without one). An address that is not a
-    managed image, or whose file belongs to another company, has no entry: for a finish picture that means NOT PUBLIC.
+    `(company id, public id)` → `(licence verified, is a demo resource)` of the `StorefrontImage` behind each address
+    the shop itself serves (`storefront_media.shop_public_id`: the shop's own path at the START of the address — review
+    of #489). One query whatever the number of addresses (none without one). Any other address — another host carrying
+    our path, or a file of another company — has no entry: NOT PUBLIC. Callers look up with `shop_public_id` and serve
+    `storefront_media.shop_address(id)`, never the stored string.
     """
-    ids = {storefront_media.managed_public_id(address) for address in addresses} - {None}
+    ids = {storefront_media.shop_public_id(address) for address in addresses} - {None}
     if not ids or not company_ids:
         return {}
     return {(company_id, public_id): (verified_at is not None, kind == StorefrontImage.SOURCE_DEMO)
@@ -226,10 +228,11 @@ def chip_pictures(model, *, verified_only: bool = False) -> dict[int, str]:
     states = shop_states([address for _colour, address in rows], {model.company_id})
     chosen: dict[int, str] = {}
     for colour, address in rows:
-        verified, demo = states.get((model.company_id, storefront_media.managed_public_id(address)), (False, False))
-        if colour in chosen or demo or (verified_only and not verified):
+        public_id = storefront_media.shop_public_id(address)
+        verified, demo = states.get((model.company_id, public_id), (False, False))
+        if colour in chosen or public_id is None or demo or (verified_only and not verified):
             continue
-        chosen[colour] = address
+        chosen[colour] = storefront_media.shop_address(public_id)
     return chosen
 
 
@@ -266,9 +269,14 @@ def listing(model) -> dict:
 
 
 def public_payload(image: ModelFinishImage, *, is_demo: bool, alt: str = '') -> dict:
-    """What the shop sees: an allowlist. Of the provenance, only whether it is a demo resource."""
+    """
+    What the shop sees: an allowlist. Of the provenance, only whether it is a demo resource. The address is the
+    canonical one of its file (`shop_address`), never the stored string (review of #489); callers pass only pictures
+    whose address the shop serves.
+    """
+    public_id = storefront_media.shop_public_id(image.image_url)
     return {
-        'url': image.image_url,
+        'url': storefront_media.shop_address(public_id) if public_id else image.image_url,
         'alt_text': image.alt_text or alt,
         # FASE 1.2 · Y: which view it is ('' = not said), so a gallery can name it. Nothing of its provenance.
         'view': image.view,

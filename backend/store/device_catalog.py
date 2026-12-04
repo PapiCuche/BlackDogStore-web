@@ -1576,9 +1576,13 @@ def variant_galleries(products) -> dict[int, dict]:
         {p.company_id for p in products})
 
     def public(product, address):
-        """(verified, is a demo) of a managed file of the product's company; None when the shop may not show it."""
-        found = states.get((product.company_id, storefront_media.managed_public_id(address)))
-        return found if found is not None and found[0] else None
+        """
+        `(canonical address, is a demo)` of a file the shop serves (its own path, a file of the product's company, licence
+        verified); None when the shop may not show it. Review of #489: never the stored string, never another host.
+        """
+        public_id = storefront_media.shop_public_id(address)
+        found = states.get((product.company_id, public_id)) if public_id else None
+        return (storefront_media.shop_address(public_id), found[1]) if found is not None and found[0] else None
 
     out: dict[int, tuple[str, list]] = {}
     plain = []
@@ -1587,12 +1591,12 @@ def variant_galleries(products) -> dict[int, dict]:
         for row in own.get(product.pk, ()):
             found = public(product, row['image_url'])
             if found:
-                gallery.append({'url': row['image_url'], 'alt_text': row['alt_text'], 'is_primary': row['is_primary'],
+                gallery.append({'url': found[0], 'alt_text': row['alt_text'], 'is_primary': row['is_primary'],
                                 'width': row['width'], 'height': row['height'], 'is_demo': found[1]})
         if not gallery and product.image_url:
             found = public(product, product.image_url)
             if found:
-                gallery = [{'url': product.image_url, 'alt_text': '', 'is_primary': True, 'width': 0, 'height': 0,
+                gallery = [{'url': found[0], 'alt_text': '', 'is_primary': True, 'width': 0, 'height': 0,
                             'is_demo': found[1]}]
         if not gallery and product.pk in colour_of:
             source = 'finish'
@@ -1616,7 +1620,7 @@ def variant_galleries(products) -> dict[int, dict]:
             # same licence gate (a managed file of the company, verified; its real demo flag).
             found = public(product, cover) if cover and product.product_model_id not in with_colour else None
             if found:
-                out[product.pk] = ('cover', [{'url': cover, 'alt_text': '', 'is_primary': True, 'width': 0,
+                out[product.pk] = ('cover', [{'url': found[0], 'alt_text': '', 'is_primary': True, 'width': 0,
                                               'height': 0, 'is_demo': found[1]}])
     result = {}
     for product_id, (source, gallery) in out.items():
@@ -1648,9 +1652,11 @@ def public_covers(models) -> dict[int, tuple[str, bool]]:
                          {model.company_id for model in models})
     out: dict[int, tuple[str, bool]] = {}
     for model in models:
-        found = (states.get((model.company_id, storefront_media.managed_public_id(model.image_url)))
-                 if model.image_url else None)
-        out[model.pk] = (model.image_url, found[1]) if found is not None and found[0] else ('', False)
+        # Review of #489: only the shop's own path (never the same path under another host), served canonically.
+        public_id = storefront_media.shop_public_id(model.image_url)
+        found = states.get((model.company_id, public_id)) if public_id else None
+        out[model.pk] = ((storefront_media.shop_address(public_id), found[1]) if found is not None and found[0]
+                         else ('', False))
     return out
 
 
@@ -1709,7 +1715,7 @@ def public_model(model, branch) -> dict:
     from .accessory_compat import for_model_public
     from .finish_media import colour_attribute_ids, public_payload as finish_public_payload, shop_states
     from .models import ModelFinishImage, ModelOption
-    from .storefront_media import managed_public_id
+    from .storefront_media import shop_public_id
     from .supply_services import on_order_payload
 
     variants = list(
@@ -1804,8 +1810,11 @@ def public_model(model, branch) -> dict:
     states = shop_states([row.image_url for row in finish_rows], {model.company_id})
 
     def state(address) -> tuple[bool, bool]:
-        """(licence verified, is a demo) of a managed file of this company; (False, False) for any other address."""
-        return states.get((model.company_id, managed_public_id(address)), (False, False))
+        """
+        (licence verified, is a demo) of a file of this company the shop serves (its own path at the start, review of
+        #489); (False, False) for any other address.
+        """
+        return states.get((model.company_id, shop_public_id(address)), (False, False))
 
     # Owner, 2026-11-23: a finish picture is on the shop only once its licence is verified (`finish_media.is_public`);
     # until then the finish is `image_pending` here and the picture stays in the panel.

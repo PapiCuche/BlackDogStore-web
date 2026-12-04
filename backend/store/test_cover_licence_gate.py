@@ -95,6 +95,7 @@ class PublicCoverGateTest(CoverGateBase):
 
     def test_the_list_reads_the_licences_once_for_every_card(self):
         self.cover(self.file(verified=True))
+        self.card()     # warm-up: per-process caches (content types, settings rows) do not count against the baseline
         with CaptureQueriesContext(connection) as one:
             self.card()
         for n in range(3):
@@ -136,3 +137,80 @@ class AdminCoverStateTest(CoverGateBase):
         viewer, _ = _p2d_member(self.company, 'pc_portada_ver', ['company.view', 'products.view'])
         self.cover(EXTERNAL)
         self.assertFalse(self.admin_detail(_client(viewer))['cover_public'])
+
+
+class ForeignHostBypassTest(CoverGateBase):
+    """
+    Review of #489: `managed_public_id` finds the image path ANYWHERE in an address (the sweep needs that), so
+    `https://attacker.example/api/storefront/images/<a verified id of ours>` passed as «ours» and was served verbatim —
+    an external picture under our licence. What the shop serves is now only an address that STARTS with the shop's
+    own path, and always the canonical `/api/storefront/images/<id>`, never the stored string.
+    """
+
+    def foreign(self, address):
+        return f'https://attacker.example{address}'
+
+    def test_a_cover_on_another_host_is_not_served_even_with_a_verified_id(self):
+        address = self.file(verified=True)
+        self.cover(self.foreign(address))
+        self.assertEqual(self.detail()['image_url'], '')
+        self.assertEqual(self.card()['image_url'], '')
+        self.assertNotIn('attacker', str(self.detail()) + str(self.card()))
+
+    def test_what_is_served_is_the_canonical_address(self):
+        address = self.file(verified=True)
+        self.cover(f'{address}?v=2#x')
+        self.assertEqual(self.detail()['image_url'], address)
+        self.assertEqual(self.card()['image_url'], address)
+
+    def test_a_variant_photo_on_another_host_is_not_served(self):
+        from store.models import Product, ProductImage
+
+        address = self.file(verified=True)
+        ProductImage.objects.create(company=self.company, product=self.new128, image_url=self.foreign(address),
+                                    is_primary=True)
+        Product.objects.filter(pk=self.new128.pk).update(image_url=self.foreign(address))
+        row = next(v for v in self.detail()['variants'] if v['product_id'] == self.new128.pk)
+        self.assertEqual(row['gallery'], [])
+        self.assertTrue(row['image_pending'])
+        self.assertNotIn('attacker', str(row))
+
+    def test_a_finish_photo_on_another_host_is_not_served_nor_a_chip(self):
+        from store import finish_media
+        from store.models import ModelFinishImage
+
+        image = self.published(self.black)
+        ModelFinishImage.objects.filter(pk=image['id']).update(image_url=self.foreign(image['url']))
+        body = self.detail()
+        self.assertNotIn('attacker', str(body))
+        self.assertEqual(body['finish_images'], {})
+        self.assertEqual(finish_media.chip_pictures(self.model, verified_only=True), {})
+
+    def test_the_canonical_address_is_served_for_variant_finish_and_chip_pictures(self):
+        from store import finish_media
+        from store.models import ModelFinishImage
+
+        image = self.published(self.black)
+        ModelFinishImage.objects.filter(pk=image['id']).update(image_url=f'{image["url"]}?v=9')
+        body = self.detail()
+        row = next(v for v in body['variants'] if v['product_id'] == self.new128.pk)
+        self.assertEqual([picture['url'] for picture in row['gallery']], [image['url']])
+        self.assertEqual([picture['url'] for picture in body['finish_images'][str(self.black.pk)]], [image['url']])
+        self.assertEqual(finish_media.chip_pictures(self.model, verified_only=True), {self.black.pk: image['url']})
+
+
+class CommercialOverviewCoverTest(CoverGateBase):
+    """«Configuración comercial» says a cover is saved (`has_cover`) AND whether the shop shows it (`cover_public`)."""
+
+    def content(self):
+        res = self.api.get(f'/api/admin/catalog/models/{self.model.pk}/commercial/{self.q}')
+        self.assertEqual(res.status_code, 200, res.content)
+        return res.json()['content']
+
+    def test_a_saved_cover_the_shop_does_not_show_is_said(self):
+        for address, saved, public in ((EXTERNAL, True, False), (self.file(verified=False), True, False),
+                                       (self.file(verified=True), True, True), ('', False, False)):
+            with self.subTest(address=address):
+                self.cover(address)
+                content = self.content()
+                self.assertEqual((content['has_cover'], content['cover_public']), (saved, public))
