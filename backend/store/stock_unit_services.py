@@ -437,6 +437,23 @@ def clean_used_details(product, values: dict) -> dict:
     return cleaned
 
 
+#: USED-DEVICES-FLOW — the texts of a device the BUYER reads, and how a refusal names them.
+BUYER_TEXTS = (('public_notes', '«Detalles para el comprador»'), ('defects', '«Defectos»'),
+               ('accessories', '«Accesorios»'))
+
+
+def refuse_private_identifiers(values: dict, identifiers) -> None:
+    """
+    USED-DEVICES-FLOW — a text the buyer reads never carries a full IMEI nor the device's own serial
+    (`unit_privacy`): refused with `private_identifier` on the field that holds it.
+    """
+    from .unit_privacy import PRIVATE_IDENTIFIER, message, private_identifier_in
+
+    for field, label in BUYER_TEXTS:
+        if private_identifier_in(values.get(field), identifiers=identifiers):
+            raise StockUnitError(message(label), field=field, code=PRIVATE_IDENTIFIER)
+
+
 def refuse_undescribed_faults(functional_state: str, defects: str) -> None:
     if functional_state == StockUnit.FunctionalState.WITH_FAULTS and not defects:
         raise StockUnitError(FAULTS_UNDESCRIBED, field='defects')
@@ -516,6 +533,7 @@ def _clean_row(product, row: dict) -> dict:
     used = {name: value for name, value in clean_used_details(product, row).items() if value not in (None, '')}
     refuse_undescribed_faults(used.get('functional_state', ''), used.get('defects', ''))
     cleaned.update(used)
+    refuse_private_identifiers(cleaned, (serial, imei, imei2))
     problem = condition_line_problem(product, condition=cleaned['condition'],
                                      graded=cleaned.get('cosmetic_grade') is not None)
     if problem:
@@ -1351,6 +1369,8 @@ def update_unit(unit, *, actor=None, request=None, cost_reason=None, require_cos
             changed.append(name)
     if used:
         refuse_undescribed_faults(locked.functional_state, locked.defects)
+    refuse_private_identifiers({name: getattr(locked, name) for name, _label in BUYER_TEXTS if name in changed},
+                               (locked.serial_number, locked.imei, locked.imei2))
     released = False
     if changed:
         locked.save(update_fields=[*changed, 'updated_at'])
