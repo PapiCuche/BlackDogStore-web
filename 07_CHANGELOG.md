@@ -11,6 +11,13 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
   propietario. Código en #484 (inventario), #485 (chips, deslizar, E2E) y #489 (portada con licencia verificada).
   Corregido tras la revisión independiente: citas de líneas, todas las salidas públicas de la portada, forma del comando
   de producción y resultado del inventario en producción.
+## 2026-12-04 — Ops: R18 `c1f76641` desplegada en prod-02
+
+**Ops**
+- «GO despliegue c1f7664 prod-02»: despliegue 04:09–04:12 (Lima) `D_DONE fails=0`; migraciones 0200 y 0201; R18POST
+  `fails=0`. SUNAT C3b (#476), G5 (#467) y G6-1 (#478), más #482 (prueba), en producción con SUNAT producción y G6
+  apagados.
+
 ## 2026-12-04 — Docs: auditoría de seminuevos (USED-DEVICES-FLOW)
 
 **Docs**
