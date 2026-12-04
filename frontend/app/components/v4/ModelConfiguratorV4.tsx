@@ -272,6 +272,7 @@ function Gallery({
   // that started the gesture counts; a cancelled gesture is forgotten.
   const touchStart = useRef<{ id: number; x: number; y: number } | null>(null);
   const thumbRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const stripRef = useRef<HTMLDivElement>(null);
   const swiped = useRef(false);
   const swipeable = pictures.length > 1;
   function onTouchStart(event: React.TouchEvent<HTMLDivElement>) {
@@ -297,12 +298,19 @@ function Gallery({
       onIndex(next);
     }
   }
-  // After a swipe, the thumbnail of the picture on show comes into view in its own strip («nearest»: the page itself
-  // does not move).
+  // After a swipe, the thumbnail of the picture on show is centred in its own strip. Only the strip scrolls
+  // (`scrollIntoView` could scroll the window too on a phone); smoothly, unless the visitor prefers reduced motion.
   useEffect(() => {
     if (!swiped.current) return;
     swiped.current = false;
-    thumbRefs.current[index]?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    const strip = stripRef.current;
+    const thumb = thumbRefs.current[index];
+    if (!strip || !thumb || typeof strip.scrollTo !== "function") return;
+    const box = strip.getBoundingClientRect();
+    const own = thumb.getBoundingClientRect();
+    const left = strip.scrollLeft + (own.left - box.left) - (strip.clientWidth - own.width) / 2;
+    const reduced = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    strip.scrollTo({ left: Math.max(0, left), behavior: reduced ? "auto" : "smooth" });
   }, [index]);
   const caption = label && source === "device" && shown?.view_label ? `${label} · ${shown.view_label}` : label;
   return (
@@ -340,7 +348,7 @@ function Gallery({
       {pictures.length > 1 ? (
         // V4-QA: the padding keeps the focus ring (2 px + 3 px offset) inside the scroller, which would clip it; the
         // negative margin and the shorter top margin leave the strip where it was.
-        <div role="group" aria-label="Elegir foto" className="-mx-1.5 mt-2.5 flex gap-2.5 overflow-x-auto p-1.5">
+        <div ref={stripRef} role="group" aria-label="Elegir foto" className="-mx-1.5 mt-2.5 flex gap-2.5 overflow-x-auto p-1.5">
           {pictures.map((picture, at) => (
             <button
               key={picture.url}

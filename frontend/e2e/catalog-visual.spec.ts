@@ -270,9 +270,12 @@ const variantParam = (page: Page) => new URL(page.url()).searchParams.get("varia
 
 async function openModel(page: Page, variant?: string) {
   const query = variant ? `?variante=${encodeURIComponent(variant)}` : "";
-  const res = await page.goto(`/modelo/${seed.model.slug}${query}`, { waitUntil: "networkidle" });
+  // «load», not «networkidle»: what the tests wait for is said by each of them (a heading, a settled stage).
+  const res = await page.goto(`/modelo/${seed.model.slug}${query}`, { waitUntil: "load" });
   expect(res?.status()).toBe(200);
   await expect(page.getByRole("heading", { level: 1, name: MODEL_NAME })).toBeVisible();
+  // While the streamed page is swapped in, its photo stage can briefly exist twice: wait for the one page.
+  await expect(page.getByTestId("v4-stage")).toHaveCount(1);
   const reject = page.getByRole("button", { name: /Rechazar/ });
   if (await reject.count()) await reject.first().click();
 }
@@ -389,11 +392,17 @@ test("D · móvil: sin desborde, chips de 44 px, foto sin deformar, deslizar, te
   const page = await context.newPage();
   /** Every optimised picture asked for: its id and width. */
   const asked: { id: string; w: number }[] = [];
+  /** Optimised pictures asked for and not answered yet: the test waits for 0 instead of «networkidle». */
+  let inFlight = 0;
+  const optimised = (url: string) => new URL(url).pathname === "/_next/image";
   page.on("request", (request) => {
+    if (!optimised(request.url())) return;
+    inFlight += 1;
     const url = new URL(request.url());
-    if (url.pathname !== "/_next/image") return;
     asked.push({ id: publicId(url.searchParams.get("url") ?? ""), w: Number(url.searchParams.get("w")) });
   });
+  page.on("requestfinished", (request) => { if (optimised(request.url())) inFlight -= 1; });
+  page.on("requestfailed", (request) => { if (optimised(request.url())) inFlight -= 1; });
   await openModel(page, seed.v.n128.slug);
   await expect.poll(() => galleryKeys(page)).toEqual(["negro1", "negro2"]);
   await expectNoPageOverflow(page, "ficha a 390 px");
@@ -422,6 +431,8 @@ test("D · móvil: sin desborde, chips de 44 px, foto sin deformar, deslizar, te
   const thumbs = gallery(page).getByRole("group", { name: "Elegir foto" }).getByRole("button");
   // Desktop WebKit has no `Touch` constructor: the events carry the same touch points as plain objects (what the
   // page reads), so both engines run the same swipe.
+  const scrolled = () => page.evaluate(() => window.scrollY);
+  const before = await scrolled();
   await stage.evaluate((element) => {
     type Point = { identifier: number; clientX: number; clientY: number };
     const fire = (type: string, touches: Point[], changed: Point[]) => {
@@ -434,6 +445,9 @@ test("D · móvil: sin desborde, chips de 44 px, foto sin deformar, deslizar, te
     fire("touchend", [], [{ identifier: 1, clientX: 100, clientY: 305 }]);
   });
   await expect(thumbs.nth(1)).toHaveAttribute("aria-pressed", "true");
+  // Only the thumbnail strip may scroll after a swipe: the page stays where it was (two frames later too).
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  expect(await scrolled(), "deslizar la foto no mueve la página").toBe(before);
 
   // Keyboard: one tab stop per group, arrows choose, the focus ring is visible.
   await radio(page, colour, "Negro").focus();
@@ -448,7 +462,7 @@ test("D · móvil: sin desborde, chips de 44 px, foto sin deformar, deslizar, te
   expect(ring, "foco visible").toBe(true);
   await expect.poll(() => galleryKeys(page)).toEqual(["plata1", "plata2"]);
   await settled(page, 1);
-  await page.waitForLoadState("networkidle");
+  await expect.poll(() => inFlight, { message: "imágenes optimizadas aún en camino" }).toBe(0);
 
   // Weight: a finish not chosen is only asked for at chip size (≤ 96 px), never as a photo; B's never.
   const big = asked.filter((entry) => entry.w > 96).map((entry) => Object.entries(ids).find(([, value]) => value === entry.id)?.[0])
@@ -466,9 +480,10 @@ test("D · móvil: sin desborde, chips de 44 px, foto sin deformar, deslizar, te
 test("E · modelo sin stock: «Agotado», nada que comprar e «Imagen pendiente»", async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const page = await context.newPage();
-  const res = await page.goto(`/modelo/${seed.empty.slug}`, { waitUntil: "networkidle" });
+  const res = await page.goto(`/modelo/${seed.empty.slug}`, { waitUntil: "load" });
   expect(res?.status()).toBe(200);
   await expect(page.getByRole("heading", { level: 1, name: EMPTY_MODEL_NAME })).toBeVisible();
+  await expect(page.getByTestId("v4-stage"), "la página transmitida ya quedó una sola").toHaveCount(1);
   await expect(page.getByTestId("model-sold-out")).toHaveText("Agotado");
   await expect(page.getByTestId("v4-price")).toHaveText(`S/ ${seed.empty.variant.price}`);
   await expect(page.getByTestId("v4-summary").getByRole("button", { name: "Agotado" })).toBeDisabled();
