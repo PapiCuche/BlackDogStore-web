@@ -3,6 +3,13 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-04 — Docs: auditoría de seminuevos (USED-DEVICES-FLOW)
+
+**Docs**
+- `docs/auditoria-seminuevos-2026-12.md`: estado por dato de la ficha de un seminuevo (IMPLEMENTADO/PARCIAL/PENDIENTE),
+  privacidad de fotos y textos, reglas de publicación del servidor, flujo del personal en el teléfono y juego de fotos
+  recomendado, pruebas, plantillas de carga y decisiones pendientes del propietario (D-USED-1..5).
+
 ## 2026-12-03 — Ops: R17 `d9500293` desplegada en prod-02
 
 **Ops**

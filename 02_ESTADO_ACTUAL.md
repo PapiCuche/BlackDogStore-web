@@ -3,6 +3,17 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-04 — USED-DEVICES-FLOW: auditoría de seminuevos · PR de código y E2E abiertos, sin fusionar ni desplegar
+
+- Auditoría en `docs/auditoria-seminuevos-2026-12.md`: ficha por equipo, inspección, publicación y fotos propias ya
+  aplicadas por el servidor; ninguna regla de publicación era sólo de cliente. Fuera de R18 (congelada en `c1f76641`).
+- Hueco de servidor corregido en el PR #486 (`feat/used-devices-flow`): los textos que lee el comprador
+  rechazan el IMEI completo y la serie del equipo (`private_identifier`). Sin migraciones.
+- Flujo en el teléfono: cámara, varias fotos, reducción en el teléfono, «Cambiar lado», guía opcional de fotos;
+  la lista ya no reabre una ficha vieja. E2E `used-devices-flow.spec.ts` (Chromium y WebKit) y CI
+  `e2e-used-devices.yml`.
+- Plantillas de carga sin cambios (el kit `stockreal-preview-r17` no se toca). Decisiones D-USED-1..5 pendientes.
+
 ## 2026-12-03 — R17 `d9500293` DESPLEGADA en prod-02 · sin migraciones · R17POST sin fallos
 
 - GO del propietario: «GO despliegue d950029 prod-02» (2026-12-03). Ejecutor: Claude (sesión principal), bajo el candado (`LOCK_TAKEN`/`LOCK_RELEASED rc=0`).
