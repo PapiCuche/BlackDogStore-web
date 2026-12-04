@@ -2,7 +2,7 @@ import { test, expect, type APIRequestContext, type Page } from "@playwright/tes
 import { apiBase } from "./inventory-first-support";
 import { expectNoPageOverflow } from "./trade-in-support";
 import {
-  COLOURS, EMPTY_MODEL_NAME, MODEL_NAME, STORE_SLUG, api, apiLogin, finishRoute, limpiarCatalogoVisual, png,
+  BASE_URL, COLOURS, EMPTY_MODEL_NAME, MODEL_NAME, STORE_SLUG, api, apiLogin, finishRoute, limpiarCatalogoVisual, png,
   publicId, sembrarCatalogoVisual, storedFiles, testPicture, type CatvisSeed, type Who,
 } from "./catalog-visual-support";
 
@@ -432,6 +432,14 @@ test("D · móvil: sin desborde, chips de 44 px, foto sin deformar, deslizar, te
   // Desktop WebKit has no `Touch` constructor: the events carry the same touch points as plain objects (what the
   // page reads), so both engines run the same swipe.
   const scrolled = () => page.evaluate(() => window.scrollY);
+  // Put the thumbnail strip partly above the top edge first: a `scrollIntoView` would now move the page back up to
+  // show it, so an unchanged scroll position means only the strip itself scrolled.
+  await gallery(page).getByRole("group", { name: "Elegir foto" }).evaluate((strip) => {
+    const box = strip.getBoundingClientRect();
+    window.scrollTo(0, window.scrollY + box.top + box.height / 2);
+  });
+  await expect.poll(() => gallery(page).getByRole("group", { name: "Elegir foto" })
+    .evaluate((strip) => strip.getBoundingClientRect().top < 0)).toBe(true);
   const before = await scrolled();
   await stage.evaluate((element) => {
     type Point = { identifier: number; clientX: number; clientY: number };
@@ -549,9 +557,15 @@ test("F · portada del modelo: sólo verificada en lista, tarjetas, vista previa
   expect(empty.image).toEqual([]);
   expect(empty.html).not.toContain("cdn.fabricante.invalid");
 
-  // Review of #489: our own path under another host is that host's picture, even with the id of a verified file.
-  const foreign = `https://attacker.invalid${managed("negro1")}`;
-  expect(await setCover(seed.empty.id, foreign)).toBe(false);
+  // Verification of #489: our image path written with a domain — another one, or the shop's own — is refused with a
+  // clear message (the shop would never show it); the cover stays what it was.
+  for (const host of ["https://attacker.invalid", new URL(BASE_URL).origin]) {
+    const refused = await api<{ field?: string; detail?: string }>(sessions.manager!, "PATCH",
+      `/admin/catalog/models/${seed.empty.id}/`, { json: { image_url: `${host}${managed("negro1")}` } });
+    expect(refused.status, ERR(refused)).toBe(400);
+    expect(refused.body.field).toBe("image_url");
+    expect(refused.body.detail).toContain("Usar como portada del modelo");
+  }
   list = await cards();
   expect(list[seed.empty.slug]).toBe("");
   expect((await head(seed.empty.slug)).html).not.toContain("attacker.invalid");
