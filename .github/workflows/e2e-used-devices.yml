@@ -1,0 +1,169 @@
+name: E2E seminuevos
+
+# USED-DEVICES-FLOW (docs/auditoria-seminuevos-2026-12.md §6). The used-device spec in real browsers (Chromium and
+# WebKit) against a real Django and a real Next: `frontend/e2e/used-devices-flow.spec.ts`. Like the trade-in spec it
+# needs nothing but a freshly migrated database: it creates its own shop company (the storefront, named by
+# DEFAULT_STOREFRONT_COMPANY_SLUG), a second company, users with explicit capabilities, a used variant and its
+# devices through the application's services, and generates its synthetic photos at run time
+# (`frontend/e2e/used-devices-flow-support.ts`).
+#
+# The database is a throwaway PostgreSQL service whose name says so (`blackdog_e2e`): the spec's seeding guard
+# (`e2e/inventory-first-guard.ts`) refuses anything that is not local, DEBUG and disposable.
+on:
+  push:
+    branches:
+      - master
+    paths:
+      # Everything the spec runs through, not only the used-device files: the models, tenancy, throttles, settings
+      # and URLs on one side; the proxy, the session, the access guard and the shell on the other.
+      - "backend/**"
+      - "frontend/app/**"
+      - "frontend/e2e/used-devices-flow*.ts"
+      - "frontend/e2e/inventory-first-support.ts"
+      - "frontend/e2e/used-units-support.ts"
+      - "frontend/e2e/inventory-first-guard.ts"
+      - "frontend/playwright.config.ts"
+      - "frontend/next.config.ts"
+      - "frontend/package.json"
+      - "frontend/package-lock.json"
+      - ".github/workflows/e2e-used-devices.yml"
+  pull_request:
+    branches:
+      - master
+    paths:
+      # Everything the spec runs through, not only the used-device files: the models, tenancy, throttles, settings
+      # and URLs on one side; the proxy, the session, the access guard and the shell on the other.
+      - "backend/**"
+      - "frontend/app/**"
+      - "frontend/e2e/used-devices-flow*.ts"
+      - "frontend/e2e/inventory-first-support.ts"
+      - "frontend/e2e/used-units-support.ts"
+      - "frontend/e2e/inventory-first-guard.ts"
+      - "frontend/playwright.config.ts"
+      - "frontend/next.config.ts"
+      - "frontend/package.json"
+      - "frontend/package-lock.json"
+      - ".github/workflows/e2e-used-devices.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-used-devices-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  e2e:
+    name: Playwright · seminuevos
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: blackdog_e2e
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d blackdog_e2e"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DEBUG: "1"
+      SECRET_KEY: "ci-e2e-only-not-production"
+      ALLOWED_HOSTS: "localhost,127.0.0.1"
+      DATABASE_URL: "postgresql://postgres:postgres@127.0.0.1:5432/blackdog_e2e"
+      EMAIL_BACKEND: "django.core.mail.backends.locmem.EmailBackend"
+      FISCAL_ENABLED: "0"
+      WHATSAPP_PROVIDER: "fake"
+      FRONTEND_URL: "http://localhost:3002"
+      DEFAULT_STOREFRONT_COMPANY_SLUG: "usedfl-tienda"
+      E2E_USED_SHOP_SLUG: "usedfl-tienda"
+      NEXT_PUBLIC_API_URL: "http://127.0.0.1:8100/api"
+      NEXT_TELEMETRY_DISABLED: "1"
+      E2E_BACKEND_DIR: ${{ github.workspace }}/backend
+      E2E_BASE_URL: "http://localhost:3002"
+      E2E_API_BASE: "http://127.0.0.1:8100/api"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Use Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: pip install -r requirements.txt
+
+      - name: Use Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Install Chromium and WebKit for Playwright
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium webkit
+
+      - name: Migrate the throwaway database
+        working-directory: backend
+        run: python manage.py migrate --noinput
+
+      - name: Build the frontend
+        working-directory: frontend
+        run: npm run build
+
+      - name: Start Django and Next
+        shell: bash
+        run: |
+          (cd backend && nohup python manage.py runserver 127.0.0.1:8100 --noreload > "$RUNNER_TEMP/backend.log" 2>&1 &)
+          (cd frontend && nohup npx next start -p 3002 > "$RUNNER_TEMP/frontend.log" 2>&1 &)
+          for attempt in $(seq 1 60); do
+            if curl -sf -o /dev/null http://127.0.0.1:8100/api/auth/csrf/ && curl -s -o /dev/null http://localhost:3002/; then
+              echo "both servers answer"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "the servers did not start" >&2
+          tail -n 50 "$RUNNER_TEMP/backend.log" "$RUNNER_TEMP/frontend.log" >&2
+          exit 1
+
+      # Desktop and phone widths in both engines. The second pass starts within the minute of the first one's four
+      # sign-ins: its first sign-in may wait out the 5/min limit once (62 s).
+      - name: Run the used-devices spec (Chromium)
+        working-directory: frontend
+        run: npx playwright test e2e/used-devices-flow.spec.ts --reporter=list --trace=retain-on-failure --output=test-results/chromium
+
+      - name: Run the used-devices spec (WebKit)
+        if: ${{ !cancelled() }}
+        working-directory: frontend
+        run: npx playwright test e2e/used-devices-flow.spec.ts --reporter=list --trace=retain-on-failure --browser=webkit --output=test-results/webkit
+
+      - name: Server logs
+        if: ${{ failure() }}
+        shell: bash
+        run: tail -n 200 "$RUNNER_TEMP/backend.log" "$RUNNER_TEMP/frontend.log"
+
+      - name: Keep the failure context
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: used-devices-e2e-results
+          path: frontend/test-results/
+          retention-days: 7
