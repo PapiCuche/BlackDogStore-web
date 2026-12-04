@@ -112,8 +112,9 @@ serie no emite nada: con SUNAT en BETA, una serie de producción no se usa.
    `DIAG series production: … next_number=<60, 193 o 1> highest_used=0 collision=no`, además de `single_issuer=yes` y
    `console_ruc_is_company_ruc=yes`.
 
-Errores típicos: una serie de factura que no empieza con F, o de boleta sin B, se rechaza al guardar. Dos series de
-nota de crédito de factura activas hacen que la emisión de notas se niegue: dejar una sola.
+Errores típicos: una serie de factura que no empieza con F, o de boleta sin B, se rechaza al guardar. Una segunda
+serie activa del mismo tipo y ámbito también se rechaza al guardar («Desactívala primero»): para cambiar de serie,
+desactivar antes la anterior.
 
 ## 3. Requisitos externos sin confirmar
 
@@ -123,7 +124,7 @@ Los confirma el propietario, por escrito, antes del GO de activación. Nada de e
 |---|---|---|
 | Alta como emisor electrónico del SEE – Del Contribuyente en SOL | Lo exige el art. 6 de la RS 097-2012 (texto de la RS 287-2017); la homologación ya no existe | [RS 287-2017](https://www.sunat.gob.pe/legislacion/superin/2017/287-2017.pdf) |
 | Certificado digital vigente **registrado en SOL** para el RUC | Art. 6; el diagnóstico ve el certificado (vigente hasta 26/10/2029, con el RUC, no autofirmado) pero no su registro | RS 287-2017 |
-| Usuario SOL **secundario** con perfil de envío | El envío por servicio web lo exige | Manual del programador de SUNAT |
+| Usuario SOL **secundario** con perfil de envío | El envío por servicio web lo exige | [Manual del programador de SUNAT](https://cpe.sunat.gob.pe/sites/default/files/inline-files/manual_programador%20(1).pdf) |
 | Correo registrado en SOL; RUC activo y habido; renta de tercera categoría | Art. 6 | RS 287-2017 |
 | ¿La tienda vende desde el **domicilio fiscal** o desde un **establecimiento anexo**? | El XML lleva `0000`; con anexo hay que cambiar el código (§1.2) | Anexo 1, ítem 50 |
 | Aprobación del **contador**: series, tipos, IGV, redondeo, notas, fecha de inicio | Decisión contable | — |
@@ -157,8 +158,7 @@ R18 sólo deja **activar** una versión de credenciales de PRODUCCIÓN con `FISC
 la consola, hoy **BETA**. Por eso el interruptor de la instalación se enciende antes de activar la versión propia.
 
 Ese intervalo no es inseguro porque la consola SUNAT sigue **desactivada** y en BETA: con la consola desactivada no
-nace ningún comprobante (es más fuerte que la pausa). Hay que saber dos cosas de R18, comprobadas en el ensayo sobre
-copia:
+nace ningún comprobante (es más fuerte que la pausa). Hay que saber dos cosas de R18, comprobadas en el código y en el ensayo Docker local (el del servidor, pendiente):
 
 - La **pausa** sólo existe para una consola activa: no se puede pausar una consola desactivada.
 - **Activar** la consola en PRODUCCIÓN desde desactivada la deja **abierta** en el acto (activa y sin pausa). Por eso
@@ -169,7 +169,7 @@ copia:
 | a | Borrador BETA de la empresa desde las credenciales de la consola (`--apply`, tras backup); «Comprobar» en el panel. Con G6 apagado nadie lo lee | «GO migración credenciales SUNAT black-dog-store» | Cerrada (consola BETA desactivada) |
 | b | El MASTER carga la versión de PRODUCCIÓN propia (borrador) en Configuración › Credenciales SUNAT y la comprueba (local, sin SUNAT) | Acto del MASTER | Cerrada |
 | c | `sunat_switch_on.sh`: producción y consulta de CDR | «GO interruptor SUNAT producción prod-02» | Cerrada (consola desactivada) |
-| d | Activar la versión PRODUCCIÓN propia y encender G6 (`FISCAL_COMPANY_CREDENTIALS_ENABLED`) | GO propios | Cerrada |
+| d | Activar la versión PRODUCCIÓN propia y encender G6 (`FISCAL_COMPANY_CREDENTIALS_ENABLED`) | «GO activación credenciales SUNAT producción black-dog-store» y «GO interruptor G6 credenciales» | Cerrada |
 | e | Verificación: diagnóstico de sólo lectura y `fiscal_preflight --target production` | — | Cerrada |
 | f | Consola → PRODUCCIÓN, «Probar» y «Activar» con `PRODUCCION <RUC>`, fuera de horas de venta | «GO activación SUNAT producción black-dog-store» | **Abierta** desde este momento |
 | g | Verificación inmediata; ante cualquier duda, **Pausa** (ya es posible: la consola está activa) | — | Abierta o en pausa |
@@ -233,6 +233,9 @@ Reglas:
 
 ## 7. Deuda técnica: el filtro de red y el falso «envío incierto»
 
+En palabras simples: si el filtro de red bloquea la salida antes de que salga nada, el sistema debe saber que el
+comprobante no se envió (y puede reintentarse), en vez de dejarlo como «incierto».
+
 Hallazgo de la evidencia BETA de R16: cuando el proxy de salida niega la conexión (`CONNECT` → 403) **antes** de
 transmitir datos, R18 clasifica el envío como `submission_unknown`. No es cierto: el documento no salió. Decisión del
 propietario (2026-12-04):
@@ -253,12 +256,12 @@ envío sea un solo intento (sin adaptador de reintentos), condición de la regla
 
 | GO | Qué autoriza | Estado |
 |---|---|---|
-| «GO evidencia BETA R18 copia aislada» | El ensayo BETA en la copia aislada | Dado el 2026-12-04 |
+| «GO evidencia BETA R18 copia aislada» | El ensayo BETA en la copia aislada | Dado el 2026-12-04 (resultado pendiente) |
 | «GO migración credenciales SUNAT black-dog-store» | Borrador de credenciales propias (`--apply`, tras backup) | Pendiente (nombre propuesto) |
 | «GO activación SUNAT producción black-dog-store» | GO fiscal: consola a PRODUCCIÓN y primera venta real | Pendiente |
 | «GO interruptor SUNAT producción prod-02» | `FISCAL_PRODUCTION_ENABLED=1` y `FISCAL_CONSULT_ENABLED=1` | Pendiente (nombre propuesto) |
-| «GO activar credenciales propias producción black-dog-store» | Activar la versión PRODUCCIÓN propia | Pendiente (nombre propuesto) |
-| «GO interruptor G6 prod-02» | `FISCAL_COMPANY_CREDENTIALS_ENABLED=1` | Pendiente (nombre propuesto) |
+| «GO activación credenciales SUNAT producción black-dog-store» | Activar la versión PRODUCCIÓN propia | Pendiente (nombre del ADR G6-2) |
+| «GO interruptor G6 credenciales» | `FISCAL_COMPANY_CREDENTIALS_ENABLED=1` | Pendiente (nombre del ADR G6-2) |
 | «GO reactivar interruptor SUNAT producción prod-02» | Reactivar tras un apagado | Pendiente (nombre propuesto) |
 
 Ninguna autorización sustituye a otra.

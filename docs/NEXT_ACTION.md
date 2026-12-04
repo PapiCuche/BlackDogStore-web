@@ -26,7 +26,7 @@ Decisiones del propietario del 2026-12-04 («GO BETA R18 Y DECISIONES DE ACTIVAC
   probado en local; **espera «GO correlativo notas de venta NV-300 prod-02»** y el acceso SSH.
 - **#491 FUSIONADO (`b7991a49`), sin desplegar:** un CONNECT rechazado por el proxy de salida (403/407…) es «no
   enviado»; cualquier otra forma sigue `submission_unknown`. Para una release futura.
-- **Acceso:** desde el 2026-12-04 ~11:00 el 22 de prod-02 no responde: cambió la IP pública del Mac y el firewall de
+- **Acceso:** desde el 2026-12-04 ~11:00 el acceso SSH (puerto 22) a prod-02 no responde: cambió la IP pública del Mac y el firewall de
   Lightsail sólo admite la IP del propietario. Los esperadores corren en el servidor igual.
 - **Producción sin cambios:** interruptores apagados, G6 apagado, 0 credenciales por empresa, 0 series.
 
