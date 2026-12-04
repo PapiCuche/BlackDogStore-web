@@ -3,6 +3,20 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-04 — CATALOG-VISUAL: auditoría del catálogo visual de equipos nuevos · #484 y #485 fusionados (`2b5f7fff`) · #489 abierto · nada desplegado
+
+- Auditoría en `docs/auditoria-catalogo-visual-2026-12.md`: casi todo ya estaba implementado (Fase 1 y 1.2); se cierran
+  sólo los huecos reales. Fuera de R18.
+- #485 (FUSIONADO en `master` `2b5f7fff`, sin desplegar): los chips de color siguen la dimensión de color del servidor (rol `color` primero, D-PRC-8); deslizar la
+  foto en táctil; E2E autocontenida `catalog-visual.spec.ts` (Chromium 5/5 y WebKit 5/5 en local) y workflow
+  `E2E catalog visual`.
+- #484 (FUSIONADO en `master` `2b5f7fff`, sin desplegar): `catalog_photo_inventory` y `backend/scripts/catalog_photo_inventory.sql`, inventario de fotos por
+  modelo y acabado, de sólo lectura; pruebas de archivos maliciosos en la ruta de fotos por acabado.
+- #489 (abierto, sobre `master` con #485): la portada del modelo sólo es pública con la licencia verificada (era la única foto
+  de un equipo sin esa regla). Producción (lectura 2026-12-04): 52 modelos, 30 publicados, 205 acabados sin foto y 127
+  portadas externas (95 del CDN de un fabricante); al desplegar #489 dejan de verse hasta reemplazarlas.
+- Sigue `BLOCKED: LICENSING`: fotos autorizadas por color. El pedido de usar fotos de la web de Apple o de internet se
+  rechazó (sin licencia); las pruebas usan sólo dibujos sintéticos generados en la corrida.
 ## 2026-12-04 — R18 `c1f76641` DESPLEGADA en prod-02 · migraciones 0200 y 0201 · R18POST sin fallos
 
 - GO del propietario: «GO despliegue c1f7664 prod-02» (2026-12-04 03:12). Ejecutor: Claude (sesión principal), bajo el candado.
