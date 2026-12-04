@@ -1,26 +1,44 @@
 -- CATALOG-VISUAL — the photo inventory of ONE company's device catalogue, in plain SQL (READ ONLY).
 --
--- The same report as `python manage.py catalog_photo_inventory --company <slug>`, for a database whose code does not
--- have that command yet (it needs no deployment): one row per model × finish (a model without finishes still has one
--- row). Run it with a read-only session; the script also opens a READ ONLY transaction and rolls it back.
+-- The same report as `python manage.py catalog_photo_inventory --company <slug>` (store/catalog_photo_inventory.py),
+-- for a database whose code does not have that command yet: one row per model × finish (a model without any colour has
+-- one row, status `no_colour`). `store.test_catalog_photo_inventory` runs THIS file and holds it equal to the command.
 --
---   psql "$DATABASE_URL" -v company=<slug> -f backend/scripts/catalog_photo_inventory.sql          # table
---   psql "$DATABASE_URL" --csv -v company=<slug> -f backend/scripts/catalog_photo_inventory.sql    # CSV
+--   psql "$DATABASE_URL" --csv -v company=<slug> -f backend/scripts/catalog_photo_inventory.sql
 --
--- It prints no secret and no personal data: model and option names, counts, statuses and only the HOST of an
--- external cover. Never a person, a licence or attribution text, a source address or a picture's address.
+-- Production (prod-02) is a read: no GO and no lock (AGENTS §10). The session itself is read-only too:
+--   docker exec -i -e PGOPTIONS='-c default_transaction_read_only=on' blackdog-postgres-1 \
+--     sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" --csv -v company=<slug> -f -' \
+--     < backend/scripts/catalog_photo_inventory.sql
 --
--- Rules (the same as `store/catalog_photo_inventory.py`):
+-- An unknown slug is an error (psql exits non-zero), never an empty report. It prints no secret and no personal data:
+-- model and option names, counts, statuses and only the HOST of an external cover. Never a person, a licence or
+-- attribution text, a source address or a picture's address.
+--
+-- Rules (the same as the command):
+--   * a managed picture: an address containing `/api/storefront/images/<32 lower-case hex>` followed by `/`, `?`, `#`
+--     or its end (`storefront_media.managed_public_id`: case-sensitive, anywhere in the address);
+--   * an external cover's host: what `urllib.parse.urlsplit(address).hostname` reads — after `scheme://` or a bare
+--     `//`, without user information or port, lower-cased; an address without one is `other`;
 --   * colour dimension (D-PRC-8): the company's attribute with role `color`; with none, its attributes of kind `color`;
 --   * a model's options: its palette plus the options of its ACTIVE variants; a finish: a colour of those, or a colour
---     that already has finish pictures;
+--     that already has finish pictures; the per-finish variant counts are NEW, active variants only;
 --   * a photo is on the shop only when its file is a managed upload of the same company with its licence verified
---     (owner, 2026-11-23); status `ok` / `demo_only` / `pending_verification` / `missing`.
+--     (owner, 2026-11-23); status `ok` / `demo_only` / `pending_verification` / `missing` (`no_colour`: no finish).
 \set ON_ERROR_STOP on
 BEGIN TRANSACTION READ ONLY;
+SELECT set_config('catvis.company', :'company', true) AS company \gset
 
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM store_company WHERE slug = current_setting('catvis.company')) THEN
+    RAISE EXCEPTION 'No existe la empresa «%».', current_setting('catvis.company');
+  END IF;
+END $$;
+
+-- REPORT BEGIN
 WITH company AS (
-    SELECT id FROM store_company WHERE slug = :'company'
+    SELECT id FROM store_company WHERE slug = current_setting('catvis.company')
 ), dim AS (
     SELECT a.id FROM store_variantattribute a JOIN company c ON a.company_id = c.id WHERE a.role = 'color'
     UNION ALL
@@ -32,8 +50,11 @@ WITH company AS (
            m.reference_key <> '' AS from_reference,
            CASE
              WHEN m.image_url = '' THEN 'none'
-             WHEN m.image_url ~* '^(https?://[^/]+)?/api/storefront/images/[0-9a-f]{32}/?$' THEN 'managed'
-             ELSE 'external ' || coalesce(lower(substring(m.image_url FROM '^[a-zA-Z]+://([^/:?#]+)')), '(other)')
+             WHEN m.image_url ~ '/api/storefront/images/[0-9a-f]{32}(?:/|$|[?#])' THEN 'managed'
+             WHEN m.image_url ~ '^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//(?:[^/?#]*@)?[^/:?#@]+'
+               THEN 'external ' || lower(substring(m.image_url
+                                                   FROM '^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//(?:[^/?#]*@)?([^/:?#@]+)'))
+             ELSE 'other'
            END AS cover
       FROM store_productmodel m JOIN company c ON m.company_id = c.id
 ), variants AS (
@@ -55,33 +76,52 @@ WITH company AS (
     SELECT model_id, option_id FROM options WHERE is_colour
     UNION
     SELECT fi.model_id, fi.color_option_id FROM store_modelfinishimage fi JOIN company c ON fi.company_id = c.id
+), colour_of AS (
+    SELECT v.model_id, pvo.option_id, v.is_published_online
+      FROM variants v JOIN store_productvariantoption pvo ON pvo.product_id = v.id
+     WHERE v.condition_line = 'new' AND v.is_active AND pvo.attribute_id IN (SELECT id FROM dim)
 ), photos AS (
     SELECT fi.model_id, fi.color_option_id AS option_id, fi.is_primary,
            coalesce(si.source_kind, 'unknown') AS kind,
            si.id IS NOT NULL AND si.license_verified_at IS NOT NULL AS verified,
-           coalesce(si.license, '') <> '' AS has_license
+           coalesce(si.license, '') <> '' AS has_license,
+           coalesce(si.attribution, '') <> '' AS has_attribution,
+           coalesce(si.source_url, '') <> '' AS has_source_url
       FROM store_modelfinishimage fi
       JOIN company c ON fi.company_id = c.id
       LEFT JOIN store_storefrontimage si
              ON si.company_id = fi.company_id
-            AND si.public_id = lower(substring(fi.image_url FROM '/api/storefront/images/([0-9a-fA-F]{32})'))
+            AND si.public_id = substring(fi.image_url FROM '/api/storefront/images/([0-9a-f]{32})(?:/|$|[?#])')
 ), per_model AS (
     SELECT m.id,
-           (SELECT string_agg(label, ', ' ORDER BY sort_order, label) FROM options o WHERE o.model_id = m.id AND o.role = 'capacity' AND NOT o.is_colour) AS capacities,
-           (SELECT string_agg(label, ', ' ORDER BY sort_order, label) FROM options o WHERE o.model_id = m.id AND o.is_colour) AS colours,
-           (SELECT string_agg(label, ', ' ORDER BY sort_order, label) FROM options o WHERE o.model_id = m.id AND o.role = 'sim' AND NOT o.is_colour) AS sims,
-           (SELECT string_agg(label, ', ' ORDER BY sort_order, label) FROM options o WHERE o.model_id = m.id AND o.role = 'region' AND NOT o.is_colour) AS regions,
+           (SELECT string_agg(label, ', ' ORDER BY sort_order, label) FROM options o
+             WHERE o.model_id = m.id AND o.role = 'capacity' AND NOT o.is_colour) AS capacities,
+           (SELECT string_agg(label, ', ' ORDER BY sort_order, label) FROM options o
+             WHERE o.model_id = m.id AND o.is_colour) AS colours,
+           (SELECT string_agg(label, ', ' ORDER BY sort_order, label) FROM options o
+             WHERE o.model_id = m.id AND o.role = 'sim' AND NOT o.is_colour) AS sims,
+           (SELECT string_agg(label, ', ' ORDER BY sort_order, label) FROM options o
+             WHERE o.model_id = m.id AND o.role = 'region' AND NOT o.is_colour) AS regions,
            (SELECT count(*) FROM variants v WHERE v.model_id = m.id) AS variants,
            (SELECT count(*) FROM variants v WHERE v.model_id = m.id AND v.condition_line = 'new') AS new_variants,
            (SELECT count(*) FROM variants v WHERE v.model_id = m.id AND v.condition_line <> 'new') AS used_variants,
-           (SELECT count(*) FROM variants v WHERE v.model_id = m.id AND v.is_active AND v.is_published_online) AS published_variants,
+           (SELECT count(*) FROM variants v WHERE v.model_id = m.id AND v.is_active) AS active_variants,
+           (SELECT count(*) FROM variants v WHERE v.model_id = m.id AND v.is_active AND v.is_published_online)
+             AS published_variants,
            (SELECT count(*) FROM variants v WHERE v.model_id = m.id AND v.with_stock) AS variants_with_stock
       FROM models m
 )
 SELECT m.name AS model, m.slug, m.published, m.from_reference, m.cover,
        pm.capacities, pm.colours, pm.sims, pm.regions,
-       pm.variants, pm.new_variants, pm.used_variants, pm.published_variants, pm.variants_with_stock,
+       pm.variants, pm.new_variants, pm.used_variants, pm.active_variants, pm.published_variants,
+       pm.variants_with_stock,
        o.label AS finish,
+       (o.attribute_id IN (SELECT id FROM dim)
+        AND EXISTS (SELECT 1 FROM store_modeloption mo WHERE mo.model_id = m.id AND mo.option_id = f.option_id))
+         AS in_palette,
+       (SELECT count(*) FROM colour_of x WHERE x.model_id = m.id AND x.option_id = f.option_id) AS finish_new_variants,
+       (SELECT count(*) FROM colour_of x WHERE x.model_id = m.id AND x.option_id = f.option_id AND x.is_published_online)
+         AS finish_published_new_variants,
        count(p.*) AS photos,
        count(p.*) FILTER (WHERE p.verified) AS public_photos,
        count(p.*) FILTER (WHERE NOT p.verified) AS unverified,
@@ -89,8 +129,11 @@ SELECT m.name AS model, m.slug, m.published, m.from_reference, m.cover,
        count(p.*) FILTER (WHERE p.kind = 'supplier_authorized') AS supplier_authorized,
        count(p.*) FILTER (WHERE p.kind = 'licensed_stock') AS licensed_stock,
        count(p.*) FILTER (WHERE p.kind = 'demo') AS demo,
-       count(p.*) FILTER (WHERE p.kind NOT IN ('own_photo', 'supplier_authorized', 'licensed_stock', 'demo')) AS unknown_source,
+       count(p.*) FILTER (WHERE p.kind NOT IN ('own_photo', 'supplier_authorized', 'licensed_stock', 'demo'))
+         AS unknown_source,
        count(p.*) FILTER (WHERE p.has_license) AS with_license_text,
+       count(p.*) FILTER (WHERE p.has_attribution) AS with_attribution,
+       count(p.*) FILTER (WHERE p.has_source_url) AS with_source_url,
        coalesce(bool_or(p.is_primary), false) AS has_primary,
        CASE
          WHEN f.option_id IS NULL THEN 'no_colour'
@@ -106,7 +149,10 @@ SELECT m.name AS model, m.slug, m.published, m.from_reference, m.cover,
   LEFT JOIN photos p ON p.model_id = f.model_id AND p.option_id = f.option_id
  GROUP BY m.name, m.slug, m.published, m.from_reference, m.cover, m.id,
           pm.capacities, pm.colours, pm.sims, pm.regions, pm.variants, pm.new_variants, pm.used_variants,
-          pm.published_variants, pm.variants_with_stock, f.option_id, o.label, o.sort_order
- ORDER BY m.name, m.id, o.sort_order, o.label;
+          pm.active_variants, pm.published_variants, pm.variants_with_stock, f.option_id, o.label, o.sort_order,
+          o.attribute_id
+ ORDER BY m.name, m.id, o.sort_order, o.label
+-- REPORT END
+;
 
 ROLLBACK;

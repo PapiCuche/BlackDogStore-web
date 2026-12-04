@@ -140,9 +140,11 @@ def inventory(company) -> dict:
                 'colour': labels[option_id][0],
                 'option_id': option_id,
                 'in_palette': option_id in palette_colours.get(model_id, set()),
-                'variants': sum(1 for pk in new if colour_of.get(pk) == option_id),
-                'published_variants': sum(1 for pk in new if colour_of.get(pk) == option_id
-                                          and products[pk][2] and products[pk][3]),
+                # NEW and active variants of this colour (`colour_of` holds active variants only); used devices
+                # show their own photos, never the finish's.
+                'new_variants': sum(1 for pk in new if colour_of.get(pk) == option_id),
+                'published_new_variants': sum(1 for pk in new if colour_of.get(pk) == option_id
+                                              and products[pk][2] and products[pk][3]),
                 'photos': len(found),
                 'public_photos': public,
                 'unverified': len(found) - public,

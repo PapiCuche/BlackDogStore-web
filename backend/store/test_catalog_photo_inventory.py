@@ -8,17 +8,27 @@ CATALOG-VISUAL (docs/auditoria-catalogo-visual-2026-12.md) — two things the au
   * the finish-image upload refuses hostile files at ITS route (wrong type, SVG with a script, HTML named PNG, a cut
     PNG, a GIF, an oversized file) without leaving a file behind, and keeps a polyglot only as re-encoded pixels.
 """
+import csv
 import io
 import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from unittest import skipUnless
+from unittest.mock import patch
+
+from django.conf import settings
+from django.db import InternalError, connection
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import CommandError, call_command
-from django.test import override_settings
+from django.test import TransactionTestCase, override_settings
 from rest_framework.test import APIClient
 
 from store import device_catalog, model_palette, storefront_media
-from store.models import AdminAuditLog, ModelFinishImage, ProductModel, StorefrontImage
-from store.test_finish_images import FinishApiBase, OWN, SUPPLIER
+from store.models import AdminAuditLog, Company, ModelFinishImage, ProductModel, StorefrontImage
+from store.test_finish_images import _ROOT, FinishApiBase, OWN, SUPPLIER
 from store.test_storefront_media import png_with_transparency
 from store.tests import _p2d_member, _p3_company
 
@@ -26,7 +36,30 @@ PNG_HEADER = b'\x89PNG\r\n\x1a\n'
 SCRIPT = b"<html><script>alert('catvis')</script></html>"
 
 
+def files_on_disk() -> int:
+    """Every file under the storage root this module's tests write to (`EVIDENCE_STORAGE_ROOT`)."""
+    return sum(len(names) for _dir, _dirs, names in os.walk(_ROOT))
+
+
+def animated(fmt: str) -> bytes:
+    from PIL import Image
+
+    out = io.BytesIO()
+    frames = [Image.new('RGBA', (20, 20), colour) for colour in ((255, 0, 0, 255), (0, 0, 255, 255))]
+    frames[0].save(out, format=fmt, save_all=True, append_images=frames[1:], duration=100, loop=0)
+    return out.getvalue()
+
+
 class FinishUploadHardeningTest(FinishApiBase):
+    def setUp(self):
+        super().setUp()
+        self.on_disk = files_on_disk()
+
+    def assertNothingLeft(self):
+        self.assertEqual(StorefrontImage.objects.filter(company=self.company).count(), 0)
+        self.assertEqual(ModelFinishImage.objects.count(), 0)
+        self.assertEqual(files_on_disk(), self.on_disk, 'a refused upload left a file in storage')
+
     def post(self, file, **extra):
         body = {'file': file, 'color_option_id': self.black.pk, **OWN, **extra}
         with self.captureOnCommitCallbacks(execute=True):
@@ -41,21 +74,29 @@ class FinishUploadHardeningTest(FinishApiBase):
             ('pagina.png', SCRIPT, 'image/png'),
             ('cortada.png', PNG_HEADER + SCRIPT, 'image/png'),
             ('punto.gif', gif, 'image/gif'),
+            ('animada.png', animated('PNG'), 'image/png'),
+            ('animada.webp', animated('WEBP'), 'image/webp'),
         ]
         for name, raw, content_type in cases:
             with self.subTest(name=name):
                 res = self.post(SimpleUploadedFile(name, raw, content_type=content_type))
                 self.assertEqual(res.status_code, 400, res.content)
                 self.assertEqual(res.json()['field'], 'file')
-        self.assertEqual(StorefrontImage.objects.filter(company=self.company).count(), 0)
-        self.assertEqual(ModelFinishImage.objects.count(), 0)
+        self.assertNothingLeft()
+
+    @override_settings(STOREFRONT_IMAGE_MAX_PIXELS=5000)
+    def test_disproportionate_dimensions_are_refused_from_the_header(self):
+        res = self.post(SimpleUploadedFile('gigante.png', png_with_transparency((200, 200)), content_type='image/png'))
+        self.assertEqual(res.status_code, 400, res.content)
+        self.assertIn('dimensiones', res.json()['detail'])
+        self.assertNothingLeft()
 
     @override_settings(STOREFRONT_IMAGE_MAX_UPLOAD_BYTES=4000)
     def test_an_oversized_file_is_refused_before_it_is_read(self):
         res = self.post(SimpleUploadedFile('enorme.png', png_with_transparency((400, 400)) + bytes(5000),
                                            content_type='image/png'))
         self.assertEqual(res.status_code, 413, res.content)
-        self.assertEqual(StorefrontImage.objects.filter(company=self.company).count(), 0)
+        self.assertNothingLeft()
 
     def test_a_polyglot_is_kept_only_as_re_encoded_pixels(self):
         res = self.post(SimpleUploadedFile('poliglota.png', png_with_transparency() + SCRIPT, content_type='image/png'))
@@ -188,48 +229,279 @@ class CatalogPhotoInventoryTest(InventoryShop):
         self.assertEqual(len(large), len(small))
 
 
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The SQL script (`backend/scripts/catalog_photo_inventory.sql`) says what the command says
+# ---------------------------------------------------------------------------------------------------------------------
+
+SQL_FILE = Path(settings.BASE_DIR) / 'scripts' / 'catalog_photo_inventory.sql'
+#: The SQL's columns, as the command's JSON is mapped onto them (`command_rows`). Every one is compared.
+SQL_COLUMNS = (
+    'model', 'slug', 'published', 'from_reference', 'cover', 'capacities', 'colours', 'sims', 'regions', 'variants',
+    'new_variants', 'used_variants', 'active_variants', 'published_variants', 'variants_with_stock', 'finish',
+    'in_palette', 'finish_new_variants', 'finish_published_new_variants', 'photos', 'public_photos', 'unverified',
+    'own_photo', 'supplier_authorized', 'licensed_stock', 'demo', 'unknown_source', 'with_license_text',
+    'with_attribution', 'with_source_url', 'has_primary', 'status',
+)
+_INTEGERS = {'variants', 'new_variants', 'used_variants', 'active_variants', 'published_variants',
+             'variants_with_stock', 'finish_new_variants', 'finish_published_new_variants', 'photos', 'public_photos',
+             'unverified', 'own_photo', 'supplier_authorized', 'licensed_stock', 'demo', 'unknown_source',
+             'with_license_text', 'with_attribution', 'with_source_url'}
+_BOOLEANS = {'published', 'from_reference', 'in_palette', 'has_primary'}
+
+
+def report_query() -> str:
+    """The report statement of the file, exactly as written between its markers."""
+    text = SQL_FILE.read_text()
+    return text.split('-- REPORT BEGIN', 1)[1].split('-- REPORT END', 1)[0]
+
+
+def command_rows(report) -> dict:
+    """The command's JSON as the SQL's rows: {(slug, finish): {column: value}}."""
+    rows = {}
+    for model in report['models']:
+        cover, v = model['cover'], model['variants']
+        base = {
+            'model': model['name'], 'slug': model['slug'], 'published': model['published'],
+            'from_reference': model['from_reference'],
+            'cover': f'external {cover["host"]}' if cover['kind'] == 'external' else cover['kind'],
+            **{key: ', '.join(model[key]) or None for key in ('capacities', 'colours', 'sims', 'regions')},
+            'variants': v['total'], 'new_variants': v['new'], 'used_variants': v['used'], 'active_variants': v['active'],
+            'published_variants': v['published'], 'variants_with_stock': v['with_stock'],
+        }
+        if not model['finishes']:
+            rows[(model['slug'], None)] = {
+                **base, 'finish': None, 'in_palette': False, 'finish_new_variants': 0,
+                'finish_published_new_variants': 0, 'photos': 0, 'public_photos': 0, 'unverified': 0,
+                'own_photo': 0, 'supplier_authorized': 0, 'licensed_stock': 0, 'demo': 0, 'unknown_source': 0,
+                'with_license_text': 0, 'with_attribution': 0, 'with_source_url': 0, 'has_primary': False,
+                'status': 'no_colour'}
+        for finish in model['finishes']:
+            by_source = finish['by_source']
+            rows[(model['slug'], finish['colour'])] = {
+                **base, 'finish': finish['colour'], 'in_palette': finish['in_palette'],
+                'finish_new_variants': finish['new_variants'],
+                'finish_published_new_variants': finish['published_new_variants'],
+                'photos': finish['photos'], 'public_photos': finish['public_photos'], 'unverified': finish['unverified'],
+                'own_photo': by_source['own_photo'], 'supplier_authorized': by_source['supplier_authorized'],
+                'licensed_stock': by_source['licensed_stock'], 'demo': by_source['demo'],
+                'unknown_source': by_source['unknown'], 'with_license_text': finish['with_license_text'],
+                'with_attribution': finish['with_attribution'], 'with_source_url': finish['with_source_url'],
+                'has_primary': finish['has_primary'], 'status': finish['status']}
+    return rows
+
+
+def keyed(rows) -> dict:
+    return {(row['slug'], row['finish']): {column: row[column] for column in SQL_COLUMNS} for row in rows}
+
+
+def hostile_catalogue(slug):
+    """
+    A catalogue that exercises every rule the SQL repeats: no `color` ROLE (the `color` KIND is the dimension), demo,
+    licensed, unknown and own sources, verified or not, a picture whose address is not a managed one, inactive, used
+    and unpublished variants, stock, a model without colours, one without variants, and covers whose host the SQL must
+    read like `urlsplit` (user information, port, upper case, `//host`, a managed address on another host, upper-case
+    hex, a `javascript:` address).
+    """
+    from django.contrib.auth import get_user_model
+    from django.utils import timezone
+    from django.utils.text import slugify
+    from decimal import Decimal
+
+    from store.models import BranchStock, Product, ProductVariantOption
+
+    company = _p3_company(slug, 'Catálogo hostil')
+    actor = get_user_model().objects.create_user(username=f'{slug}-actor', password='x')
+    tone = device_catalog.create_attribute(company=company, name='Tono', kind='color')          # role `other`
+    capacity = device_catalog.create_attribute(company=company, name='Capacidad', role='capacity')
+    sim = device_catalog.create_attribute(company=company, name='SIM', role='sim')
+    region = device_catalog.create_attribute(company=company, name='Región', role='region')
+    material = device_catalog.create_attribute(company=company, name='Material')                # in no list
+
+    def opt(attribute, label, sort, swatch=''):
+        return device_catalog.create_option(company=company, attribute_id=attribute.pk, label=label,
+                                            swatch_hex=swatch, sort_order=sort)
+
+    grafito, arena = opt(tone, 'Grafito', 0, '#333333'), opt(tone, 'Arena', 1, '#C8B79E')
+    lima, niebla, rosa = opt(tone, 'Lima', 2, '#B5D334'), opt(tone, 'Niebla', 3, '#DDDDDD'), opt(tone, 'Rosa', 4, '#F4A6C0')
+    g64, g1t = opt(capacity, '64 GB', 0), opt(capacity, '1 TB', 1)
+    esim, dual = opt(sim, 'eSIM', 0), opt(sim, 'Dual', 1)
+    eu = opt(region, 'Europa', 0)
+    alu = opt(material, 'Aluminio', 0)
+
+    one = device_catalog.create_model(company=company, name='Hostil Uno', is_published_online=True)
+    model_palette.set_palette(one, option_ids=[grafito.pk, arena.pk, lima.pk, niebla.pk, g64.pk, g1t.pk, esim.pk,
+                                               dual.pk, eu.pk, alu.pk], actor=actor)
+    two = device_catalog.create_model(company=company, name='Hostil Dos', is_published_online=True)
+    three = device_catalog.create_model(company=company, name='Hostil Tres', is_published_online=False)
+    four = device_catalog.create_model(company=company, name='Hostil Cuatro', is_published_online=True)
+    five = device_catalog.create_model(company=company, name='Hostil Cinco', is_published_online=True)
+
+    def variant(model, name, options, *, line='new', active=True, published=True, stock=0):
+        if model == one and alu not in options:
+            options = [*options, alu]       # every variant of a model carries the same attributes
+        product = Product.objects.create(company=company, name=name, slug=slugify(name), price=Decimal('10.00'),
+                                         inventory=0, is_active=True, is_published_online=published)
+        device_catalog.set_variant(product, model_id=model.pk, condition_line=line,
+                                   option_ids=[option.pk for option in options])
+        Product.objects.filter(pk=product.pk).update(is_active=active)
+        if stock:
+            BranchStock.objects.create(branch=company.default_inventory_branch, product=product, quantity=stock)
+        return product
+
+    variant(one, 'Hostil Uno 64 Grafito', [g64, grafito, esim, eu], stock=2)
+    variant(one, 'Hostil Uno 1TB Grafito', [g1t, grafito, dual, eu], published=False)
+    variant(one, 'Hostil Uno 64 Arena usado', [g64, arena, esim, eu], line='used', stock=1)
+    # A colour only an INACTIVE variant has, outside the palette (data from before the palette): no finish.
+    legacy = variant(one, 'Hostil Uno 64 Rosa', [g64, niebla, esim, eu], active=False)
+    ProductVariantOption.objects.filter(product=legacy, attribute=tone).update(option=rosa)
+    variant(one, 'Hostil Uno 64 Lima', [g64, lima, esim, eu, alu])
+    variant(two, 'Hostil Dos 64', [g64, esim])
+    variant(four, 'Hostil Cuatro 1TB', [g1t], published=False)
+
+    def photo(colour, kind, *, verified, primary=False, license='', attribution='', source_url=''):
+        stored = storefront_media.store(company=company, actor=actor, raw=png_with_transparency(),
+                                        provenance={'source_kind': kind, 'license': license,
+                                                    'attribution': attribution, 'source_url': source_url})
+        if verified:
+            StorefrontImage.objects.filter(pk=stored.pk).update(license_verified_at=timezone.now())
+        return ModelFinishImage.objects.create(company=company, model=one, color_option=colour, image_url=stored.url,
+                                               width=1, height=1, is_primary=primary)
+
+    photo(grafito, 'demo', verified=True, primary=True, license='Recurso de prueba', attribution='Autor de prueba',
+          source_url='https://banco.example/x')
+    photo(arena, 'licensed_stock', verified=True, primary=True, license='Licencia de prueba')
+    photo(arena, 'unknown', verified=False)
+    odd = photo(arena, 'own_photo', verified=True)
+    # The same file named with upper-case hex: not a managed address, so no provenance and never public.
+    ModelFinishImage.objects.filter(pk=odd.pk).update(
+        image_url=odd.image_url.replace(storefront_media.managed_public_id(odd.image_url),
+                                        storefront_media.managed_public_id(odd.image_url).upper()))
+    photo(lima, 'own_photo', verified=False, primary=True)
+
+    covers = {
+        one: 'https://user:secret@Evil.Example.COM:8443/x.png?firma=1',
+        two: '//cdn.example.org/a.png',
+        three: f'https://cdn.example.net/api/storefront/images/{"a" * 32}?v=1',
+        four: f'/api/storefront/images/{"A" * 32}',
+        five: 'javascript:alert(1)',
+    }
+    for model, address in covers.items():
+        ProductModel.objects.filter(pk=model.pk).update(image_url=address)
+    ProductModel.objects.filter(pk=three.pk).update(reference_key='ref-hostil-tres')
+    ProductModel.objects.filter(pk=five.pk).update(is_active=False)
+    return company
+
+
+@skipUnless(connection.vendor == 'postgresql', 'the SQL script is PostgreSQL')
 class CatalogPhotoInventorySqlTest(InventoryShop):
-    """`backend/scripts/catalog_photo_inventory.sql` (for a database without the command yet) says what the command says."""
+    """The report statement of the file, on the test database, row for row and column for column."""
 
-    def rows(self):
-        from pathlib import Path
-
-        from django.conf import settings
-        from django.db import connection
-
-        text = (Path(settings.BASE_DIR) / 'scripts' / 'catalog_photo_inventory.sql').read_text()
-        self.assertIn('BEGIN TRANSACTION READ ONLY;', text)
-        self.assertIn('ROLLBACK;', text)
-        for word in ('INSERT', 'UPDATE', 'DELETE', 'ALTER', 'DROP', 'TRUNCATE', 'GRANT', 'COMMIT'):
-            self.assertNotRegex(text, rf'(?im)^[^-]*\b{word}\b', word)
-        query = '\n'.join(line for line in text.splitlines()
-                          if not line.startswith(('--', '\\')) and line.strip() not in ('BEGIN TRANSACTION READ ONLY;',
-                                                                                        'ROLLBACK;'))
+    def sql_rows(self, company):
         with connection.cursor() as cursor:
-            cursor.execute(query.replace(":'company'", '%s').rstrip().rstrip(';'), [self.company.slug])
+            cursor.execute("SELECT set_config('catvis.company', %s, true)", [company.slug])
+            cursor.execute(report_query())
             names = [column.name for column in cursor.description]
             return [dict(zip(names, row)) for row in cursor.fetchall()]
 
-    def test_the_sql_agrees_with_the_command(self):
+    def assertAgrees(self, company):
+        out = io.StringIO()
+        call_command('catalog_photo_inventory', '--company', company.slug, '--json', stdout=out)
+        expected = command_rows(json.loads(out.getvalue()))
+        found = keyed(self.sql_rows(company))
+        self.assertEqual(set(found), set(expected))
+        for key, row in expected.items():
+            self.assertEqual(found[key], row, key)
+        return found
+
+    def test_the_file_is_read_only_and_writes_nothing(self):
+        text = SQL_FILE.read_text()
+        self.assertIn('BEGIN TRANSACTION READ ONLY;', text)
+        self.assertTrue(text.rstrip().endswith('ROLLBACK;'))
+        for word in ('INSERT', 'UPDATE', 'DELETE', 'ALTER', 'DROP', 'TRUNCATE', 'GRANT', 'COMMIT', 'CREATE', 'COPY'):
+            self.assertNotRegex(text, rf'(?m)^[^-\n]*\b{word}\b', word)
+
+    def test_the_sql_agrees_with_the_command_on_the_shop(self):
         self.uploaded(self.blue, SUPPLIER)
-        report = self.report()['models'][0]
-        rows = {row['finish']: row for row in self.rows()}
-        self.assertEqual(set(rows), {row['colour'] for row in report['finishes']})
-        for finish in report['finishes']:
-            row = rows[finish['colour']]
-            self.assertEqual((row['photos'], row['public_photos'], row['unverified'], row['status']),
-                             (finish['photos'], finish['public_photos'], finish['unverified'], finish['status']))
-            self.assertEqual(row['own_photo'], finish['by_source']['own_photo'])
-            self.assertEqual(row['supplier_authorized'], finish['by_source']['supplier_authorized'])
-        any_row = next(iter(rows.values()))
-        self.assertEqual(any_row['capacities'], ', '.join(report['capacities']))
-        self.assertEqual((any_row['variants'], any_row['variants_with_stock']),
-                         (report['variants']['total'], report['variants']['with_stock']))
-        self.assertEqual(any_row['cover'], 'external cdn.fabricante.example')
+        found = self.assertAgrees(self.company)
+        self.assertEqual(found[(self.model.slug, 'Negro')]['status'], 'ok')
+        self.assertEqual(found[(self.model.slug, 'Azul')]['status'], 'pending_verification')
+
+    def test_the_sql_agrees_with_the_command_on_a_hostile_catalogue(self):
+        company = hostile_catalogue('pc-hostil-sql')
+        found = self.assertAgrees(company)
+        statuses = {key: row['status'] for key, row in found.items()}
+        self.assertEqual(statuses[('hostil-uno', 'Grafito')], 'demo_only')
+        self.assertEqual(statuses[('hostil-uno', 'Arena')], 'ok')
+        self.assertEqual(statuses[('hostil-uno', 'Lima')], 'pending_verification')
+        self.assertEqual(statuses[('hostil-uno', 'Niebla')], 'missing')
+        self.assertNotIn(('hostil-uno', 'Rosa'), statuses, 'a colour only an inactive variant has is no finish')
+        self.assertEqual(statuses[('hostil-dos', None)], 'no_colour')
+        covers = {slug: row['cover'] for (slug, _finish), row in found.items()}
+        self.assertEqual(covers, {'hostil-uno': 'external evil.example.com', 'hostil-dos': 'external cdn.example.org',
+                                  'hostil-tres': 'managed', 'hostil-cuatro': 'other', 'hostil-cinco': 'other'})
 
     def test_it_never_selects_a_person_a_licence_text_or_an_address(self):
-        for row in self.rows():
-            text = ' '.join(str(value) for value in row.values())
-            for secret in (self.staff.username, 'Autorización escrita', 'Distribuidor S.A.', 'distribuidor.example',
-                           '/api/storefront/images/', 'firma=secreta', 'Modelo ajeno'):
-                self.assertNotIn(secret, text)
+        company = hostile_catalogue('pc-hostil-pii')
+        text = json.dumps(self.sql_rows(company), default=str)
+        for secret in ('pc-hostil-pii-actor', 'Licencia de prueba', 'Autor de prueba', 'banco.example', 'secret',
+                       'firma', '/api/storefront/images/', 'javascript'):
+            self.assertNotIn(secret, text)
+
+
+@skipUnless(connection.vendor == 'postgresql', 'the SQL script and READ ONLY transactions are PostgreSQL')
+@override_settings(EVIDENCE_STORAGE_BACKEND='filesystem', EVIDENCE_STORAGE_ROOT=_ROOT)
+class CatalogPhotoInventoryReadOnlyTest(TransactionTestCase):
+    """
+    Outside a test transaction, as on production: the command's transaction is READ ONLY (a write inside it is refused
+    by the database), and the FILE itself, run by `psql` with its BEGIN/ROLLBACK and an unknown-slug guard, agrees
+    with the command.
+    """
+
+    def psql(self, slug):
+        if not shutil.which('psql'):
+            self.skipTest('psql is not installed')
+        db = connection.settings_dict
+        env = {**os.environ, 'PGHOST': db.get('HOST') or 'localhost', 'PGPORT': str(db.get('PORT') or 5432),
+               'PGUSER': db.get('USER') or '', 'PGPASSWORD': db.get('PASSWORD') or '', 'PGDATABASE': db['NAME'],
+               'PGOPTIONS': '-c default_transaction_read_only=on'}
+        return subprocess.run(['psql', '--csv', '-X', '-q', '-v', f'company={slug}', '-f', str(SQL_FILE)],
+                              env=env, capture_output=True, text=True, timeout=60)
+
+    def test_a_write_inside_the_command_is_refused_by_the_database(self):
+        company = _p3_company('pc-solo-lectura', 'Solo lectura')
+
+        def writes(found):
+            Company.objects.filter(pk=found.pk).update(name='Escrito')
+            return {}
+
+        with patch('store.management.commands.catalog_photo_inventory.inventory', side_effect=writes):
+            with self.assertRaisesRegex(InternalError, 'read-only'):
+                call_command('catalog_photo_inventory', '--company', company.slug, stdout=io.StringIO())
+        company.refresh_from_db()
+        self.assertEqual(company.name, 'Solo lectura')
+
+    def test_the_file_run_by_psql_agrees_with_the_command(self):
+        company = hostile_catalogue('pc-hostil-psql')
+        run = self.psql(company.slug)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        rows = []
+        for row in csv.DictReader(line for line in io.StringIO(run.stdout) if line.strip()):
+            converted = {}
+            for column, value in row.items():
+                if column in _INTEGERS:
+                    converted[column] = int(value)
+                elif column in _BOOLEANS:
+                    converted[column] = value == 't'
+                else:
+                    converted[column] = value if value != '' else None
+            rows.append(converted)
+        out = io.StringIO()
+        call_command('catalog_photo_inventory', '--company', company.slug, '--json', stdout=out)
+        self.assertEqual(keyed(rows), command_rows(json.loads(out.getvalue())))
+
+    def test_an_unknown_company_is_an_error_not_an_empty_report(self):
+        run = self.psql('no-existe-esta-empresa')
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn('No existe la empresa', run.stderr)
+        self.assertEqual(run.stdout.strip(), '')
