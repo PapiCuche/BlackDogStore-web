@@ -3,6 +3,18 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-04 — CATALOG-VISUAL: auditoría del catálogo visual de equipos nuevos · #484 y #485 abiertos · nada desplegado
+
+- Auditoría en `docs/auditoria-catalogo-visual-2026-12.md`: casi todo ya estaba implementado (Fase 1 y 1.2); se cierran
+  sólo los huecos reales. Fuera de R18.
+- #485 (abierto): los chips de color siguen la dimensión de color del servidor (rol `color` primero, D-PRC-8); deslizar la
+  foto en táctil; E2E autocontenida `catalog-visual.spec.ts` (Chromium 5/5 y WebKit 5/5 en local) y workflow
+  `E2E catalog visual`.
+- #484 (abierto): `catalog_photo_inventory` y `backend/scripts/catalog_photo_inventory.sql`, inventario de fotos por
+  modelo y acabado, de sólo lectura; pruebas de archivos maliciosos en la ruta de fotos por acabado.
+- Sigue `BLOCKED: LICENSING`: fotos autorizadas por color. El pedido de usar fotos de la web de Apple o de internet se
+  rechazó (sin licencia); las pruebas usan sólo dibujos sintéticos generados en la corrida.
+
 ## 2026-12-03 — R17 `d9500293` DESPLEGADA en prod-02 · sin migraciones · R17POST sin fallos
 
 - GO del propietario: «GO despliegue d950029 prod-02» (2026-12-03). Ejecutor: Claude (sesión principal), bajo el candado (`LOCK_TAKEN`/`LOCK_RELEASED rc=0`).
