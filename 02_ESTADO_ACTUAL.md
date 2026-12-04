@@ -3,6 +3,16 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-04 — R18 `c1f76641` DESPLEGADA en prod-02 · migraciones 0200 y 0201 · R18POST sin fallos
+
+- GO del propietario: «GO despliegue c1f7664 prod-02» (2026-12-04 03:12). Ejecutor: Claude (sesión principal), bajo el candado.
+- Ensayo 2 sin fallos (00:48–01:26) y preflights OK (01:27–01:29). Despliegue 04:09:13–04:12:40: `D_DONE fails=0`;
+  backup previo `backups/db-20261204-040958.sql.gz`; esquema `0201_fiscal_credential`; `fiscal_submission_unknown --mark`: 0.
+- SUNAT sigue apagado: interruptores apagados, consola BETA desactivada, 0 credenciales por empresa, 0 permisos
+  de credenciales concedidos. R18POST `fails=0` (segundo intento, tras corregir una sonda que escribía stock sin Kardex en la copia).
+- Vuelta atrás sólo de código hacia R17 preparada (`rollback_r18_driver.sh`); fuera de un fallo del despliegue
+  necesita su propio GO («GO vuelta atrás R18 a d950029 prod-02»); la de esquema, el suyo.
+
 ## 2026-12-04 — USED-DEVICES-FLOW: seminuevos · #486 fusionado en `master` (`a91951cf`) · SIN DESPLEGAR
 
 - Auditoría en `docs/auditoria-seminuevos-2026-12.md`: ficha por equipo, inspección, publicación y fotos propias ya
