@@ -3,12 +3,35 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-03 — SUNAT 1033: revisión administrativa (PR abierto, fuera de R18)
+
+**Backend**
+- `FiscalAdministrativeReview` y `FiscalAdministrativeReviewEvidence` (migración `0202_fiscal_administrative_review`),
+  append-only. `GET/POST /api/admin/fiscal-documents/<id>/administrative-reviews/` y la descarga de evidencias, sólo
+  el MASTER registra y descarga; auditoría `fiscal_1033_review_recorded` / `_refused` / `_evidence_downloaded`.
+- `fiscal_preflight`: línea de comprobantes con 1033 sin veredicto, NO-GO en producción con o sin revisión.
+- Decisiones P1–P4: el historial completo sólo para el MASTER (`sales.fiscal.view` recibe un resumen), SHA-256
+  comprobado en cada descarga (`fiscal_1033_review_evidence_integrity_failed`), tope de cuerpo `fiscal_review`
+  (16 MiB) en `request_limits` y `deploy/Caddyfile`.
+- Revisión independiente: las filas de auditoría de la revisión son sólo de plataforma (`company` nulo,
+  `company_id` en metadatos); archivo de evidencia ausente → 409 `…_integrity_failed` (`missing`), almacenamiento sin
+  respuesta → 503 `…_storage_unavailable`; trigger PostgreSQL append-only en 0202 y `bulk_create` rechazado.
+
+**Frontend**
+- Panel del comprobante: historial de revisiones y «Registrar revisión administrativa (1033)» para el MASTER; los
+  demás ven sólo el resumen.
+- `e2e/fiscal-1033-review.spec.ts` (Chromium y WebKit), en el trabajo «Playwright · ambiente fiscal».
+
+**Docs**
+- `docs/adr-fiscal-1033-review.md`; `docs/despliegue-produccion.md` §6.1.3h.
+
 ## 2026-12-04 — Docs: auditoría de seminuevos (USED-DEVICES-FLOW)
 
 **Docs**
 - `docs/auditoria-seminuevos-2026-12.md`: estado por dato de la ficha de un seminuevo (IMPLEMENTADO/PARCIAL/PENDIENTE),
   privacidad de fotos y textos, reglas de publicación del servidor, flujo del personal en el teléfono y juego de fotos
-  recomendado, pruebas, plantillas de carga y decisiones pendientes del propietario (D-USED-1..5).
+  recomendado, pruebas, plantillas de carga y decisiones pendientes del propietario (D-USED-1..6). Registra #486
+  como fusionado (`a91951cf`) y sin desplegar.
 
 ## 2026-12-03 — Ops: R17 `d9500293` desplegada en prod-02
 

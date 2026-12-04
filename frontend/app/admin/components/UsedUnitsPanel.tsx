@@ -653,6 +653,11 @@ export function UsedUnitsPanel({
   const totalPages = page ? Math.max(1, Math.ceil(page.count / page.page_size)) : 1;
   const actionLabel = canEdit || canManagePrice ? "Editar" : "Ver";
   const open = (unit: StockUnit) => { setEditing(unit); setNotice(null); };
+  // USED-DEVICES-FLOW — the row takes what the server answered at once: «Editar» pressed again before the list's
+  // reload arrives opens the device as it is now (its photos, its data), never the row it had when the list loaded.
+  const keep = (saved: StockUnit) => setPage((current) => (current
+    ? { ...current, results: current.results.map((row) => (row.id === saved.id ? { ...row, ...saved } : row)) }
+    : current));
   const productName = product ? page?.results.find((u) => String(u.product_id) === product)?.product_name : undefined;
 
   return (
@@ -813,7 +818,8 @@ export function UsedUnitsPanel({
           canSeeCost={canSeeCost}
           canInspect={canInspect || Boolean(page?.can_inspect)}
           onClose={() => { setEditing(null); setReloadKey((k) => k + 1); }}
-          onSaved={() => { setEditing(null); setNotice("Equipo guardado."); setReloadKey((k) => k + 1); }}
+          onSaved={(saved) => { keep(saved); setEditing(null); setNotice("Equipo guardado."); setReloadKey((k) => k + 1); }}
+          onChanged={keep}
         />
       ) : null}
     </Panel>

@@ -1,7 +1,7 @@
 # Auditoría de seminuevos — 2026-12 (USED-DEVICES-FLOW)
 
-Base: `master` `c1f76641`; el código citado como «corregido» está en el PR #486 (`feat/used-devices-flow`), sin fusionar.
-Fuera de R18 (congelada en `c1f76641`). Verificado en código,
+El código citado como «corregido» es el del PR #486 (`feat/used-devices-flow`), **fusionado en `master` con el merge
+`a91951cf` y SIN DESPLEGAR**: necesita su propio release y su GO. Fuera de R18 (congelada en `c1f76641`). Verificado en código,
 migraciones y pruebas; las líneas citadas son las de #486.
 
 Clasificación: **IMPLEMENTADO** · **PARCIAL** · **PENDIENTE** · **PROPUESTA** · **BLOCKED**.
@@ -123,13 +123,17 @@ PROPUESTA: subir el máximo a 15 (`UNIT_PHOTO_MAX_PER_UNIT`) si el propietario q
 
 ## 6. Pruebas
 
-- Backend `store.test_used_devices_flow` (12): archivos hostiles en la ruta de fotos del equipo, EXIF/GPS,
-  políglota, tamaño, permisos, aislamiento entre empresas, textos con IMEI/serie y el recorrido completo por API.
-- Frontend `__tests__/used-devices-flow.test.tsx` (12): cámara/varias, rechazo parcial, guía, cambiar lado, aviso
-  de privacidad, reducción de tamaño, ficha que no se reabre vieja.
+- Backend `store.test_used_devices_flow` (18): archivos hostiles en la ruta de fotos del equipo, EXIF/GPS,
+  políglota, tamaño, permisos, aislamiento entre empresas, textos con IMEI/serie (separadores, Unicode, partes del
+  propio equipo, listas que no disparan), textos anteriores a la regla, `check_unit_public_texts` y el recorrido
+  completo por API.
+- Frontend `__tests__/used-devices-flow.test.tsx` (13): cámara/varias, rechazo parcial y reintento sólo de las
+  rechazadas, guía, cambiar lado, aviso de privacidad, reducción de tamaño y formato de salida, ficha que no se reabre
+  vieja.
 - E2E `frontend/e2e/used-devices-flow.spec.ts` (4) en Chromium y WebKit: no publicable sin foto/precio/inspección;
   archivos inválidos y maliciosos; permisos y empresas; recorrido en el teléfono y vista del cliente (sólo sus
-  fotos confirmadas, sin IMEI ni serie, galería con texto alternativo, sin desborde). Flujo de CI
+  fotos confirmadas, sin IMEI ni serie, galería con texto alternativo, sin desborde; la foto de 3200 px sale del
+  teléfono a 2400 px). Flujo de CI
   `.github/workflows/e2e-used-devices.yml` (base desechable `blackdog_e2e`).
 
 ## 7. Plantillas de carga (fase 6)

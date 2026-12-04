@@ -11298,6 +11298,137 @@ class FiscalSubmissionAttempt(models.Model):
         return f'{self.document.document_id} · intento {self.attempt_number}'
 
 
+class FiscalAdministrativeReviewQuerySet(models.QuerySet):
+    """Append-only in bulk too: the default manager refuses `update()` and `delete()`."""
+
+    noun = 'Una revisión administrativa'
+
+    def update(self, **kwargs):
+        raise ValueError(f'{self.noun} no se modifica: registra otra.')
+
+    def delete(self):
+        raise ValueError(f'{self.noun} no se borra.')
+
+    def bulk_create(self, objs, *args, **kwargs):
+        # One row at a time through `save` (its checks); and never `update_conflicts`/`ignore_conflicts`, which would
+        # rewrite or silently skip a row. The database trigger of 0202 refuses any UPDATE or DELETE as well.
+        raise ValueError(f'{self.noun} se registra de una en una, nunca en bloque.')
+
+
+class FiscalAdministrativeReviewEvidenceQuerySet(FiscalAdministrativeReviewQuerySet):
+    noun = 'Una evidencia de revisión administrativa'
+
+
+class FiscalAdministrativeReview(models.Model):
+    """
+    SUNAT 1033 — a person (the platform MASTER) recorded that a document SUNAT answered 1033 for («registrado
+    previamente con otros datos») was reviewed with the accountant (docs/adr-fiscal-1033-review.md).
+
+    NOT A FISCAL VERDICT. It is not an acceptance nor a rejection: it never changes the document's status, never
+    sends, never frees the number, and no rule of issuing, sending or the preflight reads it to decide anything.
+    It is shown, nothing else.
+
+    APPEND-ONLY. `save` refuses an update, `delete` refuses, and the default manager refuses bulk writes. A
+    correction is a new review that names the one it corrects (`corrects`).
+    """
+
+    OUTCOME_OTHER_DOCUMENT = 'other_document'
+    OUTCOME_SAME_DOCUMENT = 'same_document'
+    OUTCOME_INCONCLUSIVE = 'inconclusive'
+    OUTCOME_CHOICES = [
+        (OUTCOME_OTHER_DOCUMENT, 'SUNAT tiene otro comprobante con este número'),
+        (OUTCOME_SAME_DOCUMENT, 'SUNAT tiene este mismo comprobante'),
+        (OUTCOME_INCONCLUSIVE, 'No concluyente'),
+    ]
+
+    company = models.ForeignKey(Company, on_delete=models.PROTECT, related_name='+')
+    document = models.ForeignKey(FiscalDocument, on_delete=models.PROTECT, related_name='administrative_reviews')
+    #: 1, 2, 3… per document, assigned under the document's lock.
+    sequence = models.PositiveIntegerField()
+    #: The earlier review of THE SAME document this one corrects, if any.
+    corrects = models.ForeignKey('self', on_delete=models.PROTECT, null=True, blank=True,
+                                 related_name='corrected_by')
+    outcome = models.CharField(max_length=20, choices=OUTCOME_CHOICES)
+    accountant_name = models.CharField(max_length=150)
+    #: Free text: «CPC 12345», «Matrícula …». Optional.
+    accountant_registration = models.CharField(max_length=60, blank=True, default='')
+    #: What was seen on SUNAT's portal (consulta de validez), as text.
+    portal_result = models.TextField(max_length=2000)
+    notes = models.TextField(max_length=2000, blank=True, default='')
+    #: The document's status when the review was recorded, copied: the review did not move it.
+    document_status = models.CharField(max_length=24)
+    reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                    related_name='+')
+    #: Copied: deleting the user keeps the authorship readable.
+    reviewed_by_name = models.CharField(max_length=150)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    # `_base_manager` stays Django's plain one: deleting a user sets `reviewed_by` NULL through it (SET_NULL).
+    objects = FiscalAdministrativeReviewQuerySet.as_manager()
+
+    class Meta:
+        verbose_name = 'Revisión administrativa (1033)'
+        verbose_name_plural = 'Revisiones administrativas (1033)'
+        ordering = ['document', 'sequence']
+        constraints = [
+            models.UniqueConstraint(fields=['document', 'sequence'], name='fiscal_review_unique_sequence'),
+            models.CheckConstraint(
+                condition=models.Q(outcome__in=['other_document', 'same_document', 'inconclusive']),
+                name='fiscal_review_outcome_valid'),
+            models.CheckConstraint(condition=~models.Q(accountant_name='') & ~models.Q(portal_result=''),
+                                   name='fiscal_review_accountant_and_portal_required'),
+            models.CheckConstraint(condition=models.Q(sequence__gte=1), name='fiscal_review_sequence_positive'),
+        ]
+
+    def save(self, *args, **kwargs):
+        if self.pk is not None:
+            raise ValueError('Una revisión administrativa no se modifica: registra otra.')
+        if self.document.company_id != self.company_id:
+            raise ValueError('La revisión y su comprobante tienen que ser de la misma empresa.')
+        if self.corrects_id is not None and self.corrects.document_id != self.document_id:
+            raise ValueError('Una revisión sólo corrige otra del mismo comprobante.')
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValueError('Una revisión administrativa no se borra.')
+
+    def __str__(self) -> str:
+        return f'{self.document.document_id} · revisión {self.sequence}'
+
+
+class FiscalAdministrativeReviewEvidence(models.Model):
+    """
+    A file attached to an administrative review (a PDF or a screenshot of SUNAT's portal). LA FILA NO ES EL ARCHIVO:
+    the bytes live in the private evidence storage (`evidence_storage`), under a key generated on the server. The
+    uploader's file name is not kept. Served only through the API, to the MASTER. Append-only.
+    """
+
+    company = models.ForeignKey(Company, on_delete=models.PROTECT, related_name='+')
+    review = models.ForeignKey(FiscalAdministrativeReview, on_delete=models.PROTECT, related_name='evidence')
+    storage_key = models.CharField(max_length=300, unique=True)
+    mime_type = models.CharField(max_length=40)
+    byte_size = models.PositiveIntegerField()
+    sha256 = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    objects = FiscalAdministrativeReviewEvidenceQuerySet.as_manager()
+
+    class Meta:
+        verbose_name = 'Evidencia de revisión administrativa'
+        verbose_name_plural = 'Evidencias de revisión administrativa'
+        ordering = ['review', 'pk']
+
+    def save(self, *args, **kwargs):
+        if self.pk is not None:
+            raise ValueError('Una evidencia de revisión administrativa no se modifica.')
+        if self.review.company_id != self.company_id:
+            raise ValueError('La evidencia y su revisión tienen que ser de la misma empresa.')
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValueError('Una evidencia de revisión administrativa no se borra.')
+
+
 class FiscalSummaryStatus(models.TextChoices):
     """
     El recorrido de un Resumen Diario de Boletas (RC).
