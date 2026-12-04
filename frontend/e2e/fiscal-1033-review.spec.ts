@@ -109,11 +109,22 @@ out(True)
 `, { prefix, slug: `qa1033-${RUN.toLowerCase()}` });
 }
 
+/**
+ * Entra por la API. El límite de inicio de sesión es 5/min por dirección y en CI este trabajo inicia antes otras
+ * sesiones (fiscal-env, en dos navegadores): ante un 429 se espera a que pase el minuto, como `fiscal-env-support`.
+ * No se toca el límite.
+ */
 async function login(browser: Browser, username: string): Promise<BrowserContext> {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 },
-    baseURL: process.env.E2E_BASE_URL ?? "http://localhost:3002" });
-  const res = await context.request.post(`${apiBase()}/auth/login/`, { data: { username, password: PASSWORD } });
-  expect(res.status(), `inicio de sesión de ${username}`).toBe(200);
+  let context: BrowserContext;
+  for (let attempt = 0; ; attempt++) {
+    context = await browser.newContext({ viewport: { width: 1280, height: 900 },
+      baseURL: process.env.E2E_BASE_URL ?? "http://localhost:3002" });
+    const res = await context.request.post(`${apiBase()}/auth/login/`, { data: { username, password: PASSWORD } });
+    if (res.status() === 200) break;
+    await context.close();
+    expect(res.status() === 429 && attempt < 2, `inicio de sesión de ${username}: ${res.status()}`).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 62_000));
+  }
   await context.request.get(`${apiBase()}/auth/csrf/`);
   // The MASTER belongs to no company: the panel's selector is what names it (`withSelectedCompany`).
   await context.addInitScript((company) => {
