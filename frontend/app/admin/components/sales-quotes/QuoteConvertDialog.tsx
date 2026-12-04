@@ -10,13 +10,18 @@
  * La clave de idempotencia se crea al abrir y se reutiliza en cada reintento: un doble clic o una respuesta
  * perdida nunca cobran dos veces.
  *
+ * C3b: con un comprobante fiscal se manda el ambiente de SUNAT que se muestra. Si el servidor emitiría en otro (la
+ * consola cambió), responde 409 sin cobrar nada; aquí se dice el ambiente nuevo y se cobra sólo si se vuelve a pulsar.
+ *
  * TRADE-IN-QUOTE-00: si la cotización trae un equipo ofrecido en parte de pago, aquí sólo se AVISA. La parte de pago
  * aún no se aplica (decisiones D1–D12 pendientes): la venta se cobra completa y la cotización conserva el bloque.
  */
-import { useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { posUnitLookup } from "../../lib/internal-api";
 import {
   convertQuote,
+  environmentRefusalOf,
+  fetchQuoteContext,
   formatMoney,
   linesNeedingDevices,
   newQuoteKey,
@@ -28,6 +33,10 @@ import {
   type QuoteDetail,
 } from "../../lib/sales-quotes-api";
 import { internalButtonClass, internalInputClass, internalPrimaryButtonClass } from "../internal-ui";
+import {
+  RealEmissionConfirm, fiscalBadge, needsRealEmissionConfirmation, realEmissionComplete, withEnvironment,
+} from "../../sales/pos/PosReceiptSelector";
+import { environmentRefusalText } from "../../lib/pos-environment";
 import { useModalBehaviour } from "../useModalBehaviour";
 
 type Device = { id: number; label: string; method: "scanner" | "manual" };
@@ -46,21 +55,40 @@ export function QuoteConvertDialog({
   const [payment, setPayment] = useState(context.payment_methods[0]?.value ?? "cash");
   const [received, setReceived] = useState("");
   const [reference, setReference] = useState("");
-  const [receipt, setReceipt] = useState("");
+  const [receipt, setReceiptState] = useState("");
+  // C3b: a REAL receipt (PRODUCCIÓN) is confirmed expressly, for THIS document and environment.
+  const [realConfirmed, setRealConfirmed] = useState(false);
+  const setReceipt = (value: string) => { setReceiptState(value); setRealConfirmed(false); };
   const [terms, setTerms] = useState(false);
   const [devices, setDevices] = useState<Record<number, Device[]>>({});
   const [codes, setCodes] = useState<Record<number, string>>({});
   const [methods, setMethods] = useState<Record<number, "scanner" | "manual">>({});
   const [priceChange, setPriceChange] = useState<PriceChanged | null>(null);
+  // C3b: the environment the server said it operates now, after a 409 `environment_changed`.
+  const [serverEnvironment, setServerEnvironment] = useState<string | null>(null);
+  // C3b (re-review of #476): the receipt options read again after that 409 (branches, series, issuer of NOW).
+  const [freshOptions, setFreshOptions] = useState<QuoteContext["receipt_options"] | null>(null);
+  const open = useRef(true);
+  // Only the LAST re-read counts: an earlier one that answers late is ignored (re-review of #476).
+  const refreshes = useRef(0);
+  useEffect(() => { open.current = true; return () => { open.current = false; }; }, []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useModalBehaviour(panel, () => { if (!busy) onClose(); });
 
   const needing = useMemo(() => linesNeedingDevices(quote), [quote]);
-  const receipts = context.receipt_options.filter((o) => o.enabled && o.branches.includes(quote.branch));
+  // C3b: after a 409 `environment_changed` the options say the environment the server operates now.
+  const receipts = (freshOptions ?? context.receipt_options)
+    .filter((o) => o.enabled && o.branches.includes(quote.branch))
+    .map((o) => (serverEnvironment === null || freshOptions !== null ? o : withEnvironment(o, serverEnvironment)));
+  const chosen = receipts.find((o) => o.value === receipt);
+  const fiscal = chosen !== undefined && chosen.value !== "sales_note";
+  const shownEnvironment = fiscal ? ((freshOptions === null ? serverEnvironment : null) ?? chosen?.environment ?? "") : "";
+  const needsReal = needsRealEmissionConfirmation(fiscal ? { value: chosen.value, environment: shownEnvironment } : null);
   const missing = needing.some((item) => (devices[item.id]?.length ?? 0) !== item.quantity);
   const cashShort = payment === "cash" && (!received || Number(received) < Number(priceChange?.current_total ?? quote.total));
-  const blocked = !terms || missing || (payment === "cash" && !received) || busy;
+  const realConfirmedNow = realConfirmed && chosen !== undefined && realEmissionComplete(chosen, quote.branch);
+  const blocked = !terms || missing || (payment === "cash" && !received) || busy || (needsReal && !realConfirmedNow);
 
   async function identify(itemId: number, product: number) {
     const code = (codes[itemId] ?? "").trim();
@@ -103,12 +131,32 @@ export function QuoteConvertDialog({
         units,
         price_decision: decision,
         ...(decision === "current" && priceChange ? { expected_total: priceChange.current_total } : {}),
+        ...(shownEnvironment ? { expected_environment: shownEnvironment } : {}),
+        ...(needsReal ? { confirm_real_emission: realConfirmedNow } : {}),
       }, key.current);
       onConverted(result);
     } catch (err) {
       const changed = priceChangedOf(err);
+      const refusal = environmentRefusalOf(err);
       if (changed) setPriceChange(changed);
-      else setError(err instanceof Error ? err.message : "No se pudo convertir en venta.");
+      else if (refusal !== null) {
+        // Nothing was charged. The new environment is shown; the next click charges in it, knowingly, and a real
+        // emission is confirmed again.
+        const environment = refusal.environment;
+        setServerEnvironment(environment);
+        setFreshOptions(null);
+        setRealConfirmed(false);
+        // Then the options of NOW (the till does the same); a failed read keeps the relabelled ones, without the
+        // old issuer and series, so a real emission cannot be confirmed on stale data.
+        const asked = ++refreshes.current;
+        void fetchQuoteContext().then((fresh) => {
+          if (open.current && asked === refreshes.current) {
+            setFreshOptions(fresh.receipt_options);
+            setRealConfirmed(false);
+          }
+        }).catch(() => undefined);
+        setError(environmentRefusalText(refusal.code, environment));
+      } else setError(err instanceof Error ? err.message : "No se pudo convertir en venta.");
     } finally {
       setBusy(false);
     }
@@ -231,12 +279,17 @@ export function QuoteConvertDialog({
                 <option value="">Sin documento ahora</option>
                 {receipts.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
               </select>
+              {fiscal ? <span className="mt-1 block text-xs text-muted">{fiscalBadge(shownEnvironment)}</span> : null}
             </label>
           ) : null}
           <label className="flex items-start gap-2 text-sm">
             <input type="checkbox" checked={terms} onChange={(e) => setTerms(e.target.checked)} className="mt-1" />
             <span>Informé al cliente las condiciones de venta y la política de garantía.</span>
           </label>
+          {needsReal && chosen ? (
+            <RealEmissionConfirm option={chosen} branch={quote.branch} checked={realConfirmed} disabled={busy}
+              onChange={setRealConfirmed} />
+          ) : null}
         </div>
 
         {error ? <p role="alert" className="mt-4 rounded-lg border border-danger-border bg-danger-surface px-3 py-2 text-sm text-danger">{error}</p> : null}

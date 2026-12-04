@@ -250,6 +250,8 @@ def sale_payload(
         'receipt_type': order.receipt_type or ('sales_note' if note else ''),
         'document_number': fiscal.document_id if fiscal else note.number if note else '',
         'document_status': fiscal.status if fiscal else note.status if note else '',
+        # C3b: the environment of THIS sale's receipt (also when the sale is answered again), not the console's now.
+        'document_environment': fiscal.environment if fiscal else '',
         # NOTE-NOT-SUBSTITUTE: the sale's receipt as the staff must read it —
         # a sales note or a BETA receipt is not one (`receipt_coverage`).
         'receipt_coverage': receipt_coverage(order),

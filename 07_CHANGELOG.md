@@ -48,6 +48,32 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
 - `tax_id_change_problem`: con el interruptor encendido, el RUC de la instalación no se asigna ni se quita.
 - `reseal_integration_secrets` vuelve a sellar también las credenciales por empresa.
 
+## 2026-11-30 — SUNAT C3b, primera parte: guardas de ambiente en caja y cotizaciones (sin fusionar ni desplegar)
+
+**Changed**
+- Caja: el ambiente de SUNAT se fija al empezar el cobro y el comprobante sólo sale en ése. Un cambio de la consola en
+  cualquier sentido antes del documento responde 409 `environment_changed` sin escribir nada.
+- Caja: un ambiente que no se puede decidir es un 400 con el motivo, no un 500; un cambio mientras se revisan las
+  credenciales es 409.
+- «Emitir» sobre un pedido pagado: fija el ambiente tras revisar las credenciales; un cambio antes de la serie es 409.
+- «Emitir» (D1): la pantalla muestra empresa, RUC, ambiente, tipo y serie antes de «Preparar»; en PRODUCCIÓN pide
+  confirmar la emisión real y el servidor lo exige (`confirm_real_emission`); en BETA avisa que no tiene validez tributaria.
+- Conversión de cotizaciones: manda `expected_environment`, con las reglas de la caja.
+- Decisiones definitivas del propietario (2026-11-30): sin ambiente no se emite ningún comprobante nuevo, tampoco en
+  BETA (409 `environment_missing`); en PRODUCCIÓN la caja y la conversión también exigen confirmar la emisión real
+  (409 `production_confirmation_required`), con empresa, RUC, tipo y serie a la vista; la nota interna de la app móvil
+  sigue igual. Códigos y cuerpos en `docs/sunat-estado-2026-11.md` §6.3.
+- Revisión 2: un cambio de consola y una emisión no se cruzan (candado del ambiente); un documento de otro ambiente
+  nunca se entrega ni se firma bajo un clic que confirmó otro.
+- Caja y diálogo de conversión: ante el 409 muestran el ambiente nuevo, también en el texto de cada opción, y cobran
+  sólo si se vuelve a pulsar.
+
+**Added**
+- Bitácora `fiscal_issue_refused` (motivo `environment_changed`) en cada negativa por ambiente, con la empresa.
+- `store/test_sunat_c3b_env_guard.py`, con una carrera real de dos conexiones en ambos sentidos.
+- `GET admin/orders/<id>/fiscal-document/context/`: lo que se emitiría, sin secretos.
+- Playwright `e2e/fiscal-env.spec.ts` (Chromium y WebKit) y el trabajo de CI `e2e-fiscal-env.yml` (D3), sin SUNAT.
+
 ## 2026-11-30 — Ops: R17 candidata `d9500293` ensayada (sin desplegar)
 
 **Ops**

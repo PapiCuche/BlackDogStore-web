@@ -181,7 +181,8 @@ class Command(BaseCommand):
             'no se deshace con un rollback; el correlativo está gastado.')
 
     def _issue_and_send(self, order):
-        document, _ = get_or_create_fiscal_document(order)
+        # C3b: explicit, never «whatever the server operates»; a switch since step 2 is refused.
+        document, _ = get_or_create_fiscal_document(order, expected_environment=FiscalEnvironment.BETA)
         creds = self.creds
         document = sign_fiscal_document(
             document, key_pem=creds['key_pem'], cert_pem=creds['cert_pem'],
@@ -378,7 +379,7 @@ class Command(BaseCommand):
         order = self._paid_order(
             receipt_type=Order.ReceiptType.BOLETA, price=options['price'],
             qty=options['qty'], doc_type=doc_type, doc_number=doc_number, name=name)
-        boleta, _ = get_or_create_fiscal_document(order)
+        boleta, _ = get_or_create_fiscal_document(order, expected_environment=FiscalEnvironment.BETA)
         creds = self.creds
         boleta = sign_fiscal_document(
             boleta, key_pem=creds['key_pem'], cert_pem=creds['cert_pem'],

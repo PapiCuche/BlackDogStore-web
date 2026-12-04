@@ -401,6 +401,9 @@ def activate(provider, company, *, actor, version, payload=None, request=None):
     try:
         return _activate(provider, company, actor=actor, version=version, payload=payload, request=request,
                          prepared=prepared)
+    except ChangeBlocked as exc:
+        _audit_blocked(provider, company, actor, request, exc, change='activate')
+        raise
     except ConfigError as exc:
         _audit_refusal(provider, company, actor, request, exc, change='activate',
                        mode=provider.mode(dict(draft.public), {}) if draft is not None else '')
@@ -418,6 +421,19 @@ def _audit_refusal(provider, company, actor, request, exc, *, change, mode):
         return
     _audit('integration_activation_refused', provider, company, actor, request, change=change, mode=mode,
            fields=sorted(exc.errors), detail=str(exc.errors.get('environment', ''))[:300])
+
+
+def _audit_blocked(provider, company, actor, request, exc, *, change):
+    """
+    A change the console could not make now (`ChangeBlocked`), for a provider that declares `audit_refusals`.
+    Written AFTER the transaction rolled back. The message is the server's own; the details are counts or a reason,
+    never a value of the configuration.
+    """
+    if not getattr(provider, 'audit_refusals', False):
+        return
+    details = {key: value for key, value in (exc.details or {}).items() if isinstance(value, (int, str))}
+    _audit('integration_change_blocked', provider, company, actor, request, change=change,
+           detail=str(exc)[:300], **details)
 
 
 @transaction.atomic
@@ -486,6 +502,9 @@ def set_enabled(provider, company, *, actor, enabled: bool, request=None, payloa
     try:
         return _set_enabled(provider, company, actor=actor, enabled=enabled, request=request, payload=payload,
                             prepared=prepared)
+    except ChangeBlocked as exc:
+        _audit_blocked(provider, company, actor, request, exc, change='enable' if enabled else 'disable')
+        raise
     except ConfigError as exc:
         active = row(provider.id, company, ACTIVE)
         _audit_refusal(provider, company, actor, request, exc, change='enable' if enabled else 'disable',
@@ -528,6 +547,9 @@ def _set_enabled(provider, company, *, actor, enabled: bool, request, payload, p
 def set_paused(provider, company, *, actor, paused: bool, request=None, payload=None):
     try:
         return _set_paused(provider, company, actor=actor, paused=paused, request=request, payload=payload)
+    except ChangeBlocked as exc:
+        _audit_blocked(provider, company, actor, request, exc, change='pause' if paused else 'resume')
+        raise
     except ConfigError as exc:
         active = row(provider.id, company, ACTIVE)
         _audit_refusal(provider, company, actor, request, exc, change='resume',
@@ -540,12 +562,17 @@ def _set_paused(provider, company, *, actor, paused: bool, request=None, payload
     """
     Stop taking anything NEW, at once — or take it again.
 
-    Pausing asks nothing and waits for nobody: no word, no guard, no call to a
-    third party. It cannot be refused because of what is in flight, because it
-    does not touch what is in flight: the configuration stays the one that
-    runs, so whatever was already open is still answered with it. It is the
-    thing a master can always do; switching off, revoking or replacing can then
-    wait for what is open to finish.
+    Pausing asks nothing: no word, no guard, no call to a third party. It does
+    not touch what is in flight: the configuration stays the one that runs, so
+    whatever was already open is still answered with it. It is the thing a
+    master can always do; switching off, revoking or replacing can then wait
+    for what is open to finish.
+
+    For SUNAT (C3b) it waits, at most `FISCAL_ENVIRONMENT_LOCK_WAIT_SECONDS`,
+    for the emissions that already read the console to commit, so none of them
+    numbers a document after the pause. If they do not finish in time it is
+    refused with 409 and nothing changes: an emergency pause is simply retried
+    (`lock_changes`, `fiscal_config.lock_environment`).
 
     Resuming is starting to take new operations again: it asks what activating
     asked (the word for production).
@@ -570,7 +597,11 @@ def _set_paused(provider, company, *, actor, paused: bool, request=None, payload
 
 def revoke(provider, company, *, actor, request=None, payload=None):
     prepared = provider.prepare_change(company, change='revoke')
-    return _revoke(provider, company, actor=actor, request=request, payload=payload, prepared=prepared)
+    try:
+        return _revoke(provider, company, actor=actor, request=request, payload=payload, prepared=prepared)
+    except ChangeBlocked as exc:
+        _audit_blocked(provider, company, actor, request, exc, change='revoke')
+        raise
 
 
 @transaction.atomic

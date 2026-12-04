@@ -822,6 +822,10 @@ export type PosReceiptOption = {
   disabled_reason: string;
   /** C3 — en una opción fiscal, el ambiente SUNAT en que se emitiría («beta» · «production»), o vacío. */
   environment?: string;
+  /** C3b — quién emite (razón social y RUC), para confirmar expresamente una emisión real. */
+  issuer?: { legal_name: string; tax_id: string };
+  /** C3b — la serie que usaría cada sucursal (clave: id de sucursal). */
+  series?: Record<string, string>;
 };
 
 export type PosContext = {
@@ -926,6 +930,8 @@ export type PosSaleResult = {
   receipt_type: string;
   document_number: string;
   document_status: string;
+  /** C3b: el ambiente SUNAT de ESTE comprobante («beta» · «production»), o vacío sin comprobante. */
+  document_environment?: string;
   /** NOTE-NOT-SUBSTITUTE: si la venta tiene comprobante; una nota de venta no lo es. Lo dice el servidor. */
   receipt_coverage?: ReceiptCoverage;
   order_id: number;
@@ -992,6 +998,27 @@ export class PosConflictError extends Error {
     super(message);
     this.name = "PosConflictError";
     this.existingOrder = existingOrder;
+  }
+}
+
+/**
+ * C3b — a 409 about the SUNAT environment. Nothing was written, so the till forgets its in-flight mark like any
+ * other conflict; `environment` is the one the server operates now, to show before charging again. `code`:
+ * - `environment_changed`: the server would issue in another environment than the one this screen showed;
+ * - `environment_missing`: the request did not say the environment (owner decision 2026-11-30: never BETA by default);
+ * - `production_confirmation_required`: in PRODUCCIÓN, the real emission was not confirmed expressly.
+ */
+export const POS_ENVIRONMENT_CODES = ["environment_changed", "environment_missing", "production_confirmation_required"] as const;
+export type PosEnvironmentCode = typeof POS_ENVIRONMENT_CODES[number];
+
+export class PosEnvironmentChangedError extends PosConflictError {
+  environment: string;
+  code: PosEnvironmentCode;
+  constructor(message: string, environment: string, code: PosEnvironmentCode = "environment_changed") {
+    super(message, null);
+    this.name = "PosEnvironmentChangedError";
+    this.environment = environment;
+    this.code = code;
   }
 }
 
@@ -1111,6 +1138,11 @@ export async function posSale(
     if ((payload as { code?: string })?.code === "price_changed") {
       const changed = payload as { expected_total?: string; current_total?: string; preview?: PosPreview };
       throw new PosPriceChangedError(detail, changed.expected_total ?? "", changed.current_total ?? "", changed.preview ?? null);
+    }
+    const code = (payload as { code?: string })?.code;
+    if ((POS_ENVIRONMENT_CODES as readonly string[]).includes(code ?? "")) {
+      throw new PosEnvironmentChangedError(
+        detail, String((payload as { environment?: unknown })?.environment ?? ""), code as PosEnvironmentCode);
     }
     if ((payload as { code?: string })?.code === "insufficient_stock") {
       throw new PosStockError(
@@ -1379,8 +1411,13 @@ export type PosPreview = {
 export type PosSaleInput = {
   /** INV-COM-01C: el total que el cajero leyó; si el servidor calcula otro, responde 409 `price_changed`. */
   expected_total?: string;
-  /** C3: el ambiente SUNAT que la caja mostró; si el servidor emitiría en otro, responde 409 `environment_changed`. */
+  /**
+   * C3: el ambiente SUNAT que la caja mostró. Obligatorio con boleta o factura (C3b, 2026-11-30): sin él, 409
+   * `environment_missing`; si el servidor emitiría en otro, 409 `environment_changed`.
+   */
   expected_environment?: string;
+  /** C3b: en PRODUCCIÓN, la confirmación expresa de la emisión real; sin ella, 409 `production_confirmation_required`. */
+  confirm_real_emission?: boolean;
   receipt_type?: string;
   branch: number;
   items: PosSaleLine[];

@@ -76,7 +76,7 @@ class _Base(TestCase):
         return order
 
     def signed(self, order):
-        document, _ = get_or_create_fiscal_document(order)
+        document, _ = get_or_create_fiscal_document(order, expected_environment='beta')
         return sign_fiscal_document(document, key_pem=KEY, cert_pem=CERT)
 
     def accepted(self):
@@ -118,7 +118,8 @@ class IssuingSwitchedOffSpendsNothingTest(_Base):
     def test_the_order_endpoint_still_issues_when_issuing_is_on(self):
         order = self.order()
         with override_settings(**ON):
-            response = self.client_for().post(f'/api/admin/orders/{order.pk}/fiscal-document/')
+            response = self.client_for().post(f'/api/admin/orders/{order.pk}/fiscal-document/',
+                                              {'expected_environment': 'beta'}, format='json')
         self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
         self.assertEqual(response.data['identifier'], 'F001-1')
 
@@ -220,7 +221,7 @@ class TestPaymentNeverGetsAProductionDocumentTest(_Base):
         order = self.paid_with('test')
         with self.production():
             with self.assertRaisesMessage(FiscalError, 'pruebas'):
-                get_or_create_fiscal_document(order)
+                get_or_create_fiscal_document(order, expected_environment='production')
         self.assertEqual(self.production_numbers(), 1)
         self.assertFalse(FiscalDocument.objects.filter(order=order).exists())
 
@@ -229,25 +230,25 @@ class TestPaymentNeverGetsAProductionDocumentTest(_Base):
         order = self.paid_with('')
         with self.production():
             with self.assertRaises(FiscalError):
-                get_or_create_fiscal_document(order)
+                get_or_create_fiscal_document(order, expected_environment='production')
         self.assertEqual(self.production_numbers(), 1)
 
     def test_a_production_payment_gets_its_production_document(self):
         order = self.paid_with('production')
         with self.production():
-            document, created = get_or_create_fiscal_document(order)
+            document, created = get_or_create_fiscal_document(order, expected_environment='production')
         self.assertTrue(created)
         self.assertEqual(document.environment, FiscalEnvironment.PRODUCTION)
 
     def test_a_till_sale_without_a_gateway_attempt_is_not_affected(self):
         order = self.order()
         with self.production():
-            document, _ = get_or_create_fiscal_document(order)
+            document, _ = get_or_create_fiscal_document(order, expected_environment='production')
         self.assertEqual(document.environment, FiscalEnvironment.PRODUCTION)
 
     def test_in_beta_a_test_payment_still_gets_its_beta_document(self):
         order = self.paid_with('test')
-        document, created = get_or_create_fiscal_document(order)
+        document, created = get_or_create_fiscal_document(order, expected_environment='beta')
         self.assertTrue(created)
         self.assertEqual(document.environment, FiscalEnvironment.BETA)
 
@@ -259,7 +260,8 @@ class TestPaymentNeverGetsAProductionDocumentTest(_Base):
         key, cert = ca_issued_pem(RUC)
         with override_settings(**{**ON, 'FISCAL_CERT_PEM': cert.decode(), 'FISCAL_KEY_PEM': key.decode()}), \
                 self.production():
-            response = self.client_for().post(f'/api/admin/orders/{order.pk}/fiscal-document/')
+            response = self.client_for().post(f'/api/admin/orders/{order.pk}/fiscal-document/', {
+                'expected_environment': 'production', 'confirm_real_emission': True}, format='json')
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.data)
         self.assertIn('pruebas', response.data['detail'])
         self.assertEqual(self.production_numbers(), 1)

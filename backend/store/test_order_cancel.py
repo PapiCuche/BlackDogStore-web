@@ -540,7 +540,7 @@ class PapersTest(_Base):
         self.post_cancel(order)
 
         with self.assertRaises(FiscalError) as refused:
-            get_or_create_fiscal_document(stale)
+            get_or_create_fiscal_document(stale, expected_environment='beta')
 
         self.assertIn('cancelado', str(refused.exception))
         self.assertFalse(FiscalDocument.objects.filter(order=order).exists())

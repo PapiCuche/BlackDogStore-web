@@ -15,15 +15,86 @@ export type ReceiptOption = {
   enabled?: boolean;
   disabled_code?: string;
   disabled_reason?: string;
-  /** C3 — el ambiente SUNAT que el servidor operaría («beta» o «production»). Sin él, BETA. */
+  /** C3 — el ambiente SUNAT que el servidor operaría («beta» o «production»). Sin él no se emite (C3b). */
   environment?: string;
+  /** C3b — quién emite, para confirmar expresamente una emisión real. */
+  issuer?: { legal_name: string; tax_id: string };
+  /** C3b — la serie que usaría cada sucursal (clave: id de sucursal), para la misma confirmación. */
+  series?: Record<string, string>;
 };
+
+/**
+ * C3b (owner decision 2026-11-30) — a fiscal option that would issue a REAL receipt (PRODUCCIÓN) is confirmed
+ * expressly before charging; the server refuses it otherwise (409 `production_confirmation_required`).
+ */
+export function needsRealEmissionConfirmation(option?: { value: string; environment?: string } | null): boolean {
+  return Boolean(option && option.value !== "sales_note" && option.environment === "production");
+}
+
+type ConfirmedOption = { label: string; issuer?: { legal_name: string; tax_id: string }; series?: Record<string, string> };
+
+/**
+ * The words of that confirmation (owner D1): the document and its series, the environment, and who issues it
+ * (razón social and RUC). `branch` picks the series of the branch that sells.
+ */
+/** Whether the confirmation has what D1 asks to show: issuer, RUC and the series of the selling branch. */
+export function realEmissionComplete(option: ConfirmedOption, branch?: number | null): boolean {
+  return Boolean(option.issuer?.legal_name && option.issuer.tax_id && branch != null && option.series?.[String(branch)]);
+}
+
+export function realEmissionText(option: ConfirmedOption, branch?: number | null): string {
+  const noun = option.label.split(" · ")[0].toLowerCase();
+  const series = branch != null ? option.series?.[String(branch)] : undefined;
+  const issuer = option.issuer?.legal_name
+    ? ` a nombre de ${option.issuer.legal_name}${option.issuer.tax_id ? `, RUC ${option.issuer.tax_id}` : ""}`
+    : "";
+  return `Confirmo la emisión REAL ante SUNAT (PRODUCCIÓN) de esta ${noun}${series ? `, serie ${series},` : ""}${issuer}. Gasta un correlativo real y no se deshace.`;
+}
+
+/** The checkbox of that confirmation, shared by the till and «Convertir en venta». */
+export function RealEmissionConfirm({ option, branch, checked, onChange, disabled = false }: {
+  option: ConfirmedOption; branch?: number | null;
+  checked: boolean; onChange: (checked: boolean) => void; disabled?: boolean;
+}) {
+  const complete = realEmissionComplete(option, branch);
+  return (
+    <label data-testid="real-emission-confirm"
+      className="flex items-start gap-2 rounded-lg border border-warning-border bg-warning-surface p-3 text-xs text-foreground">
+      <input type="checkbox" className="mt-0.5" checked={checked && complete} disabled={disabled || !complete}
+        onChange={(event) => onChange(event.target.checked)} />
+      <span>
+        {complete
+          ? realEmissionText(option, branch)
+          : "Emisión REAL ante SUNAT (PRODUCCIÓN): faltan los datos del emisor o la serie para confirmarla. Espera a que se actualicen o vuelve a abrir la pantalla."}
+      </span>
+    </label>
+  );
+}
 
 /** SUNAT-PROD-C3 — the badge of an electronic receipt, by the environment the server operates. */
 export function fiscalBadge(environment?: string): string {
   if (environment === 'production') return 'Comprobante electrónico · SUNAT';
   if (environment === 'production_unavailable') return 'Producción elegida, no disponible';
   return 'Comprobante electrónico · BETA';
+}
+
+/**
+ * C3b — a fiscal option relabelled for the environment the server says it operates NOW (after a 409
+ * `environment_changed`), so nothing on screen keeps saying BETA when the next click issues in production. The
+ * label is rebuilt with the server's own pattern: «<noun> electrónica» in production, «… · BETA» in tests.
+ */
+export function withEnvironment<T extends { value: string; label: string; environment?: string }>(
+  option: T, environment: string,
+): T {
+  if (option.value === "sales_note") return option;
+  const noun = option.label.split(" · ")[0];
+  const relabelled = { ...option, environment, label: environment === "production" ? noun : `${noun} · BETA` };
+  if (option.environment === environment) return relabelled;
+  // Another environment: the issuer and the series read for the old one are not this one's (re-review of #476).
+  // They are dropped until the fresh options arrive, so a real emission cannot be confirmed on stale data.
+  const { issuer: _issuer, series: _series, ...rest } = relabelled as T & { issuer?: unknown; series?: unknown };
+  void _issuer; void _series;
+  return rest as T;
 }
 
 /**
