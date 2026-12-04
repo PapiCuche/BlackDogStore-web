@@ -10,9 +10,14 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
   append-only. `GET/POST /api/admin/fiscal-documents/<id>/administrative-reviews/` y la descarga de evidencias, sólo
   el MASTER registra y descarga; auditoría `fiscal_1033_review_recorded` / `_refused` / `_evidence_downloaded`.
 - `fiscal_preflight`: línea de comprobantes con 1033 sin veredicto, NO-GO en producción con o sin revisión.
+- Decisiones P1–P4: el historial completo sólo para el MASTER (`sales.fiscal.view` recibe un resumen), SHA-256
+  comprobado en cada descarga (`fiscal_1033_review_evidence_integrity_failed`), tope de cuerpo `fiscal_review`
+  (16 MiB) en `request_limits` y `deploy/Caddyfile`.
 
 **Frontend**
-- Panel del comprobante: historial de revisiones y «Registrar revisión administrativa (1033)» para el MASTER.
+- Panel del comprobante: historial de revisiones y «Registrar revisión administrativa (1033)» para el MASTER; los
+  demás ven sólo el resumen.
+- `e2e/fiscal-1033-review.spec.ts` (Chromium y WebKit), en el trabajo «Playwright · ambiente fiscal».
 
 **Docs**
 - `docs/adr-fiscal-1033-review.md`; `docs/despliegue-produccion.md` §6.1.3h.

@@ -1,7 +1,8 @@
 # ADR — Revisión administrativa de un comprobante con código 1033 de SUNAT
 
-Estado: **PROPUESTA IMPLEMENTADA EN RAMA** (`feat/sunat-1033-review`), fuera de R18. Necesita su propio release:
-trae la migración `0202_fiscal_administrative_review`.
+Estado: **ACEPTADA con las decisiones del propietario P1–P4 (2026-12-03, §5). Implementada en rama**
+(`feat/sunat-1033-review`, PR #483), sin fusionar ni desplegar, fuera de R18. Necesita su propio release: trae la
+migración `0202_fiscal_administrative_review` y un cambio de `deploy/Caddyfile`.
 Fecha: 2026-12-03. Parte de G5 (#467, `docs/despliegue-produccion.md` §6.1.3h, «Un 1033 genuino no tiene salida
 todavía»).
 
@@ -63,8 +64,15 @@ Sólo el **MASTER** de la plataforma (`tenancy.is_platform_admin`). No se crea u
 conceder a un rol, ni siquiera por error. Además, confirmación escrita: el cuerpo trae `confirm` igual al
 identificador del comprobante (p. ej. `F001-123`).
 
-Ver el historial: quien puede ver el comprobante (`sales.fiscal.view` en su sucursal), porque explica por qué la
-venta sigue bloqueada. Descargar una evidencia: sólo el MASTER.
+Ver (decisión P3): el **historial completo** (contador y matrícula, notas, lo verificado en el portal, evidencias,
+referencias, correcciones y quién registró cada revisión) es **sólo del MASTER**. Quien tiene `sales.fiscal.view`
+en la sucursal recibe **sólo un resumen** del incidente: «1033 — revisión administrativa registrada el
+dd/mm/aaaa: <resultado>» o «1033 — sin revisión administrativa», sin datos del contador ni adjuntos. Lo decide el
+**endpoint** (`GET …/administrative-reviews/` sólo añade `reviews` y `outcomes` para el MASTER), no la pantalla.
+Descargar una evidencia: sólo el MASTER (cualquier otro, 403 auditado).
+
+Futuro (no implementado): una capacidad de **concesión explícita**, por empresa, para que el MASTER designe a quien
+pueda ver el historial completo (p. ej. el contador interno), con el patrón de `MASTER_GRANT_ONLY_CODES`.
 
 Un comprobante de otra empresa (o de una sucursal que quien llama no ve) responde 404, como si no existiera.
 
@@ -94,36 +102,78 @@ revisión es **informativa**: con o sin ella la línea sigue en NO-GO.
 - `fiscal_1033_review_recorded`: identificador, número de revisión, resultado, `corrects`, cantidad y SHA-256 de
   las evidencias. Sin el texto libre (puede llevar datos personales; vive en la fila).
 - `fiscal_1033_review_refused`: el motivo (`not_master`, `confirmation_mismatch`, `not_registered_elsewhere`,
-  `has_verdict`, `invalid`) y los campos con error. Nunca los valores enviados.
+  `has_verdict`, `invalid`, `evidence_not_master`, `storage_unavailable`) y los campos con error. Nunca los valores
+  enviados.
 - `fiscal_1033_review_evidence_downloaded`: qué evidencia y de qué revisión.
+- `fiscal_1033_review_evidence_integrity_failed`: el archivo guardado ya no tiene el SHA-256 registrado (§3.8); no se
+  entrega (409).
 
 ### 3.7 Interfaz
 
-En el panel del comprobante, cuando hay un 1033: el historial de revisiones y, sólo para el MASTER, «Registrar
-revisión administrativa (1033)», con el texto «La revisión administrativa no es una aceptación ni un rechazo ante
+En el panel del comprobante, cuando hay un 1033: para el MASTER, el historial y «Registrar revisión administrativa
+(1033)»; para los demás, sólo la línea de resumen. Siempre con el texto «La revisión administrativa no es una aceptación ni un rechazo ante
 SUNAT. No cambia el estado del comprobante, no lo reenvía y no libera su número.» El botón de guardar queda
 deshabilitado hasta escribir el identificador exacto.
+
+### 3.8 Conservación e integridad de las evidencias (decisión P4)
+
+- **Sin borrado.** No hay ruta, comando ni tarea que borre una revisión o una evidencia; el modelo y su `QuerySet` se
+  niegan, y la reversa de 0202 se niega mientras exista una revisión. Este PR no trae ninguna operación destructiva.
+- **Integridad.** El SHA-256 de cada archivo se guarda al subirlo y se **vuelve a calcular en cada descarga**: si no
+  coincide, no se entrega (409) y queda `fiscal_1033_review_evidence_integrity_failed`. Toda descarga se audita.
+- **Copias protegidas.** El almacenamiento privado de evidencias entra en los respaldos del servidor como el resto
+  de las evidencias; el SHA-256 de la fila permite comprobar una restauración.
+- **Plazo (política futura, a validar por el contador y por el responsable de protección de datos).** Se conserva
+  **al menos 5 años o el plazo de prescripción tributaria aplicable, el que sea mayor**, y nunca mientras: el
+  incidente siga sin resolver, haya un procedimiento administrativo o tributario pendiente, exista un requerimiento
+  de SUNAT, o haya una controversia o retención legal. Cálculo de referencia, **NO VERIFICADO** contra el texto
+  vigente (redactado sin conexión, de memoria del TUO del Código Tributario, D.S. 133-2013-EF):
+  - art. 43: la acción de la Administración para determinar la obligación prescribe a los **4 años**; a los **6**
+    para quien no presentó la declaración; a los **10** cuando el agente de retención o percepción no pagó lo
+    retenido o percibido;
+  - art. 44: el plazo se cuenta desde el **1 de enero del año siguiente** al vencimiento de la declaración anual
+    (tributos de liquidación anual, como la renta) o al de la obligación (los demás, como el IGV mensual);
+  - art. 87, num. 7: los libros, registros y documentos que sustentan las operaciones se conservan mientras el
+    tributo no esté prescrito; las interrupciones y suspensiones (arts. 45 y 46) lo alargan.
+  Para un comprobante de venta (factura o boleta, IGV y renta) eso supone, como mínimo, unos 5–6 años desde su
+  emisión y hasta 10 o más en los casos extremos. Hasta que el contador lo valide, **no se borra nada**. Una política
+  de eliminación segura (quién la aprueba, cómo se comprueba que no hay bloqueo, cómo se destruye la copia del
+  respaldo y qué queda registrado) es un trabajo aparte, con su ADR.
 
 ## 4. Alternativas descartadas
 
 - **Un estado nuevo del comprobante** («revisado: no corresponde»): mezclaría una decisión humana con el estado
   fiscal, y cualquier regla que lea el estado (emisión, preflight, contabilidad) pasaría a tratarlo como resuelto.
 - **Una bandera en `FiscalDocument`**: no guarda quién, cuándo ni con qué evidencia, y se sobrescribe.
-- **Sustituir el comprobante** (anular la venta fiscal y emitir otro con número nuevo): ver §5.
+- **Sustituir el comprobante** (anular la venta fiscal y emitir otro con número nuevo): descartado por P1 (§5).
 
-## 5. Preguntas abiertas para el propietario (BLOCKED)
+## 5. Decisiones del propietario (2026-12-03)
 
-1. **Comprobante sustituto.** ¿Una revisión con resultado «SUNAT tiene otro comprobante con este número» permite
-   emitir para la misma venta un comprobante **nuevo con número nuevo**? Hoy no: no se implementa. Si se decide que
-   sí, hace falta saber qué pasa con el número viejo ante SUNAT (lo tiene otro contenido; ¿lo declara el contador?),
-   cómo se enlaza el sustituto con el original, qué dice el papel del cliente y quién lo autoriza (¿el MASTER con
-   otra confirmación?). Es otro ADR y otro PR.
-2. **Salir del NO-GO.** Hoy el preflight de producción sigue en NO-GO con el comprobante revisado. ¿Debe existir
-   alguna salida (p. ej. una revisión «SUNAT tiene este mismo comprobante» con su CDR descargado del portal y
-   cargado como evidencia)? Implicaría leer y validar ese CDR, no sólo guardarlo.
-3. **Quién puede ver el historial.** Hoy cualquiera con `sales.fiscal.view` en la sucursal ve el nombre y la
-   matrícula del contador y el texto. ¿Debe ser sólo el MASTER?
-4. **Retención de las evidencias.** No se borran nunca desde la API. ¿Plazo de conservación?
+**P1 — Ningún comprobante nuevo automático para una venta con 1033.** No se implementa la emisión de un sustituto.
+Queda descrito, para el futuro, un **procedimiento excepcional de regularización** que sólo podrá existir si:
+- el contador documenta **qué comprobante tiene registrado SUNAT** con ese número y si corresponde a la venta
+  original o a otra operación;
+- hay evidencia **suficiente y verificable**;
+- el contador aprueba el **procedimiento tributario** a seguir;
+- el MASTER lo **autoriza expresamente**;
+- nunca se reutiliza el número afectado;
+- nunca se modifica ni se borra el XML histórico;
+- un 1033 nunca se lee como rechazo automático;
+- nunca hay dos comprobantes para la misma operación sin resolver antes su tratamiento tributario.
+Si el contador concluye que corresponde emitir otro comprobante: **ADR aparte, implementación aparte y pruebas** que
+demuestren que no hay doble contabilización, doble cobro, doble movimiento de stock ni doble comprobante.
+
+**P2 — Ninguna revisión administrativa quita el NO-GO por sí sola.** El estado fiscal y el administrativo están
+separados. Si más adelante aparece una constancia válida, sólo el mecanismo de **reconciliación** que verifica sin
+ambigüedad la correspondencia (el `DocumentHash` del CDR igual al `DigestValue` de nuestra firma) resuelve el
+comprobante; una consulta no concluyente mantiene la incertidumbre. No existe ni existirá un botón del MASTER que
+fuerce un GO. Lo fijan las pruebas `NoReviewLiftsTheNoGoTest` (todos los resultados y correcciones siguen en NO-GO;
+el nivel no lee las revisiones; ningún módulo fuera de los permitidos lee una revisión).
+
+**P3 — Visibilidad.** Ver §3.2: historial completo sólo del MASTER; resumen para `sales.fiscal.view`; sin acceso
+entre empresas; aplicado en el backend. Capacidad futura de concesión explícita por empresa.
+
+**P4 — Conservación.** Ver §3.8.
 
 ## 6. Despliegue y vuelta atrás
 
