@@ -11309,6 +11309,11 @@ class FiscalAdministrativeReviewQuerySet(models.QuerySet):
     def delete(self):
         raise ValueError(f'{self.noun} no se borra.')
 
+    def bulk_create(self, objs, *args, **kwargs):
+        # One row at a time through `save` (its checks); and never `update_conflicts`/`ignore_conflicts`, which would
+        # rewrite or silently skip a row. The database trigger of 0202 refuses any UPDATE or DELETE as well.
+        raise ValueError(f'{self.noun} se registra de una en una, nunca en bloque.')
+
 
 class FiscalAdministrativeReviewEvidenceQuerySet(FiscalAdministrativeReviewQuerySet):
     noun = 'Una evidencia de revisión administrativa'

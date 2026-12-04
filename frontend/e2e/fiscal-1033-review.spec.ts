@@ -80,7 +80,7 @@ out({'company': company.pk, 'order': order.pk, 'document': document.pk, 'identif
 }
 
 type State = { status: string; number: number; next: number; attempts: number; reviews: number;
-  evidence: { size: number; sha_ok: boolean }[] };
+  evidence: { id: number; size: number; sha_ok: boolean }[] };
 
 function estado(): State {
   return shell<State>(`
@@ -95,7 +95,7 @@ def ok(row):
 out({'status': document.status, 'number': document.number,
      'next': FiscalSeries.objects.get(pk=document.series_ref_id).next_number,
      'attempts': document.attempts.count(), 'reviews': document.administrative_reviews.count(),
-     'evidence': [{'size': row.byte_size, 'sha_ok': ok(row)} for row in rows]})
+     'evidence': [{'id': row.pk, 'size': row.byte_size, 'sha_ok': ok(row)} for row in rows]})
 `, { document: seed.document });
 }
 
@@ -170,7 +170,7 @@ test.describe("SUNAT 1033 · revisión administrativa", () => {
     expect(after.next, "no libera ni gasta correlativo").toBe(before.next);
     expect(after.attempts, "no hay envío").toBe(1);
     expect(after.reviews).toBe(1);
-    expect(after.evidence).toEqual([{ size: PDF.length, sha_ok: true }]);
+    expect(after.evidence.map(({ size, sha_ok }) => ({ size, sha_ok }))).toEqual([{ size: PDF.length, sha_ok: true }]);
   });
 
   test("2 · quien sólo ve comprobantes recibe el resumen, sin datos del contador", async ({ browser }) => {
@@ -199,8 +199,11 @@ test.describe("SUNAT 1033 · revisión administrativa", () => {
       `/admin/fiscal-documents/${seed.document}/administrative-reviews/`,
       { confirm: seed.identifier, outcome: "inconclusive", accountant_name: "x", portal_result: "y" });
     expect(recorded.status).toBe(403);
+    // The REAL evidence of scenario 1: refused because of who asks, not because it does not exist.
+    const [evidence] = estado().evidence;
+    expect(evidence, "el escenario 1 dejó una evidencia").toBeTruthy();
     const download = await call(context.request, "GET",
-      `/admin/fiscal-documents/${seed.document}/administrative-reviews/evidence/1/`);
+      `/admin/fiscal-documents/${seed.document}/administrative-reviews/evidence/${evidence.id}/`);
     expect(download.status).toBe(403);
     expect(estado().reviews).toBe(1);
   });

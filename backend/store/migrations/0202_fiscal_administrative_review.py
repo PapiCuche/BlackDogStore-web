@@ -7,7 +7,10 @@ status, never sends and never frees a number.
 
 DEPENDS ON 0201 (`0201_fiscal_credential`, G6-1), so the store graph keeps ONE leaf: this node.
 
-CODE-ONLY ROLLBACK: the previous release ignores both tables; the reviews stay stored.
+APPEND-ONLY IN THE DATABASE: a PostgreSQL trigger refuses every UPDATE and DELETE of both tables, except clearing
+`reviewed_by` when that user is deleted (see `APPEND_ONLY_SQL`). The reverse drops the triggers and their function.
+
+CODE-ONLY ROLLBACK: the previous release ignores both tables (and the triggers); the reviews stay stored.
 
 SCHEMA REVERSE (`migrate store 0201_fiscal_credential`) drops every review and its evidence rows (the files in the
 private storage would be left without a row). `refuse_reverse_with_reviews` refuses while any review exists.
@@ -23,6 +26,51 @@ then the tables are dropped. In production, run with `PGOPTIONS='-c lock_timeout
 import django.db.models.deletion
 from django.conf import settings
 from django.db import migrations, models
+
+
+#: APPEND-ONLY IN THE DATABASE TOO (review I3). The ORM refuses `save` on an existing row, `delete`, and the default
+#: queryset's `update`, `delete` and `bulk_create`; `_base_manager`, `QuerySet._raw_delete` or raw SQL would still
+#: rewrite a row. This trigger refuses every UPDATE and DELETE of both tables, with ONE exception: Django's SET_NULL
+#: when the reviewing user is deleted (only `reviewed_by_id` goes from a value to NULL; the copied
+#: `reviewed_by_name` keeps the authorship). TRUNCATE (test flushes) does not fire row triggers. PostgreSQL only: a
+#: local SQLite copy keeps the ORM guards.
+APPEND_ONLY_SQL = """
+CREATE OR REPLACE FUNCTION store_fiscal_review_append_only() RETURNS trigger AS $$
+BEGIN
+    IF TG_OP = 'UPDATE' AND TG_TABLE_NAME = 'store_fiscaladministrativereview'
+       AND OLD.reviewed_by_id IS NOT NULL AND NEW.reviewed_by_id IS NULL
+       AND (to_jsonb(NEW) - 'reviewed_by_id') = (to_jsonb(OLD) - 'reviewed_by_id') THEN
+        RETURN NEW;
+    END IF;
+    RAISE EXCEPTION 'append-only: % sobre % no está permitido (revisión administrativa 1033)', TG_OP, TG_TABLE_NAME
+        USING ERRCODE = 'integrity_constraint_violation';
+END;
+$$ LANGUAGE plpgsql;
+CREATE TRIGGER store_fiscal_review_append_only BEFORE UPDATE OR DELETE ON store_fiscaladministrativereview
+    FOR EACH ROW EXECUTE FUNCTION store_fiscal_review_append_only();
+CREATE TRIGGER store_fiscal_review_evidence_append_only BEFORE UPDATE OR DELETE
+    ON store_fiscaladministrativereviewevidence FOR EACH ROW EXECUTE FUNCTION store_fiscal_review_append_only();
+"""
+DROP_APPEND_ONLY_SQL = """
+DROP TRIGGER IF EXISTS store_fiscal_review_evidence_append_only ON store_fiscaladministrativereviewevidence;
+DROP TRIGGER IF EXISTS store_fiscal_review_append_only ON store_fiscaladministrativereview;
+DROP FUNCTION IF EXISTS store_fiscal_review_append_only();
+"""
+
+
+def _run(schema_editor, sql):
+    # A cursor, not `schema_editor.execute`: the function body holds `%` (RAISE placeholders), and no parameters.
+    if schema_editor.connection.vendor == 'postgresql':
+        with schema_editor.connection.cursor() as cursor:
+            cursor.execute(sql)
+
+
+def create_append_only_triggers(apps, schema_editor):
+    _run(schema_editor, APPEND_ONLY_SQL)
+
+
+def drop_append_only_triggers(apps, schema_editor):
+    _run(schema_editor, DROP_APPEND_ONLY_SQL)
 
 
 def refuse_reverse_with_reviews(apps, schema_editor):
@@ -151,6 +199,8 @@ class Migration(migrations.Migration):
         ),
         # On reverse these run first, bottom to top: quote tickets, trade-in tickets, 0201's credentials, 0200's
         # discarded CDRs, then this node's own reviews. Only then are the tables dropped.
+        # The database's own append-only guard. On reverse it is dropped after every guard below has agreed.
+        migrations.RunPython(create_append_only_triggers, drop_append_only_triggers),
         migrations.RunPython(migrations.RunPython.noop, refuse_reverse_with_reviews),
         migrations.RunPython(migrations.RunPython.noop, refuse_reverse_with_discarded_cdrs),
         migrations.RunPython(migrations.RunPython.noop, refuse_reverse_with_fiscal_credentials),

@@ -141,7 +141,9 @@ class OnlyTheMasterRecordsTest(_Base):
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.data)
         self.assertFalse(FiscalAdministrativeReview.objects.exists())
         refusal = AdminAuditLog.objects.get(action='fiscal_1033_review_refused')
-        self.assertEqual(refusal.company_id, self.company.pk)
+        # Platform-only row (P3, review I1): the company travels in the metadata, never in the row's company.
+        self.assertIsNone(refusal.company_id)
+        self.assertEqual(refusal.metadata['company_id'], self.company.pk)
         self.assertEqual(refusal.metadata['reason'], 'not_master')
 
     def test_a_company_administrator_is_refused_too(self):
@@ -294,7 +296,8 @@ class WhatTheReviewRequiresTest(_Base):
 
     def test_a_document_without_1033_is_refused(self):
         document = self.sent(ProviderResult(outcome=ProviderOutcome.TRANSPORT_UNKNOWN, safe_message='x'))
-        response = self.record(document)
+        # The procedure does not apply: said first (409), whatever was typed as confirmation.
+        response = self.record(document, confirm='otra cosa')
         self.assertEqual(response.status_code, status.HTTP_409_CONFLICT, response.data)
         self.assertEqual(AdminAuditLog.objects.get(action='fiscal_1033_review_refused').metadata['reason'],
                          'not_registered_elsewhere')
@@ -360,7 +363,8 @@ class AppendOnlyTest(_Base):
         document = self.registered_elsewhere()
         self.record(document)
         entry = AdminAuditLog.objects.get(action='fiscal_1033_review_recorded')
-        self.assertEqual(entry.company_id, self.company.pk)
+        self.assertIsNone(entry.company_id)
+        self.assertEqual(entry.metadata['company_id'], self.company.pk)
         self.assertEqual(entry.target_type, 'fiscal_document')
         self.assertEqual(entry.target_id, str(document.pk))
         self.assertEqual(entry.metadata['identifier'], document.document_id)
@@ -529,8 +533,8 @@ class TheEvidenceIsPrivateTest(_Base):
         self.assertIn(document.document_id, served['Content-Disposition'])
         self.assertIn('no-store', served['Cache-Control'])
         self.assertEqual(served['X-Content-Type-Options'], 'nosniff')
-        self.assertTrue(AdminAuditLog.objects.filter(action='fiscal_1033_review_evidence_downloaded',
-                                                     company=self.company).exists())
+        self.assertTrue(AdminAuditLog.objects.filter(action='fiscal_1033_review_evidence_downloaded', company=None,
+                                                     metadata__company_id=self.company.pk).exists())
 
     def test_an_evidence_of_another_document_is_not_found(self):
         document = self.registered_elsewhere()
@@ -579,7 +583,8 @@ class TheEvidenceIntegrityTest(_Base):
         self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
         self.assertNotIn(b'%PDF', response.content)
         failure = AdminAuditLog.objects.get(action='fiscal_1033_review_evidence_integrity_failed')
-        self.assertEqual(failure.company_id, self.company.pk)
+        self.assertIsNone(failure.company_id)
+        self.assertEqual(failure.metadata['company_id'], self.company.pk)
         self.assertEqual(failure.metadata['expected_sha256'], evidence.sha256)
         self.assertFalse(AdminAuditLog.objects.filter(action='fiscal_1033_review_evidence_downloaded').exists())
 
@@ -651,6 +656,163 @@ class NoReviewLiftsTheNoGoTest(_Base):
         self.assertNotRegex(block, r'if [^\n]*review[^\n]*:\n[^\n]*NO_GO|GO if [^\n]*review')
 
 
+class TheAuditStaysWithThePlatformTest(_Base):
+    """
+    Review I1 (P3): the review's audit rows name the reviewer, the sequence, the evidence hashes. A company member
+    with `memberships.view` reads the company's audit log; these rows must not be in it. They are written without a
+    company (platform-only rows, as `AdminAuditLogListView` already treats them), the company id in the metadata.
+    """
+
+    def test_a_company_member_who_reads_the_audit_log_does_not_see_them(self):
+        document = self.registered_elsewhere()
+        self.record(document, user=self.issuer)                   # refused: audited
+        self.record(document, files=[SimpleUploadedFile('c.pdf', PDF, content_type='application/pdf')])
+        evidence = FiscalAdministrativeReviewEvidence.objects.get()
+        self.client_for(self.master).get(self.url(document, f'evidence/{evidence.pk}/'))
+        actions = {'fiscal_1033_review_refused', 'fiscal_1033_review_recorded',
+                   'fiscal_1033_review_evidence_downloaded'}
+        self.assertEqual(set(AdminAuditLog.objects.filter(action__in=actions).values_list('action', flat=True)),
+                         actions)
+        auditor, _ = _p2d_member(self.company, 'rev1033_auditor', ['company.view', 'memberships.view'])
+        response = self.client_for(auditor).get('/api/admin/audit-logs/?page_size=200')
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        seen = {row['action'] for row in response.data['results']}
+        self.assertFalse(seen & actions, seen)
+        self.assertNotIn('rev1033_master', str(response.data))
+        listing = self.client_for(self.master).get('/api/admin/audit-logs/?page_size=200&action=fiscal_1033')
+        self.assertEqual({row['action'] for row in listing.data['results']}, actions)
+
+
+class AMissingEvidenceFileTest(_Base):
+    """Review I2: a file gone from storage is an integrity failure (409, audited); a storage that cannot answer is 503,
+    audited too."""
+
+    def setUp(self):
+        super().setUp()
+        self.document = self.registered_elsewhere()
+        self.record(self.document, files=[SimpleUploadedFile('c.pdf', PDF, content_type='application/pdf')])
+        self.evidence = FiscalAdministrativeReviewEvidence.objects.get()
+
+    def download(self):
+        return self.client_for(self.master).get(self.url(self.document, f'evidence/{self.evidence.pk}/'))
+
+    def test_a_deleted_file_is_an_audited_integrity_failure(self):
+        import os
+
+        os.remove(os.path.join(_ROOT, self.evidence.storage_key))
+        response = self.download()
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT, response.data)
+        self.assertNotIn('imagen', response.data['detail'])
+        failure = AdminAuditLog.objects.get(action='fiscal_1033_review_evidence_integrity_failed')
+        self.assertTrue(failure.metadata['missing'])
+        self.assertIsNone(failure.metadata['found_sha256'])
+        self.assertEqual(failure.metadata['expected_sha256'], self.evidence.sha256)
+        self.assertFalse(AdminAuditLog.objects.filter(action='fiscal_1033_review_evidence_downloaded').exists())
+
+    def test_a_storage_that_cannot_answer_is_503_and_audited(self):
+        from store import evidence_storage
+
+        with mock.patch.object(evidence_storage, 'open_stream',
+                               side_effect=evidence_storage.EvidenceStorageError('No se pudo leer la imagen.')):
+            response = self.download()
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE, response.data)
+        self.assertNotIn('imagen', response.data['detail'])
+        self.assertTrue(AdminAuditLog.objects.filter(
+            action='fiscal_1033_review_evidence_storage_unavailable').exists())
+        self.assertFalse(AdminAuditLog.objects.filter(action='fiscal_1033_review_evidence_integrity_failed').exists())
+
+    def test_a_failed_save_speaks_of_a_file_not_an_image(self):
+        from store import evidence_storage
+
+        with mock.patch.object(evidence_storage, 'save',
+                               side_effect=evidence_storage.EvidenceStorageError('No se pudo guardar la imagen.')):
+            response = self.record(self.document, files=[
+                SimpleUploadedFile('c.pdf', PDF, content_type='application/pdf')])
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE, response.data)
+        self.assertNotIn('imagen', response.data['detail'])
+        self.assertIn('archivo', response.data['detail'])
+
+
+class TheDatabaseKeepsItAppendOnlyTest(_Base):
+    """
+    Review I3: the ORM guards (`save`, `delete`, the default queryset) are not the only line. `bulk_create` refuses,
+    and a PostgreSQL trigger refuses any UPDATE or DELETE of a review or an evidence row — even through
+    `_base_manager` or raw SQL — except the one Django needs: `reviewed_by` set to NULL when that user is deleted.
+    """
+
+    def reviewed(self):
+        document = self.registered_elsewhere()
+        self.record(document, files=[SimpleUploadedFile('c.pdf', PDF, content_type='application/pdf')])
+        return document, FiscalAdministrativeReview.objects.get(), FiscalAdministrativeReviewEvidence.objects.get()
+
+    def test_bulk_create_is_refused_on_both_models(self):
+        document, review, evidence = self.reviewed()
+        clone = FiscalAdministrativeReview(
+            company_id=review.company_id, document=document, sequence=1, outcome='inconclusive',
+            accountant_name='x', portal_result='y', document_status='submission_unknown', reviewed_by_name='m')
+        for kwargs in ({}, {'ignore_conflicts': True},
+                       {'update_conflicts': True, 'unique_fields': ['document', 'sequence'],
+                        'update_fields': ['outcome']}):
+            with self.subTest(kwargs=sorted(kwargs)):
+                with self.assertRaises(ValueError):
+                    FiscalAdministrativeReview.objects.bulk_create([clone], **kwargs)
+        with self.assertRaises(ValueError):
+            FiscalAdministrativeReviewEvidence.objects.bulk_create([FiscalAdministrativeReviewEvidence(
+                company_id=evidence.company_id, review=review, storage_key='k', mime_type='application/pdf',
+                byte_size=1, sha256='0' * 64)])
+        self.assertEqual(FiscalAdministrativeReview.objects.get().outcome, 'other_document')
+
+    def test_the_database_refuses_updates_and_deletes(self):
+        from django.db import DatabaseError, connection, transaction
+
+        _document, review, evidence = self.reviewed()
+        attempts = (
+            lambda: FiscalAdministrativeReview._base_manager.filter(pk=review.pk).update(outcome='same_document'),
+            lambda: FiscalAdministrativeReview._base_manager.filter(pk=review.pk)._raw_delete(connection.alias),
+            lambda: FiscalAdministrativeReviewEvidence._base_manager.filter(pk=evidence.pk).update(sha256='0' * 64),
+            lambda: FiscalAdministrativeReviewEvidence._base_manager.filter(pk=evidence.pk)._raw_delete(
+                connection.alias),
+        )
+        for index, attempt in enumerate(attempts):
+            with self.subTest(attempt=index):
+                with self.assertRaises(DatabaseError):
+                    with transaction.atomic():
+                        attempt()
+        with self.assertRaises(DatabaseError):
+            with transaction.atomic(), connection.cursor() as cursor:
+                cursor.execute('UPDATE store_fiscaladministrativereview SET notes = %s', ['reescrito'])
+        self.assertEqual(FiscalAdministrativeReview.objects.get().notes, 'Se conserva la captura.')
+        self.assertEqual(FiscalAdministrativeReviewEvidence.objects.get().sha256, evidence.sha256)
+
+    def test_the_database_refuses_clearing_the_reviewer_together_with_anything_else(self):
+        from django.db import DatabaseError, transaction
+
+        _document, review, _evidence = self.reviewed()
+        with self.assertRaises(DatabaseError):
+            with transaction.atomic():
+                FiscalAdministrativeReview._base_manager.filter(pk=review.pk).update(
+                    reviewed_by=None, reviewed_by_name='otro')
+
+    def test_deleting_the_reviewer_keeps_the_review_and_its_name(self):
+        _document, review, _evidence = self.reviewed()
+        self.master.delete()
+        row = FiscalAdministrativeReview.objects.get(pk=review.pk)
+        self.assertIsNone(row.reviewed_by_id)
+        self.assertEqual(row.reviewed_by_name, 'rev1033_master')
+        self.assertEqual(row.outcome, 'other_document')
+
+    def test_the_document_and_the_company_cannot_be_deleted_from_under_a_review(self):
+        from django.db.models import ProtectedError
+
+        document, review, _evidence = self.reviewed()
+        for victim in (FiscalDocument.objects.get(pk=document.pk), self.company):
+            with self.subTest(victim=type(victim).__name__):
+                with self.assertRaises(ProtectedError) as caught:
+                    victim.delete()
+                self.assertIn(review, caught.exception.protected_objects)
+        self.assertTrue(FiscalAdministrativeReview.objects.filter(pk=review.pk).exists())
+
+
 class TheUploadRouteHasItsOwnTierTest(SimpleTestCase):
     """Three evidence files of 5 MB do not fit the 1 MB default: the route has its own tier (and the proxy too)."""
 
@@ -683,6 +845,9 @@ class TheMigrationTest(SimpleTestCase):
     def test_the_chain_guards_in_order(self):
         operations = self.module().Migration.operations
         names = [getattr(op.reverse_code, '__name__', '') for op in operations[-5:]]
+        # The append-only trigger is created right before the guards (so, on reverse, dropped after them).
+        self.assertEqual(getattr(operations[-6].code, '__name__', ''), 'create_append_only_triggers')
+        self.assertEqual(getattr(operations[-6].reverse_code, '__name__', ''), 'drop_append_only_triggers')
         self.assertEqual(names, ['refuse_reverse_with_reviews', 'refuse_reverse_with_discarded_cdrs',
                                  'refuse_reverse_with_fiscal_credentials', 'refuse_reverse_with_trade_in_tickets',
                                  'refuse_reverse_with_quote_tickets'])

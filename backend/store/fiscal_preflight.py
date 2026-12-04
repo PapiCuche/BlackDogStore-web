@@ -409,11 +409,10 @@ def _registered_elsewhere(documents, production: bool) -> list[Check]:
     for information only. It never resolves the doubt.
     """
     from .fiscal_review_services import VERDICT_STATUSES, latest_reviews
-    from .fiscal_services import _REGISTERED_WITH_OTHER_DATA_RE
+    from .fiscal_services import with_registered_with_other_data
 
-    pending = list(documents.exclude(status__in=VERDICT_STATUSES)
-                   .filter(attempts__response_code__regex=_REGISTERED_WITH_OTHER_DATA_RE)
-                   .distinct().order_by('pk').only('pk', 'document_type', 'series', 'number'))
+    pending = list(with_registered_with_other_data(documents.exclude(status__in=VERDICT_STATUSES))
+                   .order_by('pk').only('pk', 'document_type', 'series', 'number'))
     if not pending:
         return []
     reviewed = latest_reviews(document.pk for document in pending)

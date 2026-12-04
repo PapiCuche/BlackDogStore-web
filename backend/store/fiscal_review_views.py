@@ -37,17 +37,37 @@ _FIELDS = ('confirm', 'outcome', 'accountant_name', 'accountant_registration', '
            'evidence')
 
 
-def _refuse(request, document, *, reason: str, detail: str, errors=None, http_status=status.HTTP_400_BAD_REQUEST):
+def _audit(request, document, action: str, metadata: dict):
+    """
+    A PLATFORM-ONLY audit row (owner decision P3, review I1). The row names the reviewer, the review's number and the
+    evidence hashes: whoever reads the company's audit log (`memberships.view`) must not see it. So the row carries
+    no `company` — `AdminAuditLogListView` shows such rows to platform administrators only — and the company is kept
+    in the metadata, so nothing about who and where is lost. A deliberate exception to «audit with company»
+    (docs/adr-fiscal-1033-review.md §3.6).
+    """
     AdminAuditLog.log(
-        actor=request.user, action='fiscal_1033_review_refused', target_type='fiscal_document',
-        target_id=document.pk,
-        metadata={'identifier': document.document_id, 'reason': reason,
-                  'fields': sorted(name for name in (errors or {}) if name in _FIELDS)},
-        request=request, company=document.company)
+        actor=request.user, action=action, target_type='fiscal_document', target_id=document.pk,
+        metadata={'company_id': document.company_id, 'identifier': document.document_id, **metadata},
+        request=request, company=None)
+
+
+def _refuse(request, document, *, reason: str, detail: str, errors=None, http_status=status.HTTP_400_BAD_REQUEST):
+    _audit(request, document, 'fiscal_1033_review_refused',
+           {'reason': reason, 'fields': sorted(name for name in (errors or {}) if name in _FIELDS)})
     body = {'detail': detail}
     if errors:
         body['errors'] = errors
     return Response(body, status=http_status)
+
+
+#: The storage's own sentences speak of images (they serve the service photos): these are neutral.
+STORAGE_SAVE_FAILED = ('No se pudo guardar el archivo de evidencia en el almacenamiento privado. No se registró '
+                       'nada: vuelva a intentarlo.')
+STORAGE_READ_FAILED = 'No se pudo leer el archivo de evidencia del almacenamiento privado. Vuelva a intentarlo.'
+EVIDENCE_MISSING = ('El archivo de evidencia ya no está en el almacenamiento: no se entrega. Avise al responsable '
+                    'para restaurarlo desde la copia protegida.')
+EVIDENCE_CHANGED = ('El archivo de evidencia guardado no coincide con su huella: no se entrega. Avise al responsable '
+                    'para restaurarlo desde la copia protegida.')
 
 
 class AdminFiscalDocumentReviewView(APIView):
@@ -93,21 +113,16 @@ class AdminFiscalDocumentReviewView(APIView):
         except svc.ReviewRefused as exc:
             return _refuse(request, document, reason=exc.reason, detail=str(exc), errors=exc.errors,
                            http_status=status.HTTP_409_CONFLICT if exc.conflict else status.HTTP_400_BAD_REQUEST)
-        except storage.EvidenceStorageError as exc:
-            # The storage's own sentence: it never carries credentials.
-            return _refuse(request, document, reason='storage_unavailable', detail=str(exc),
+        except storage.EvidenceStorageError:
+            return _refuse(request, document, reason='storage_unavailable', detail=STORAGE_SAVE_FAILED,
                            http_status=status.HTTP_503_SERVICE_UNAVAILABLE)
 
         evidence = list(review.evidence.all())
-        AdminAuditLog.log(
-            actor=request.user, action='fiscal_1033_review_recorded', target_type='fiscal_document',
-            target_id=document.pk,
-            # No free text: the accountant's name, the portal result and the notes live in the row.
-            metadata={'identifier': document.document_id, 'review_id': review.pk, 'sequence': review.sequence,
-                      'outcome': review.outcome, 'corrects': review.corrects_id,
-                      'document_status': review.document_status,
-                      'evidence_count': len(evidence), 'evidence_sha256': [item.sha256 for item in evidence]},
-            request=request, company=document.company)
+        # No free text: the accountant's name, the portal result and the notes live in the row.
+        _audit(request, document, 'fiscal_1033_review_recorded', {
+            'review_id': review.pk, 'sequence': review.sequence, 'outcome': review.outcome,
+            'corrects': review.corrects_id, 'document_status': review.document_status,
+            'evidence_count': len(evidence), 'evidence_sha256': [item.sha256 for item in evidence]})
         return Response({'notice': svc.NOTICE, 'review': svc.describe(review)}, status=status.HTTP_201_CREATED)
 
 
@@ -128,31 +143,35 @@ class AdminFiscalDocumentReviewEvidenceView(APIView):
                     .select_related('review').first())
         if evidence is None:
             return Response({'detail': 'No se encontró la evidencia.'}, status=status.HTTP_404_NOT_FOUND)
+        where = {'review_id': evidence.review_id, 'evidence_id': evidence.pk, 'expected_sha256': evidence.sha256}
         try:
             with storage.open_stream(evidence.storage_key) as stream:
                 content = stream.read(evidence.byte_size + 1)
-        except storage.EvidenceStorageError as exc:
-            return Response({'detail': str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        except storage.EvidenceStorageError:
+            try:
+                missing = not storage.get_storage().exists(evidence.storage_key)
+            except Exception as exc:  # the storage cannot even answer: not proof that the file is gone
+                logger.error('Almacenamiento de evidencias sin respuesta (%s).', type(exc).__name__)
+                missing = False
+            if missing:
+                # P4, review I2: a file gone from storage is an integrity failure, never a «try later».
+                logger.error('Evidencia %s de la revisión %s: el archivo no está en el almacenamiento.',
+                             evidence.pk, evidence.review_id)
+                _audit(request, document, 'fiscal_1033_review_evidence_integrity_failed',
+                       {**where, 'missing': True, 'found_sha256': None})
+                return Response({'detail': EVIDENCE_MISSING}, status=status.HTTP_409_CONFLICT)
+            _audit(request, document, 'fiscal_1033_review_evidence_storage_unavailable', where)
+            return Response({'detail': STORAGE_READ_FAILED}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
         # P4: the file is served only if it is still the one recorded (its SHA-256, kept on the row).
         found = hashlib.sha256(content).hexdigest()
         if found != evidence.sha256:
             logger.error('Evidencia %s de la revisión %s no coincide con su huella guardada.',
                          evidence.pk, evidence.review_id)
-            AdminAuditLog.log(
-                actor=request.user, action='fiscal_1033_review_evidence_integrity_failed',
-                target_type='fiscal_document', target_id=document.pk,
-                metadata={'identifier': document.document_id, 'review_id': evidence.review_id,
-                          'evidence_id': evidence.pk, 'expected_sha256': evidence.sha256, 'found_sha256': found},
-                request=request, company=document.company)
-            return Response({'detail': 'La evidencia guardada no coincide con su huella: no se entrega. '
-                                       'Avise al responsable para restaurarla desde la copia protegida.'},
-                            status=status.HTTP_409_CONFLICT)
-        AdminAuditLog.log(
-            actor=request.user, action='fiscal_1033_review_evidence_downloaded', target_type='fiscal_document',
-            target_id=document.pk,
-            metadata={'identifier': document.document_id, 'review_id': evidence.review_id,
-                      'evidence_id': evidence.pk, 'sha256': evidence.sha256},
-            request=request, company=document.company)
+            _audit(request, document, 'fiscal_1033_review_evidence_integrity_failed',
+                   {**where, 'missing': False, 'found_sha256': found})
+            return Response({'detail': EVIDENCE_CHANGED}, status=status.HTTP_409_CONFLICT)
+        _audit(request, document, 'fiscal_1033_review_evidence_downloaded',
+               {'review_id': evidence.review_id, 'evidence_id': evidence.pk, 'sha256': evidence.sha256})
         name = (f'revision-1033-{document.document_id}-{evidence.review.sequence}-{evidence.pk}.'
                 f'{svc.EXTENSION.get(evidence.mime_type, "bin")}')
         # Always an attachment, never rendered inline by the browser; private, never cached.

@@ -140,14 +140,15 @@ def record_review(document: FiscalDocument, *, actor, data, files=()) -> FiscalA
     Record one review of `document`. The caller already checked that `actor` is the MASTER and reaches the
     document. Raises `ReviewRefused` (with its audited reason) and writes nothing when anything is wrong.
     """
+    # Whether the procedure applies at all comes first (409): a confirmation cannot make it apply.
+    reason, sentence = eligibility_problem(document)
+    if reason:
+        raise ReviewRefused(sentence, reason=reason, conflict=True)
+
     if str(data.get('confirm', '') or '').strip() != document.document_id:
         raise ReviewRefused(
             f'Para registrar la revisión escribe exactamente el identificador del comprobante ({document.document_id}).',
             reason='confirmation_mismatch', errors={'confirm': 'No coincide con el identificador del comprobante.'})
-
-    reason, sentence = eligibility_problem(document)
-    if reason:
-        raise ReviewRefused(sentence, reason=reason, conflict=True)
 
     errors: dict = {}
     outcome = str(data.get('outcome', '') or '').strip()
