@@ -338,7 +338,7 @@ def hostile_catalogue(slug):
     four = device_catalog.create_model(company=company, name='Hostil Cuatro', is_published_online=True)
     five = device_catalog.create_model(company=company, name='Hostil Cinco', is_published_online=True)
     extra = {name: device_catalog.create_model(company=company, name=name, is_published_online=True)
-             for name in ('Hostil Seis', 'Hostil Siete', 'Hostil Ocho', 'Hostil Nueve')}
+             for name in ('Hostil Seis', 'Hostil Siete', 'Hostil Ocho', 'Hostil Nueve', 'Hostil Diez', 'Hostil Once')}
 
     def variant(model, name, options, *, line='new', active=True, published=True, stock=0):
         if model == one and alu not in options:
@@ -394,6 +394,9 @@ def hostile_catalogue(slug):
         extra['Hostil Siete']: 'https://[2001:DB8::1]:8443/x.png',
         extra['Hostil Ocho']: 'https://cdn.example.org/b.png\n',
         extra['Hostil Nueve']: f'https://attacker.example/api/storefront/images/{"c" * 32}',
+        # Brackets that are not an IPv6 address: `urlsplit` refuses them (ValueError), so both sides say `other`.
+        extra['Hostil Diez']: 'https://[foo]/x.png',
+        extra['Hostil Once']: 'https://[1.2.3.4]/x.png',
     }
     for model, address in covers.items():
         ProductModel.objects.filter(pk=model.pk).update(image_url=address)
@@ -451,7 +454,8 @@ class CatalogPhotoInventorySqlTest(InventoryShop):
                                   'hostil-tres': 'external cdn.example.net', 'hostil-cuatro': 'other',
                                   'hostil-cinco': 'other', 'hostil-seis': 'managed',
                                   'hostil-siete': 'external 2001:db8::1', 'hostil-ocho': 'external cdn.example.org',
-                                  'hostil-nueve': 'external attacker.example'})
+                                  'hostil-nueve': 'external attacker.example', 'hostil-diez': 'other',
+                                  'hostil-once': 'other'})
         self.assertEqual(found[('hostil-uno', 'Grafito')]['sims'], 'Dual, eSIM')
 
     def test_it_never_selects_a_person_a_licence_text_or_an_address(self):

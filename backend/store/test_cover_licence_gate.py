@@ -214,3 +214,85 @@ class CommercialOverviewCoverTest(CoverGateBase):
                 self.cover(address)
                 content = self.content()
                 self.assertEqual((content['has_cover'], content['cover_public']), (saved, public))
+
+
+class CoverWritePathTest(CoverGateBase):
+    """
+    Verification of #489: the panel must not accept a cover the shop will never serve AS ITS OWN. An address that
+    carries one of our image ids but does not start with the shop's path (`https://<any host>/api/storefront/images/
+    <id>`, the shop's own domain included) is refused with a clear message; an address that starts with it is saved in
+    its canonical form; an external picture without our path is still saved as a reference (never served).
+    """
+
+    def patch(self, address):
+        with self.captureOnCommitCallbacks(execute=True):
+            return self.api.patch(f'/api/admin/catalog/models/{self.model.pk}/{self.q}', {'image_url': address},
+                                  format='json')
+
+    def test_our_image_written_with_a_domain_is_refused_clearly(self):
+        address = self.file(verified=True)
+        for host in ('https://blackdogstore.example', 'https://attacker.example', '//cdn.example.org'):
+            with self.subTest(host=host):
+                res = self.patch(f'{host}{address}')
+                self.assertEqual(res.status_code, 400, res.content)
+                self.assertEqual(res.json().get('field'), 'image_url')
+                self.assertIn('Usar como portada del modelo', res.json()['detail'])
+        self.model.refresh_from_db()
+        self.assertEqual(self.model.image_url, '')
+
+    def test_our_path_is_saved_in_its_canonical_form(self):
+        address = self.file(verified=True)
+        res = self.patch(f'  {address}?v=2#x ')
+        self.assertEqual(res.status_code, 200, res.content)
+        self.assertEqual(res.json()['image_url'], address)
+        self.assertTrue(res.json()['cover_public'])
+        self.assertEqual(self.card()['image_url'], address)
+
+    def test_an_external_picture_is_still_saved_as_a_reference(self):
+        res = self.patch(EXTERNAL)
+        self.assertEqual(res.status_code, 200, res.content)
+        self.assertEqual((res.json()['image_url'], res.json()['cover_public']), (EXTERNAL, False))
+
+    def test_creating_a_model_applies_the_same_rule(self):
+        address = self.file(verified=True)
+        with self.assertRaises(device_catalog.CatalogError) as refused:
+            device_catalog.create_model(company=self.company, name='Con portada ajena',
+                                        image_url=f'https://blackdogstore.example{address}')
+        self.assertEqual(refused.exception.field, 'image_url')
+        model = device_catalog.create_model(company=self.company, name='Con portada propia', image_url=f'{address}/')
+        self.assertEqual(model.image_url, address)
+
+
+class ImageHealthCoverTest(CoverGateBase):
+    """
+    Verification of #489: the health report (`image_health`) reads what the shop serves the way the shop does. A
+    published model's cover is gated now (it is no longer an «unverified picture the shop still shows»), and our image
+    path on another host is an external hotlink of that host, never «ours».
+    """
+
+    def rows(self, issue):
+        from store import image_health
+
+        return [row for row in image_health.report(self.company, check_storage=False)['rows'] if row['issue'] == issue]
+
+    def test_an_unverified_cover_is_not_reported_as_still_shown(self):
+        self.cover(self.file(verified=False))
+        self.assertEqual([row for row in self.rows('unverified_public') if row['slot'] == 'model_cover'], [])
+
+    def test_an_external_cover_is_still_an_external_hotlink_but_not_still_shown(self):
+        self.cover(EXTERNAL)
+        self.assertEqual([(row['slot'], row['host']) for row in self.rows('external_hotlink')],
+                         [('model_cover', 'store.example-cdn.invalid')])
+        self.assertEqual(self.rows('unverified_public'), [])
+
+    def test_our_path_on_another_host_is_that_hosts_hotlink(self):
+        from store.models import ModelFinishImage
+
+        address = self.file(verified=True)
+        self.cover(f'https://attacker.example{address}')
+        image = self.published(self.black)
+        ModelFinishImage.objects.filter(pk=image['id']).update(image_url=f'https://attacker.example{image["url"]}')
+        rows = self.rows('external_hotlink')
+        self.assertEqual(sorted((row['slot'], row['host']) for row in rows),
+                         [('finish', 'attacker.example'), ('model_cover', 'attacker.example')])
+        self.assertNotIn(address, str(rows))

@@ -279,12 +279,13 @@ def managed_public_id(value) -> str | None:
 #: bajo otro host (`https://otro/api/storefront/images/<id>`) es una imagen de ese host, nunca nuestra, aunque el
 #: identificador sea de un archivo verificado.
 _SHOP_ADDRESS = re.compile(r'^/api/storefront/images/([0-9a-f]{32})(?:/|$|[?#])')
-_SHOP_TRIM = ' \t\n\r\f\v'
+#: The ASCII whitespace `urlsplit` drops at both ends (the inventory SQL trims exactly these characters).
+SHOP_ADDRESS_TRIM = ' \t\n\r\f\v'
 
 
 def shop_public_id(value) -> str | None:
     """El identificador de una imagen que la tienda puede SERVIR: sólo su propia ruta, al principio de la dirección."""
-    match = _SHOP_ADDRESS.match(str(value or '').strip(_SHOP_TRIM))
+    match = _SHOP_ADDRESS.match(str(value or '').strip(SHOP_ADDRESS_TRIM))
     return match.group(1) if match else None
 
 

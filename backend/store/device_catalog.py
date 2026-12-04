@@ -317,6 +317,28 @@ def _free_slug(company, base: str, *, exclude=None) -> str:
     return slug
 
 
+def _cover_address(value) -> str:
+    """
+    COVER-LICENCE-GATE (verification of #489) — the address a cover is SAVED with. The shop serves its own pictures
+    only by its own path at the START of the address (`storefront_media.shop_public_id`), so:
+
+      * an address that starts with it is saved in its canonical form (`shop_address`: no query, no fragment);
+      * one of OUR image ids inside another address (any domain, the shop's own included) is refused: the shop would
+        never show it, and the panel would say the picture is missing;
+      * anything else (an external picture) is saved as typed, as a reference, and never served.
+    """
+    address = str(value or '').strip()
+    public_id = storefront_media.shop_public_id(address)
+    if public_id:
+        return storefront_media.shop_address(public_id)
+    if storefront_media.managed_public_id(address):
+        raise CatalogError(
+            'Esa dirección lleva una imagen de la tienda escrita con un dominio delante: la tienda no la mostraría. '
+            'Elige la portada con «Usar como portada del modelo» sobre una foto de una variante, o escribe sólo la '
+            'ruta que empieza por /api/storefront/images/.', field='image_url')
+    return address
+
+
 def _claim_cover(address: str, *, company) -> None:
     """
     CATALOG-VARIANT-IMAGES: a cover uploaded here must exist and be `company`'s own.
@@ -420,7 +442,7 @@ def create_model(*, company, name, category_id=None, slug='', description='', im
     model = ProductModel(
         company=company, name=name, category=_category(company, category_id),
         slug=wanted or _free_slug(company, name),
-        description=_description(description), image_url=str(image_url or '').strip(),
+        description=_description(description), image_url=_cover_address(image_url),
         is_published_online=bool(is_published_online), sort_order=int(sort_order or 0),
     )
     try:
@@ -456,7 +478,7 @@ def update_model(model, *, actor=None, request=None, **fields) -> ProductModel:
     if 'description' in fields:
         model.description = _description(fields['description'])
     if 'image_url' in fields:
-        model.image_url = str(fields['image_url'] or '').strip()
+        model.image_url = _cover_address(fields['image_url'])
     if 'is_published_online' in fields:
         model.is_published_online = bool(fields['is_published_online'])
     if 'sort_order' in fields:

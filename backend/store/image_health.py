@@ -10,11 +10,15 @@ comerciales en masa sin sustitutos preparados»). One row per problem, five clas
   * `broken_file` — a managed address (`/api/storefront/images/<id>`) whose file row is not this company's (or does
     not exist), or whose object is gone from the storage (`evidence_storage.exists`; `storage_error` when the
     storage could not say). The shop shows a broken picture there.
-  * `external_hotlink` — an address that is not an upload of the shop (another host, or a site path): its licence
-    cannot be verified. The host, never the address (as `catalog_image_sources.report`).
-  * `unverified_public` — a picture the shop STILL shows without a verified licence: a published model's cover and
-    the pictures of a product WITHOUT a model (an accessory), which IMG-GATE-01 left as they were (decision of the
-    owner). A device variant's or a finish's are not here: the shop no longer shows them unverified.
+  * `external_hotlink` — an address the shop does not serve as its own upload (another host, a site path, or our
+    image path written under another host, review of #489): its licence cannot be verified. The host, never the
+    address (as `catalog_image_sources.report`).
+  * `unverified_public` — a picture the shop STILL shows without a verified licence: the pictures of a product
+    WITHOUT a model (an accessory), which IMG-GATE-01 left as they were (decision of the owner). A device variant's,
+    a finish's and (COVER-LICENCE-GATE) a model's cover are not here: the shop no longer shows them unverified.
+
+What the shop serves as its own is decided like the shop does (`storefront_media.shop_public_id`: its own path at the
+START of the address); the loose reading (`managed_public_id`) would count our path on another host as ours.
   * `shared_across_colours` — the same file shown for two colours of one model (finish pictures and the variants'
     own pictures of each colour): one of them presents another colour's photo.
   * `variant_without_photo` — a NEW device variant on sale online that shows «Imagen pendiente»
@@ -64,7 +68,7 @@ class _Ref:
     model_id: int | None
     address: str
     colour_id: int | None
-    #: Shown by the shop as it is, without the licence gate (a published model's cover, a product without a model).
+    #: Shown by the shop as it is, without the licence gate (a product without a model; covers are gated now).
     ungated_public: bool
 
 
@@ -88,9 +92,10 @@ def _references(company) -> tuple[list[_Ref], dict, dict]:
                                   .order_by('product_id', 'pk').values_list('product_id', 'option_id')):
         colour_of.setdefault(product_id, option_id)
     refs = []
-    for pk, (name, cover, published) in models.items():
+    for pk, (name, cover, _published) in models.items():
         if cover.strip():
-            refs.append(_Ref(SLOT_COVER, pk, name, pk, cover.strip(), None, bool(published)))
+            # COVER-LICENCE-GATE: the shop shows a cover only once verified — never «public unverified».
+            refs.append(_Ref(SLOT_COVER, pk, name, pk, cover.strip(), None, False))
     gallery: dict[int, set[str]] = defaultdict(set)
     products = {pk: (name, model_id) for pk, name, model_id in
                 Product.objects.filter(company=company).values_list('pk', 'name', 'product_model_id')}
@@ -122,7 +127,7 @@ def report(company, *, check_storage: bool = True) -> dict:
     from .device_catalog import variant_galleries
 
     refs, model_names, colours = _references(company)
-    ids = {storefront_media.managed_public_id(ref.address) for ref in refs} - {None}
+    ids = {storefront_media.shop_public_id(ref.address) for ref in refs} - {None}
     files = {public_id: (key, kind, verified_at) for public_id, key, kind, verified_at in
              StorefrontImage.objects.filter(company=company, public_id__in=ids)
              .values_list('public_id', 'storage_key', 'source_kind', 'license_verified_at')} if ids else {}
@@ -154,9 +159,10 @@ def report(company, *, check_storage: bool = True) -> dict:
     rows = []
     hosts: dict[str, int] = defaultdict(int)
     for ref in refs:
-        public_id = storefront_media.managed_public_id(ref.address)
+        public_id = storefront_media.shop_public_id(ref.address)
         if public_id is None:
-            if is_external(ref.address):
+            # Our path on another host is that host's picture (review of #489), whatever `is_external` reads.
+            if is_external(ref.address) or storefront_media.managed_public_id(ref.address):
                 host = host_of(ref.address)
                 hosts[host] += 1
                 rows.append(row(EXTERNAL, ref, host=host))
@@ -182,7 +188,7 @@ def report(company, *, check_storage: bool = True) -> dict:
     for ref in refs:
         if ref.model_id is None or ref.colour_id is None or ref.slot == SLOT_COVER:
             continue
-        public_id = storefront_media.managed_public_id(ref.address)
+        public_id = storefront_media.shop_public_id(ref.address)
         by_file[(ref.model_id, public_id or '', '' if public_id else ref.address)].add(ref.colour_id)
     for (model_id, public_id, address), colour_ids in sorted(by_file.items()):
         if len(colour_ids) < 2:
