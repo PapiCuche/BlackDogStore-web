@@ -201,3 +201,86 @@ describe('variantGallery: the colour dimension (D-PRC-8), on a server without `g
     expect(variantGallery(model, model.variants[0])).toEqual([]);
   });
 });
+
+describe('colour chips follow the colour dimension (D-PRC-8), not only the `color` kind', () => {
+  /** A company whose colour attribute has the `color` ROLE but kept the `text` kind (`update_attribute` allows it). */
+  function roleOnlyModel(): CatalogModel {
+    const base = finishModel();
+    return {
+      ...base,
+      attributes: base.attributes.map((attribute) => (
+        attribute.id === 4 ? { ...attribute, kind: 'text', role: 'color' } : attribute)),
+    };
+  }
+
+  it('the chosen colour is written beside the title and each chip shows its finish picture', async () => {
+    model = roleOnlyModel();
+    render(
+      <StorefrontProvider config={NEUTRAL_CONFIG}>
+        <ModelConfiguratorV4 slug="equipo-x" />
+      </StorefrontProvider>,
+    );
+    await screen.findByRole('heading', { level: 1, name: 'Equipo X' });
+    const group = colour();
+    // The group's name carries the chosen colour, so a colour is never a colour-only cue.
+    expect(group).toHaveAccessibleName(/^Color Azul$/);
+    expect(within(group).getByRole('radio', { name: /^Azul/ }).querySelector('[data-testid="v4-chip-picture"]'))
+      .not.toBeNull();
+    fireEvent.click(within(group).getByRole('radio', { name: /^Blanco/ }));
+    expect(colour()).toHaveAccessibleName(/^Color Blanco$/);
+  });
+
+  it('an attribute of the colour kind that is NOT the dimension draws no finish picture', async () => {
+    const base = finishModel();
+    // Another attribute holds the role: the colour-kind one lends no pictures (as `variantGallery` and the server).
+    model = {
+      ...base,
+      attributes: base.attributes.map((attribute) => (
+        attribute.id === 3 ? { ...attribute, role: 'color' } : { ...attribute, role: 'other' })),
+    };
+    render(
+      <StorefrontProvider config={NEUTRAL_CONFIG}>
+        <ModelConfiguratorV4 slug="equipo-x" />
+      </StorefrontProvider>,
+    );
+    await screen.findByRole('heading', { level: 1, name: 'Equipo X' });
+    expect(screen.queryAllByTestId('v4-chip-picture')).toHaveLength(0);
+  });
+});
+
+describe('touch: a horizontal swipe on the photo moves within the finish', () => {
+  async function renderBlue() {
+    model = finishModel();
+    render(
+      <StorefrontProvider config={NEUTRAL_CONFIG}>
+        <ModelConfiguratorV4 slug="equipo-x" />
+      </StorefrontProvider>,
+    );
+    await screen.findByRole('heading', { level: 1, name: 'Equipo X' });
+    return screen.getByTestId('v4-stage');
+  }
+  const thumbs = () => within(screen.getByRole('group', { name: 'Elegir foto' })).getAllByRole('button');
+  const swipe = (stage: HTMLElement, from: number, to: number, dy = 0) => {
+    fireEvent.touchStart(stage, { touches: [{ clientX: from, clientY: 100 }] });
+    fireEvent.touchEnd(stage, { changedTouches: [{ clientX: to, clientY: 100 + dy }] });
+  };
+
+  it('left shows the next picture, right the previous one, never past either end', async () => {
+    const stage = await renderBlue();
+    expect(thumbs()[0]).toHaveAttribute('aria-pressed', 'true');
+    swipe(stage, 300, 120);
+    expect(thumbs()[1]).toHaveAttribute('aria-pressed', 'true');
+    swipe(stage, 300, 120);
+    expect(thumbs()[1]).toHaveAttribute('aria-pressed', 'true');
+    swipe(stage, 120, 300);
+    expect(thumbs()[0]).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('a short or mostly vertical movement (scrolling the page) changes nothing', async () => {
+    const stage = await renderBlue();
+    swipe(stage, 300, 280);
+    expect(thumbs()[0]).toHaveAttribute('aria-pressed', 'true');
+    swipe(stage, 300, 200, 220);
+    expect(thumbs()[0]).toHaveAttribute('aria-pressed', 'true');
+  });
+});
