@@ -444,14 +444,15 @@ BUYER_TEXTS = (('public_notes', '«Detalles para el comprador»'), ('defects', '
 
 def refuse_private_identifiers(values: dict, identifiers) -> None:
     """
-    USED-DEVICES-FLOW — a text the buyer reads never carries a full IMEI nor the device's own serial
-    (`unit_privacy`): refused with `private_identifier` on the field that holds it.
+    USED-DEVICES-FLOW — a text the buyer reads never carries an IMEI-like number nor a part of the device's own IMEI
+    or serial (`unit_privacy`): refused with `private_identifier` on the field that holds it.
     """
-    from .unit_privacy import PRIVATE_IDENTIFIER, message, private_identifier_in
+    from .unit_privacy import PRIVATE_IDENTIFIER, message, private_identifier_reason
 
     for field, label in BUYER_TEXTS:
-        if private_identifier_in(values.get(field), identifiers=identifiers):
-            raise StockUnitError(message(label), field=field, code=PRIVATE_IDENTIFIER)
+        reason = private_identifier_reason(values.get(field), identifiers=identifiers)
+        if reason:
+            raise StockUnitError(message(label, reason), field=field, code=PRIVATE_IDENTIFIER)
 
 
 def refuse_undescribed_faults(functional_state: str, defects: str) -> None:
@@ -1348,8 +1349,12 @@ def update_unit(unit, *, actor=None, request=None, cost_reason=None, require_cos
         locked.cosmetic_grade = clean_grade(locked.company, fields['cosmetic_grade'])
         changed.append('cosmetic_grade')
     if 'public_notes' in fields:
-        locked.public_notes = clean_public_notes(fields['public_notes'])
-        changed.append('public_notes')
+        notes = clean_public_notes(fields['public_notes'])
+        # Review N9: only a text that CHANGES is checked (`refuse_private_identifiers` below): an edit of anything
+        # else never trips on a text written before the rule (`check_unit_public_texts` lists those).
+        if notes != locked.public_notes:
+            locked.public_notes = notes
+            changed.append('public_notes')
     if 'sale_price' in fields:
         price = clean_sale_price(fields['sale_price'])
         if price != locked.sale_price:

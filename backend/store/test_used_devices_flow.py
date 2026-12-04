@@ -189,20 +189,54 @@ class PhotoAuthorityTest(FlowShop):
 # ---------------------------------------------------------------------------
 
 class PrivateIdentifierRuleTest(TestCase):
-    def test_a_long_number_or_the_devices_own_serial_is_private_and_ordinary_text_is_not(self):
-        serial = 'F2LXK0ABCD12'
+    IMEI = '356938035643809'
+    SERIAL = 'F2LXK0ABCD12'
+
+    def private(self, text):
+        return private_identifier_in(text, identifiers=[self.SERIAL, self.IMEI, None, ''])
+
+    def test_a_full_imei_of_any_device_is_private(self):
         for text in ('IMEI 356938035643809', 'imei: 35 693803 564380 9', '35-693803-564380-9',
-                     f'serie {serial}', f'Serie: {serial.lower()}', 'MEID 35693803564380'):
+                     'MEID 35693803564380', 'IMEISV 35-209900-176148-23', 'S/ 12345678901234',
+                     'Otro equipo: 35 209900 176148 1'):
             with self.subTest(text=text):
-                self.assertTrue(private_identifier_in(text, identifiers=[serial]))
+                self.assertTrue(private_identifier_in(text), text)
+
+    def test_separators_invisible_characters_and_full_width_digits_do_not_hide_it(self):
+        for text in ('35,693803,564380,9', '35|693803|564380|9', '35:693803_564380.9', '3569380\u200b35643809',
+                     '35\u00a0693803\u00a0564380\u00a09', '35693803\n5643809', '３５６９３８０３５６４３８０９',
+                     '35 - 693803 - 564380 - 9'.replace(' - ', '- ')):
+            with self.subTest(text=repr(text)):
+                self.assertTrue(private_identifier_in(text), repr(text))
+
+    def test_a_part_of_the_devices_own_imei_or_serial_is_private(self):
+        for text in ('IMEI parcial 3569380356438', 'termina en 35643809', 'código 5643809',
+                     'serie F2LXK0', 'Serie: f2lx-k0ab', 'etiqueta ABCD12', 'F2LX\u200bK0ABCD12',
+                     'IMEI 3569 3803 5643 809'):
+            with self.subTest(text=repr(text)):
+                self.assertTrue(self.private(text), repr(text))
+
+    def test_ordinary_text_lists_prices_dates_and_phones_are_not(self):
         for text in ('', 'Cargador 20 W y caja original', 'Rayón de 2 mm en la esquina', 'Batería al 87 %',
                      'Garantía 90 días, boleta 0001-000123', 'Últimos dígitos •••• 3809', 'Modelo A2633',
-                     'Teléfono +51 999 888 777'):
+                     'Teléfono +51 999 888 777', 'Precios: 1899 2099 2299 2499', '64 128 256 512 1024',
+                     'Del 01/12/2026 al 31/12/2026', '01/12/2026-31/12/2026', 'Tel. 999 888 777, 999 888 776',
+                     'IMEI termina en 3809', 'Funda F2L negra'):
             with self.subTest(text=text):
-                self.assertFalse(private_identifier_in(text, identifiers=[serial, None, '']))
+                self.assertFalse(self.private(text), text)
 
     def test_a_short_serial_is_not_searched_inside_ordinary_words(self):
         self.assertFalse(private_identifier_in('Funda azul', identifiers=['AZUL']))
+
+    def test_the_refusal_says_why_without_repeating_the_number(self):
+        from store.unit_privacy import message, private_identifier_reason
+
+        self.assertEqual(private_identifier_reason('IMEI 356938035643809'), 'long_number')
+        self.assertEqual(private_identifier_reason('serie F2LXK0', identifiers=[self.SERIAL]), 'own_identifier')
+        self.assertEqual(private_identifier_reason('Caja y cable'), '')
+        text = message('«Defectos»', 'long_number')
+        self.assertIn('el texto contiene un número largo que parece un IMEI o una serie', text)
+        self.assertNotIn('3569', text)
 
 
 class PrivateTextTest(FlowShop):
@@ -309,3 +343,47 @@ class StaffWalkTest(FlowShop):
             self.assertNotIn(private, text)
         self.assertEqual(card['imei_hint'], f'•••• {unit.imei[-4:]}')
         self.assertEqual(used_units.web_problems(StockUnit.objects.select_related('product').get(pk=unit.pk)), [])
+
+
+class ExistingTextsTest(FlowShop):
+    def test_a_legacy_text_does_not_block_editing_other_fields_and_the_report_lists_it_by_id_only(self):
+        import io as _io
+
+        from django.core.management import call_command
+
+        leak = f'IMEI {self.unit.imei}'
+        StockUnit.objects.filter(pk=self.unit.pk).update(public_notes=leak)       # written before the rule
+        photo_id = self.post_photo(jpeg()).json()['photos'][0]['id']
+        UnitPhoto.objects.filter(pk=photo_id).update(alt_text=leak)
+        # N9: an edit that does not touch the old text is not refused because of it.
+        res = _client(self.staff).patch(f'{UNITS}{self.unit.pk}/', {'public_notes': leak, 'battery_health': 90},
+                                        format='json')
+        self.assertEqual(res.status_code, 200, res.content)
+        res = _client(self.staff).patch(f'{UNITS}{self.unit.pk}/photos/{photo_id}/', {'is_primary': True,
+                                        'alt_text': leak}, format='json')
+        self.assertEqual(res.status_code, 200, res.content)
+        # Changing it to another private text is refused.
+        res = _client(self.staff).patch(f'{UNITS}{self.unit.pk}/', {'public_notes': leak + ' bis'}, format='json')
+        self.assertEqual((res.status_code, res.json()['code']), (400, PRIVATE_IDENTIFIER))
+
+        out = _io.StringIO()
+        call_command('check_unit_public_texts', '--company', self.company.slug, '--json', stdout=out)
+        report = json.loads(out.getvalue())
+        self.assertEqual(report['company'], self.company.slug)
+        self.assertEqual(report['units'], [{'id': self.unit.pk, 'fields': ['public_notes']}])
+        self.assertEqual(report['photos'], [{'id': photo_id, 'unit_id': self.unit.pk, 'fields': ['alt_text']}])
+        self.assertEqual((report['units_count'], report['photos_count']), (1, 1))
+        self.assertNotIn(self.unit.imei, out.getvalue())
+        text = _io.StringIO()
+        call_command('check_unit_public_texts', '--company', self.company.slug, stdout=text)
+        self.assertIn(str(self.unit.pk), text.getvalue())
+        self.assertNotIn(self.unit.imei, text.getvalue())
+        # Read-only: nothing changed.
+        self.assertEqual(StockUnit.objects.get(pk=self.unit.pk).public_notes, leak)
+
+    def test_an_unknown_company_is_an_error(self):
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+
+        with self.assertRaises(CommandError):
+            call_command('check_unit_public_texts', '--company', 'no-existe')
