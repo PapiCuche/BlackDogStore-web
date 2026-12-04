@@ -7,7 +7,8 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
 
 **Ops**
 - «GO despliegue c1f7664 prod-02»: despliegue 04:09–04:12 (Lima) `D_DONE fails=0`; migraciones 0200 y 0201; R18POST
-  `fails=0`. SUNAT C3b, G5 y G6-1 en producción con SUNAT producción y G6 apagados.
+  `fails=0`. SUNAT C3b (#476), G5 (#467) y G6-1 (#478), más #482 (prueba), en producción con SUNAT producción y G6
+  apagados.
 
 ## 2026-12-04 — Docs: auditoría de seminuevos (USED-DEVICES-FLOW)
 

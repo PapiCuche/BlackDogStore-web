@@ -3,10 +3,13 @@
 ## PRODUCCIÓN (prod-02) — R18 `c1f76641` desde 2026-12-04 04:10:34 (Lima, cambio de imágenes; despliegue terminado 04:12:40), esquema `0201_fiscal_credential`; sana
 Imágenes `rc-c1f7664` (backend `sha256:91dfe84e…`, frontend `sha256:34e0810d…`). Vuelta atrás sólo de código preparada
 hacia R17 `d9500293` (`release-d950029`) con `backups/release-r18/rollback_r18_driver.sh` (reintenta si el candado está
-ocupado; para el backend de R18, desmarca con `fiscal_submission_unknown --unmark --apply` y arranca R17; el esquema
-queda en 0201, que R17 lee sin problema — ensayado). La vuelta atrás de esquema 0201→0199 (`rollback_r18_schema.sh`)
-necesita su propio GO («GO vuelta atrás esquema 0201 prod-02», propuesto) y se niega mientras haya credenciales con
-secretos, CDR descartados o tickets impresos. Kit `backups/release-r18/`, `RUNBOOK-r18-prod02.md`.
+ocupado; detiene el backend de R18, desmarca con `fiscal_submission_unknown --unmark --apply` y arranca R17; el esquema
+queda en 0201, que R17 lee sin problema — ensayado). Fuera de un fallo del despliegue, esa vuelta atrás de código
+necesita su propio GO («GO vuelta atrás R18 a d950029 prod-02», nombre del RUNBOOK). La vuelta atrás de esquema
+0201→0199 (`rollback_r18_schema.sh`) sólo corre con R17 ya en marcha (después de la de código), necesita su propio GO
+(«GO vuelta atrás esquema 0201 prod-02») y se niega mientras haya credenciales con secretos, CDR descartados, tickets
+impresos de cotizaciones o de parte de pago (incluidos los cancelados: casi seguro en producción) o filas de historial
+de credenciales sin `R18_SCHEMA_DROP_ACK=drop-fiscal-g5-g6`. Kit `backups/release-r18/`, `RUNBOOK-r18-prod02.md`.
 
 ## R18 DESPLEGADA (2026-12-04) — «GO despliegue c1f7664 prod-02»
 Candidata `c1f7664140115b6b2bc975939fa366e1098165cf`: SUNAT C3b (#476, ambiente explícito y guardas BETA↔PRODUCCIÓN),
@@ -18,12 +21,12 @@ G5 (#467, migración `0200_fiscal_submission_unknown`, envíos inciertos y códi
 | Paso | Fecha y hora (Lima) | Resultado |
 |---|---|---|
 | Compilación `rc-c1f7664` | 2026-12-04 00:02–00:04 | Bajo el candado; ids fijados con `pin_r18.sh --from-docker`; kit revisado por un revisor independiente (5 hallazgos importantes corregidos) |
-| Ensayo 1 | 00:04–00:43 | `fails=3`, todos del kit (aviso W001 de migraciones pendientes antes de migrar; la sonda R14 vende en la caja de la copia; la vuelta atrás borra la tabla de credenciales a propósito). Guardado en `release-r18-try1/` |
+| Ensayo 1 | 00:04–00:43 | `fails=3`, todos del kit (aviso W001 de migraciones pendientes antes de migrar; la sonda R14 SCAN-REAL registra una venta en la empresa propia de la copia; la vuelta atrás borra la tabla de credenciales a propósito). Guardado en `release-r18-try1/` |
 | Ensayo 2 | 00:48–01:26 | `R18_REHEARSAL_DONE fails=0`: migración 0199→0201 en 9,7 s; chequeo limpio después; R17 lee 0200 y 0201; vuelta atrás de esquema 7,1 s con sus negativas; 47 sondas R18 y R14–R17 OK; ninguna empresa real tocada |
 | Preflights (sólo lectura) | 01:27–01:29 | `PREFLIGHT OK` (plan exactamente 0200, 0201; sin RUC duplicados), `ROLLBACK PREFLIGHT OK`, esquema «nada que hacer» |
 | Despliegue | lanzado 04:09:13; migración 15 s al primer intento; cambio 04:10:34; fin 04:12:40 | `D_DONE fails=0`, `D_END rc=0`. Backup previo `backups/db-20261204-040958.sql.gz`. `fiscal_submission_unknown --mark`: 0. Postura fiscal igual (interruptores apagados, consola BETA desactivada); 0 credenciales y 0 permisos de credenciales concedidos; Kardex, IMEI #22/#23 y notas sin cambios; `VERDICT edges unchanged (routing, caddy, crm, crontab)`; 0 errores. Log `backups/d-r18-go.log` |
 | R18POST | 04:13–04:20 y 04:28–04:34 | Primer intento `fails=1`: la sonda G5 dejaba stock sintético sin Kardex en la tienda de prueba (sólo en la copia; el Kardex real salió limpio). Sonda corregida (MANIFEST `11b204a1…`); segundo intento `R18POST_DONE fails=0`, «PRODUCTION UNCHANGED: yes». Logs en `backups/release-r18/` (`r18post-try1/` el primero) |
-| Diagnóstico SUNAT (sólo lectura) | 04:21 | `backups/sunat-activation/diag-20261204-r18.log`: una empresa emisora con su RUC; certificado válido hasta 26/10/2029; 0 documentos; producción NO-GO sólo por el interruptor apagado y la falta de series de producción (tampoco hay series BETA). El kit de activación sigue fijado a R16: hay que readaptarlo a R18 antes de usarlo |
+| Diagnóstico SUNAT (sólo lectura) | 04:21 (entre los dos intentos de R18POST) | `backups/sunat-activation/diag-20261204-r18.log`: una empresa emisora con su RUC; certificado válido hasta 26/10/2029; 0 documentos; producción NO-GO sólo por el interruptor apagado y la falta de series de producción (tampoco hay series BETA). El kit de activación sigue fijado a R16: hay que readaptarlo a R18 antes de usarlo |
 
 ## R17 (2026-12-03 → 2026-12-04) — «GO despliegue d950029 prod-02»; ahora destino de la vuelta atrás de R18
 Candidata `d9500293b051f07ff84b5a478de9903b01ab07bf` (parte de pago fases 5c, 6, 7 y 8; #469, #471–#474). Sin
@@ -64,9 +67,10 @@ usó sólo después de comprobar todas esas condiciones.
 ## SUNAT REAL — preparado, NO activado
 > **Estado al 2026-12-04:** R18 está desplegada (ver arriba, diagnóstico del 2026-12-04). Siguen: series de producción
 > (las crea el propietario), evidencia BETA con la imagen de R18 en copia aislada (GO propuesto «GO evidencia BETA R18
-> copia aislada»), borrador de las credenciales propias (P4 pasos 4–9; GO propuesto «GO migración credenciales
-> black-dog-store»), readaptar y revisar el kit de activación a R18, y después los GO de activación e interruptor.
-> Lo que sigue en esta sección es el diagnóstico de R16, como historia. Lista completa de GO separados en «DECISIONES
+> copia aislada»), borrador de las credenciales propias (P4 pasos 6–9; GO propuesto «GO migración credenciales SUNAT
+> black-dog-store», como en el ADR de G6-2), readaptar y revisar el kit de activación a R18, y después los GO de
+> activación e interruptor. El diagnóstico y el «Orden de activación» que siguen son de R16: el orden queda sustituido
+> por esta nota (el paso 3 se hace con la imagen de R18 y antes de la activación va el borrador de credenciales). Lista completa de GO separados en «DECISIONES
 > DEFINITIVAS DEL PROPIETARIO».
 
 Diagnóstico de sólo lectura tras R16 (`backups/sunat-activation/fiscal_diag_ro.sh`, log `diag-20261129.log`):
@@ -79,7 +83,7 @@ Diagnóstico de sólo lectura tras R16 (`backups/sunat-activation/fiscal_diag_ro
 
 Lo que el sistema no puede comprobar y atestigua el propietario: alta como emisor electrónico (SEE-Del contribuyente),
 usuario SOL secundario con perfil de envío, certificado registrado en SOL, acta del contador, procedimiento de
-contingencia y persona y hora para el Resumen Diario manual (hasta C3b).
+contingencia y persona y hora para el Resumen Diario manual (hasta el envío programado, «SUNAT C3b, siguientes»).
 
 Orden de activación (`docs/sunat-estado-2026-11.md` §6.1; kit `backups/sunat-activation/`, preparado y revisado por un
 agente revisor distinto del autor; sin uso todavía):
@@ -103,7 +107,7 @@ agente revisor distinto del autor; sin uso todavía):
 
 Nada de esto se hace sin su GO. No se crean ventas ficticias ni comprobantes de prueba en producción.
 
-## STOCK REAL — kit R17 ENSAYADO · faltan los archivos del propietario, la aprobación del informe y «GO carga stock real prod-02»
+## STOCK REAL — kit R17 OBSOLETO (producción ya es R18): readaptar a R18 y reensayar · después archivos, aprobación y «GO carga stock real prod-02»
 Kit `backups/stockreal-preview-r17/` (acepta sólo R17 `d9500293`), ensayado el 2026-12-03 16:27–16:30 con archivos
 sintéticos: `VALIDATE_DONE mismatches=0`, producción sin cambios. **R18 ya está desplegada (2026-12-04):** el kit R17
 hay que readaptarlo a R18 y reensayarlo antes de cualquier carga. Desde #486 (fusionado, sin desplegar), una fila cuyo
@@ -126,10 +130,10 @@ entregado al propietario el 2026-12-04 (fuera del repositorio).
   - **#483 SUNAT 1033 revisión administrativa** (`0e0821dc`, migración `0202_fiscal_administrative_review`,
     recrear Caddy en su release): registro sólo-añadir del MASTER con evidencia del contador; nunca cambia el estado
     fiscal ni quita el NO-GO; historial completo sólo MASTER, resumen para `sales.fiscal.view` (decisiones P1–P4 del
-    2026-12-04).
+    2026-12-03).
   - **#486 seminuevos** (`a91951cf`, sin migraciones) y su auditoría #487: textos públicos sin IMEI/serie, fotos desde
     el móvil; decisiones D-USED-1..6 abiertas.
-  - **#484 inventario de fotos** y **#485 catálogo por color** (`2b5f7fff`): comando/SQL de sólo lectura; chips con la
+  - **#484 inventario de fotos** (`2b5f7fff`) y **#485 catálogo por color** (`49edb43a`): comando/SQL de sólo lectura; chips con la
     regla del servidor; deslizar la foto.
   - **#479 ADR G6-2** (sólo diseño; Q1–Q16 abiertas).
 - **En revisión:** #489 (bloqueo de portadas sin licencia en todas las superficies; cierra también el truco de una
@@ -137,15 +141,14 @@ entregado al propietario el 2026-12-04 (fuera del repositorio).
   #489 dejan de verse las 127 portadas externas actuales (cdn de Apple, images.openai.com, otros) hasta sustituirlas por
   fotos autorizadas.
 - **SUNAT C3b, siguientes:** envío programado de facturas y Resumen Diario con alertas; `AddressTypeCode`
-  (migración); releer las reglas de validación de SUNAT (xlsx); contrato de integración de la app móvil (después de
-  fusionar el backend).
+  (migración); releer las reglas de validación de SUNAT (xlsx); contrato de integración de la app móvil (backend ya fusionado y desplegado con R18; pendiente).
 - **Cron horario `expire_trade_in_quotes`:** necesita su propio GO (`docs/despliegue-produccion.md` §6.1.3f).
 
 ## DECISIONES FISCALES DEL PROPIETARIO (2026-11-30) — C3b y plan R18
 - **D1:** «Emitir» sobre un pedido pagado muestra empresa, RUC, ambiente, tipo de documento, serie y estado de
   habilitación, y exige confirmar el ambiente; en PRODUCCIÓN, confirmación expresa de emisión real; en BETA, aviso de
   que no tiene validez tributaria. El servidor vuelve a verificar dentro de la operación (409 de C3b); nunca un cambio
-  silencioso de ambiente. En curso sobre #476.
+  silencioso de ambiente. Implementado en #476 (desplegado con R18, 2026-12-04).
 - **D2:** G6 (identidad y credenciales fiscales por empresa) es prioridad de R18: SOL, certificado, proveedor y series
   por empresa, secretos cifrados, permisos, auditoría, rotación, errores sin datos sensibles. Sin migrar credenciales
   reales automáticamente; el mecanismo actual se conserva hasta verificar la migración. Si necesita migraciones, van en
@@ -169,7 +172,8 @@ entregado al propietario el 2026-12-04 (fuera del repositorio).
   responsables; el historial nunca guarda valores secretos recuperables. Validar exhaustivamente la versión nueva
   antes de rotar. Recuperación sólo por backup cifrado de acceso restringido,
   sin restauración automática ni secretos en la aplicación.
-- **P4 Migración de Black Dog Store:** no ahora. Orden: (1) desplegar R17; (2) integrar y ensayar R18 con G6-1;
+- **P4 Migración de Black Dog Store:** no ahora. Cumplidos (1)–(3) el 2026-12-04; el diagnóstico de sólo lectura de las 04:21
+  cubre parte de (5). Orden: (1) desplegar R17; (2) integrar y ensayar R18 con G6-1;
   (3) desplegar R18 con el interruptor nuevo apagado; (4) comprobar el flujo fiscal anterior; (5) diagnóstico de
   credenciales y entorno; (6) preparar la migración de las credenciales actuales a un borrador de Black Dog Store (con su GO de migración de
   secretos); (7) validar ese
@@ -199,11 +203,12 @@ entregado al propietario el 2026-12-04 (fuera del repositorio).
   G6 en navegador de escritorio y móvil. Nunca con credenciales reales fuera de un procedimiento autorizado.
 - **Orden:** R17 congelada en `d9500293` → volver a verificar ensayo y producción → GO de despliegue (sin GO no se
   despliega) → R17POST → #476, #467 y #478 → migraciones 0200/0201 sin ramas divergentes → pruebas, revisión y CI → candidata R18 con SHA, imágenes, backup, ensayo y vuelta atrás → GO de
-  despliegue R18 → después, activación controlada de credenciales propias y SUNAT real.
+  despliegue R18 → después, activación controlada de credenciales propias y SUNAT real. Cumplido hasta el despliegue de
+  R18 (2026-12-04).
 - **GO separados**, ninguno sustituye a otro: despliegue; migración de secretos; interruptor G6; activación SUNAT
   producción; interruptor productivo SUNAT; emisión de comprobantes reales.
 
-## PREGUNTAS ABIERTAS PARA EL PROPIETARIO (ninguna bloquea R18)
+## PREGUNTAS ABIERTAS PARA EL PROPIETARIO (ninguna bloqueó R18)
 - C3b (#476): la confirmación expresa en PRODUCCIÓN (decidida para toda emisión nueva) se aplica en caja y
   conversión de cotización con una casilla que deja «Cobrar» desactivado hasta marcarla, igual que en «Emitir».
   ¿Basta esa forma (casilla), o se prefiere escribir un texto como en la consola?

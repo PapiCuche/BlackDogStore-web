@@ -9,8 +9,9 @@ documentación real, sin reemplazar su historial.
 - Ensayo 2 sin fallos (00:48–01:26) y preflights OK (01:27–01:29). Despliegue 04:09:13–04:12:40: `D_DONE fails=0`;
   backup previo `backups/db-20261204-040958.sql.gz`; esquema `0201_fiscal_credential`; `fiscal_submission_unknown --mark`: 0.
 - SUNAT sigue apagado: interruptores apagados, consola BETA desactivada, 0 credenciales por empresa, 0 permisos
-  concedidos. R18POST `fails=0` (segundo intento, tras corregir una sonda que escribía stock sin Kardex en la copia).
-- Vuelta atrás sólo de código hacia R17 preparada (`rollback_r18_driver.sh`); la de esquema necesita su propio GO.
+  de credenciales concedidos. R18POST `fails=0` (segundo intento, tras corregir una sonda que escribía stock sin Kardex en la copia).
+- Vuelta atrás sólo de código hacia R17 preparada (`rollback_r18_driver.sh`); fuera de un fallo del despliegue
+  necesita su propio GO («GO vuelta atrás R18 a d950029 prod-02»); la de esquema, el suyo.
 
 ## 2026-12-04 — USED-DEVICES-FLOW: seminuevos · #486 fusionado en `master` (`a91951cf`) · SIN DESPLEGAR
 
