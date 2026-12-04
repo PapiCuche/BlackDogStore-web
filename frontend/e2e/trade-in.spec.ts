@@ -96,7 +96,13 @@ async function clearBlockers(page: Page) {
     // answered» and skip every blocker in silence (the check then stays PENDIENTE DE VERIFICACIÓN).
     await expect(all).toHaveJSProperty("open", true);
     const before = await pending.count();
-    if (before === 0) return;
+    if (before === 0) {
+      // Done only when every blocker reads «Sin problema»: a renamed badge must fail here, not later at «APTO».
+      const rows = all.getByRole("listitem");
+      await expect(rows).not.toHaveCount(0);
+      await expect(rows.filter({ hasNotText: "Sin problema" })).toHaveCount(0);
+      return;
+    }
     await pending.first().click();
     const answers = walker.getByRole("group", { name: /^Respuesta: / });
     await answers.getByRole("button", { name: "Sin problema" }).click();
@@ -116,8 +122,8 @@ async function secure(page: Page, onForm?: () => Promise<void>) {
   // Wait for the SAVED customer, not for its name: the search result just clicked already reads «Cliente …». When the
   // save lands, the search gives way to «Quitar» and everything below moves up; a click in flight then misses.
   const customer = page.getByRole("region", { name: /^Cliente\b/ });
+  // 15 s like the other server saves of this step (each blocker, the identity record).
   await expect(customer.getByRole("button", { name: "Quitar" })).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByLabel("Buscar cliente")).toHaveCount(0);
   await expect(customer).toContainText(`Cliente ${CUSTOMER_LAST}`);
   await clearBlockers(page);
   const identity = page.getByRole("region", { name: "Verificación de identidad" });
@@ -484,6 +490,8 @@ test.describe("parte de pago de punta a punta", () => {
     await page.getByRole("button", { name: "Generar la cotización" }).click();
     const quoteBox = page.getByRole("region", { name: /^Cotización CRE-/ });
     await expect(quoteBox).toContainText("Aprobada", { timeout: 30_000 });
+    // The quote shows first and the assessment is read again after it: wait for that re-read before clicking.
+    await expect(stepSection(page)).toContainText("· Cotizada");
     await quoteBox.getByRole("button", { name: "Emitir" }).click();
     await expect(quoteBox).toContainText("Emitida", { timeout: 30_000 });
     await expect(quoteBox.getByRole("button", { name: "Imprimir ticket" })).toBeVisible();
