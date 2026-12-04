@@ -37,6 +37,15 @@ export type AdministrativeReview = {
   evidence: AdministrativeReviewEvidence[];
 };
 
+/** Lo que ve quien tiene `sales.fiscal.view`: si se revisó, cuándo y con qué resultado. Nada más (P3). */
+export type AdministrativeReviewSummary = {
+  reviewed: boolean;
+  last_reviewed_at: string | null;
+  last_outcome: AdministrativeReviewOutcome | "";
+  last_outcome_label: string;
+  text: string;
+};
+
 export type AdministrativeReviewList = {
   identifier: string;
   /** Algún envío recibió 1033 y el comprobante sigue sin veredicto. */
@@ -45,9 +54,11 @@ export type AdministrativeReviewList = {
   can_record: boolean;
   can_download_evidence: boolean;
   notice: string;
-  outcomes: { value: AdministrativeReviewOutcome; label: string }[];
-  /** La más reciente primero. */
-  reviews: AdministrativeReview[];
+  summary: AdministrativeReviewSummary;
+  /** Sólo el MASTER: el servidor no los manda a nadie más. */
+  outcomes?: { value: AdministrativeReviewOutcome; label: string }[];
+  /** Sólo el MASTER. La más reciente primero. */
+  reviews?: AdministrativeReview[];
 };
 
 export type AdministrativeReviewInput = {

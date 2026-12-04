@@ -1,7 +1,8 @@
 """
 SUNAT 1033 — the administrative review, over HTTP (docs/adr-fiscal-1033-review.md).
 
-    GET  /api/admin/fiscal-documents/{pk}/administrative-reviews/                       history (sales.fiscal.view)
+    GET  /api/admin/fiscal-documents/{pk}/administrative-reviews/                       summary (sales.fiscal.view);
+                                                                                        full history: MASTER only
     POST /api/admin/fiscal-documents/{pk}/administrative-reviews/                       record one (MASTER only)
     GET  /api/admin/fiscal-documents/{pk}/administrative-reviews/evidence/{id}/         one evidence (MASTER only)
 
@@ -14,7 +15,10 @@ Nothing here changes the document, sends it or frees its number: see `fiscal_rev
 """
 from __future__ import annotations
 
-from django.http import FileResponse
+import hashlib
+import logging
+
+from django.http import HttpResponse
 from rest_framework import permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -25,6 +29,8 @@ from .fiscal_views import CAP_FISCAL_VIEW, _fiscal_document
 from .models import AdminAuditLog, FiscalAdministrativeReviewEvidence
 from .tenancy import is_platform_admin
 from .throttles import FiscalIssueThrottle, FiscalReadThrottle
+
+logger = logging.getLogger(__name__)
 
 #: Fields the refusal audit may name (never their values).
 _FIELDS = ('confirm', 'outcome', 'accountant_name', 'accountant_registration', 'portal_result', 'notes', 'corrects',
@@ -57,16 +63,21 @@ class AdminFiscalDocumentReviewView(APIView):
             return error
         reason, _sentence = svc.eligibility_problem(document)
         master = is_platform_admin(request.user)
-        return Response({
+        payload = {
             'identifier': document.document_id,
             'applies': not reason,
             'can_record': master and not reason,
             'can_download_evidence': master,
             'notice': svc.NOTICE,
-            'outcomes': [{'value': value, 'label': label}
-                         for value, label in svc.FiscalAdministrativeReview.OUTCOME_CHOICES],
-            'reviews': [svc.describe(review) for review in svc.reviews_of(document)],
-        })
+            'summary': svc.summary(document),
+        }
+        if master:
+            # P3: the full history (accountant, notes, portal text, evidence, corrections, reviewer) is the MASTER's
+            # alone. Anybody else gets the summary above, decided HERE, not by what the screen hides.
+            payload['outcomes'] = [{'value': value, 'label': label}
+                                   for value, label in svc.FiscalAdministrativeReview.OUTCOME_CHOICES]
+            payload['reviews'] = [svc.describe(review) for review in svc.reviews_of(document)]
+        return Response(payload)
 
     def post(self, request, pk):
         document, error = _fiscal_document(request, pk, CAP_FISCAL_VIEW)
@@ -118,9 +129,24 @@ class AdminFiscalDocumentReviewEvidenceView(APIView):
         if evidence is None:
             return Response({'detail': 'No se encontró la evidencia.'}, status=status.HTTP_404_NOT_FOUND)
         try:
-            stream = storage.open_stream(evidence.storage_key)
+            with storage.open_stream(evidence.storage_key) as stream:
+                content = stream.read(evidence.byte_size + 1)
         except storage.EvidenceStorageError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        # P4: the file is served only if it is still the one recorded (its SHA-256, kept on the row).
+        found = hashlib.sha256(content).hexdigest()
+        if found != evidence.sha256:
+            logger.error('Evidencia %s de la revisión %s no coincide con su huella guardada.',
+                         evidence.pk, evidence.review_id)
+            AdminAuditLog.log(
+                actor=request.user, action='fiscal_1033_review_evidence_integrity_failed',
+                target_type='fiscal_document', target_id=document.pk,
+                metadata={'identifier': document.document_id, 'review_id': evidence.review_id,
+                          'evidence_id': evidence.pk, 'expected_sha256': evidence.sha256, 'found_sha256': found},
+                request=request, company=document.company)
+            return Response({'detail': 'La evidencia guardada no coincide con su huella: no se entrega. '
+                                       'Avise al responsable para restaurarla desde la copia protegida.'},
+                            status=status.HTTP_409_CONFLICT)
         AdminAuditLog.log(
             actor=request.user, action='fiscal_1033_review_evidence_downloaded', target_type='fiscal_document',
             target_id=document.pk,
@@ -130,7 +156,8 @@ class AdminFiscalDocumentReviewEvidenceView(APIView):
         name = (f'revision-1033-{document.document_id}-{evidence.review.sequence}-{evidence.pk}.'
                 f'{svc.EXTENSION.get(evidence.mime_type, "bin")}')
         # Always an attachment, never rendered inline by the browser; private, never cached.
-        response = FileResponse(stream, content_type=evidence.mime_type, as_attachment=True, filename=name)
+        response = HttpResponse(content, content_type=evidence.mime_type)
+        response['Content-Disposition'] = f'attachment; filename="{name}"'
         response['Cache-Control'] = 'private, max-age=0, no-store'
         response['Pragma'] = 'no-cache'
         response['X-Content-Type-Options'] = 'nosniff'

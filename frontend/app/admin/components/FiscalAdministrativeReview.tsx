@@ -74,7 +74,8 @@ export function FiscalAdministrativeReview({ document }: Props) {
       try {
         const found = await fetchAdministrativeReviews(document.id);
         if (cancelled) return;
-        if (!Array.isArray(found?.reviews) || !Array.isArray(found?.outcomes)) {
+        if (typeof found?.summary?.text !== "string"
+          || (found.reviews !== undefined && !Array.isArray(found.reviews))) {
           throw new Error("No se pudo leer la revisión administrativa.");
         }
         setListing(found);
@@ -149,7 +150,12 @@ export function FiscalAdministrativeReview({ document }: Props) {
       {saved ? <p role="status" className="mt-2 text-sm text-foreground">{saved}</p> : null}
       {error && !open ? <p role="alert" className="mt-2 text-sm text-danger">{error}</p> : null}
 
-      {listing && listing.reviews.length ? (
+      {/* P3: whoever is not the MASTER receives only the summary; the server never sends them the history. */}
+      {listing && !listing.reviews ? (
+        <p className="mt-2 text-sm font-medium text-foreground" data-testid="fiscal-review-summary">{listing.summary.text}</p>
+      ) : null}
+
+      {listing?.reviews?.length ? (
         <ol className="mt-3 space-y-3">
           {listing.reviews.map((review) => (
             <li key={review.id} className="rounded-lg border border-bd-border bg-surface px-3 py-2">
@@ -200,7 +206,7 @@ export function FiscalAdministrativeReview({ document }: Props) {
             </li>
           ))}
         </ol>
-      ) : listing ? (
+      ) : listing?.reviews ? (
         <p className="mt-2 text-sm text-muted">Todavía no hay revisiones administrativas de este comprobante.</p>
       ) : null}
 
@@ -220,7 +226,7 @@ export function FiscalAdministrativeReview({ document }: Props) {
           <fieldset aria-describedby={described("outcome")}>
             <legend className={LABEL}>Resultado de la verificación</legend>
             <div className="space-y-1">
-              {listing.outcomes.map((option) => (
+              {(listing.outcomes ?? []).map((option) => (
                 <label key={option.value} className="flex items-start gap-2 text-sm text-foreground">
                   <input type="radio" name={`${id}-outcome`} value={option.value} className="mt-1"
                     checked={form.outcome === option.value} onChange={update("outcome")} />
@@ -258,7 +264,7 @@ export function FiscalAdministrativeReview({ document }: Props) {
               onChange={update("notes")} aria-describedby={described("notes")} />
             {fieldError("notes")}
           </div>
-          {listing.reviews.length ? (
+          {listing.reviews?.length ? (
             <div>
               <label htmlFor={`${id}-corrects`} className={LABEL}>Corrige a</label>
               <select id={`${id}-corrects`} className={FIELD} value={form.corrects} onChange={update("corrects")}

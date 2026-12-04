@@ -26,9 +26,19 @@ const listing = (over: object = {}) => ({
     { value: 'same_document', label: 'SUNAT tiene este mismo comprobante' },
     { value: 'inconclusive', label: 'No concluyente' },
   ],
+  summary: { reviewed: true, last_reviewed_at: '2026-12-03T15:00:00Z', last_outcome: 'inconclusive',
+    last_outcome_label: 'No concluyente', text: '1033 — revisión administrativa registrada el 03/12/2026: No concluyente' },
   reviews: [review],
   ...over,
 });
+
+/** What the server sends to anybody who is not the MASTER (P3): no history, no outcomes, no evidence. */
+const summaryOnly = (over: object = {}) => {
+  const full: Record<string, unknown> = listing({ can_record: false, can_download_evidence: false });
+  delete full.reviews;
+  delete full.outcomes;
+  return { ...full, ...over };
+};
 
 function fill() {
   fireEvent.click(screen.getByLabelText('SUNAT tiene otro comprobante con este número'));
@@ -46,16 +56,34 @@ it('shows nothing when SUNAT never answered 1033', () => {
   expect(fetchWithAuth).not.toHaveBeenCalled();
 });
 
-it('shows the history and says it is not a fiscal verdict', async () => {
-  jest.mocked(fetchWithAuth).mockResolvedValue(ok(listing({ can_record: false, can_download_evidence: false })));
+it('a fiscal viewer sees only the summary of the incident, never the history', async () => {
+  jest.mocked(fetchWithAuth).mockResolvedValue(ok(summaryOnly()));
   render(<FiscalAdministrativeReview document={document} />);
-  expect(await screen.findByText('No concluyente')).toBeInTheDocument();
+  expect(await screen.findByTestId('fiscal-review-summary'))
+    .toHaveTextContent('1033 — revisión administrativa registrada el 03/12/2026: No concluyente');
   expect(screen.getByText(/no es una aceptación ni un rechazo ante SUNAT/)).toBeInTheDocument();
-  expect(screen.getByText(/CPC Ana Pérez/)).toBeInTheDocument();
-  expect(screen.getByText('La consulta de validez no responde.')).toBeInTheDocument();
-  // Not the MASTER: no action and no evidence download.
+  expect(screen.queryByText(/CPC Ana Pérez/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/Revisión 1/)).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Registrar revisión administrativa (1033)' })).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /Descargar evidencia/ })).not.toBeInTheDocument();
+});
+
+it('a fiscal viewer of an unreviewed incident reads that it was not reviewed', async () => {
+  jest.mocked(fetchWithAuth).mockResolvedValue(ok(summaryOnly({
+    summary: { reviewed: false, last_reviewed_at: null, last_outcome: '', last_outcome_label: '',
+      text: '1033 — sin revisión administrativa' },
+  })));
+  render(<FiscalAdministrativeReview document={document} />);
+  expect(await screen.findByTestId('fiscal-review-summary')).toHaveTextContent('1033 — sin revisión administrativa');
+});
+
+it('the MASTER sees the full history', async () => {
+  jest.mocked(fetchWithAuth).mockResolvedValue(ok(listing({ can_record: false })));
+  render(<FiscalAdministrativeReview document={document} />);
+  expect(await screen.findByText('No concluyente')).toBeInTheDocument();
+  expect(screen.getByText(/CPC Ana Pérez/)).toBeInTheDocument();
+  expect(screen.getByText('La consulta de validez no responde.')).toBeInTheDocument();
+  expect(screen.queryByTestId('fiscal-review-summary')).not.toBeInTheDocument();
 });
 
 it('offers the action to the MASTER only when the server says so', async () => {
@@ -126,6 +154,7 @@ it('shows the server refusal and keeps the form', async () => {
 
 it('a document already settled shows its history without the action', async () => {
   jest.mocked(fetchWithAuth).mockResolvedValue(ok(listing({ applies: false, can_record: false })));
+  // The MASTER, after a CDR that proved our content settled the document.
   render(<FiscalAdministrativeReview document={document} />);
   expect(await screen.findByText('No concluyente')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Registrar revisión administrativa (1033)' })).not.toBeInTheDocument();

@@ -229,6 +229,25 @@ def describe(review: FiscalAdministrativeReview) -> dict:
     }
 
 
+def summary(document: FiscalDocument) -> dict:
+    """
+    What a fiscal viewer may read (owner decision P3): whether the incident was reviewed, when and with what result.
+    No accountant, no notes, no portal text, no evidence, no reviewer, no corrections.
+    """
+    from django.utils import timezone
+
+    latest = (FiscalAdministrativeReview.objects.filter(company_id=document.company_id, document=document)
+              .order_by('-sequence').only('outcome', 'created_at').first())
+    if latest is None:
+        return {'reviewed': False, 'last_reviewed_at': None, 'last_outcome': '', 'last_outcome_label': '',
+                'text': '1033 — sin revisión administrativa'}
+    label = latest.get_outcome_display()
+    return {'reviewed': True, 'last_reviewed_at': latest.created_at, 'last_outcome': latest.outcome,
+            'last_outcome_label': label,
+            'text': f'1033 — revisión administrativa registrada el '
+                    f'{timezone.localtime(latest.created_at):%d/%m/%Y}: {label}'}
+
+
 def latest_reviews(document_ids) -> dict[int, FiscalAdministrativeReview]:
     """The latest review of each document, for the preflight. Informational only."""
     latest: dict[int, FiscalAdministrativeReview] = {}

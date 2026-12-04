@@ -178,20 +178,76 @@ class OnlyTheMasterRecordsTest(_Base):
         response = self.client_for(nobody).get(f'/api/admin/fiscal-documents/{document.pk}/administrative-reviews/')
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
-    def test_the_history_is_readable_by_fiscal_viewers_but_only_the_master_may_record(self):
+    def test_only_the_master_may_record(self):
         document = self.registered_elsewhere()
-        self.record(document)
         viewer = self.client_for(self.issuer).get(
             f'/api/admin/fiscal-documents/{document.pk}/administrative-reviews/')
         self.assertEqual(viewer.status_code, status.HTTP_200_OK, viewer.data)
         self.assertTrue(viewer.data['applies'])
         self.assertFalse(viewer.data['can_record'])
         self.assertFalse(viewer.data['can_download_evidence'])
-        self.assertEqual(len(viewer.data['reviews']), 1)
         self.assertIn('no es una aceptación ni un rechazo', viewer.data['notice'])
         master = self.client_for(self.master).get(self.url(document))
         self.assertTrue(master.data['can_record'])
         self.assertTrue(master.data['can_download_evidence'])
+
+
+class OnlyTheMasterSeesTheHistoryTest(_Base):
+    """
+    Owner decision P3 (2026-12-03): the full history (accountant, notes, portal text, evidence, corrections, who
+    recorded it) is the MASTER's. Whoever holds `sales.fiscal.view` reads a SUMMARY of the incident, enforced by the
+    endpoint, not by the screen.
+    """
+
+    PRIVATE = ('CPC Ana Pérez', 'Matrícula 12345', 'otro importe', 'Se conserva la captura', 'rev1033_master',
+               'reviews', 'accountant', 'sha256', 'corrects', 'storage', '.pdf')
+
+    def test_a_fiscal_viewer_reads_only_the_summary(self):
+        document = self.registered_elsewhere()
+        self.record(document, files=[SimpleUploadedFile('c.pdf', PDF, content_type='application/pdf')])
+        self.record(document, outcome='same_document', corrects=str(FiscalAdministrativeReview.objects.get().pk))
+        response = self.client_for(self.issuer).get(
+            f'/api/admin/fiscal-documents/{document.pk}/administrative-reviews/')
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        self.assertEqual(set(response.data), {'identifier', 'applies', 'can_record', 'can_download_evidence',
+                                              'notice', 'summary'})
+        summary = response.data['summary']
+        self.assertTrue(summary['reviewed'])
+        self.assertEqual(summary['last_outcome'], 'same_document')
+        self.assertIn('1033 — revisión administrativa registrada el', summary['text'])
+        self.assertIn('SUNAT tiene este mismo comprobante', summary['text'])
+        rendered = str(response.data)
+        for private in self.PRIVATE:
+            with self.subTest(private=private):
+                self.assertNotIn(private, rendered)
+
+    def test_without_a_review_the_summary_says_so(self):
+        document = self.registered_elsewhere()
+        summary = self.client_for(self.issuer).get(
+            f'/api/admin/fiscal-documents/{document.pk}/administrative-reviews/').data['summary']
+        self.assertFalse(summary['reviewed'])
+        self.assertEqual(summary['text'], '1033 — sin revisión administrativa')
+
+    def test_the_master_reads_the_full_history_and_the_summary(self):
+        document = self.registered_elsewhere()
+        self.record(document, files=[SimpleUploadedFile('c.pdf', PDF, content_type='application/pdf')])
+        data = self.client_for(self.master).get(self.url(document)).data
+        self.assertEqual(len(data['reviews']), 1)
+        self.assertEqual(data['reviews'][0]['accountant_name'], 'CPC Ana Pérez')
+        self.assertEqual(data['reviews'][0]['reviewed_by'], 'rev1033_master')
+        self.assertEqual(len(data['reviews'][0]['evidence']), 1)
+        self.assertTrue(data['summary']['reviewed'])
+        self.assertEqual(len(data['outcomes']), 3)
+
+    def test_another_companys_viewer_downloads_nothing(self):
+        document = self.registered_elsewhere()
+        self.record(document, files=[SimpleUploadedFile('c.pdf', PDF, content_type='application/pdf')])
+        evidence = FiscalAdministrativeReviewEvidence.objects.get()
+        other = _p3_company('rev1033-otra3', 'Otra empresa 3', tax_id='20100066606', legal_name='OTRA 3 SAC')
+        outsider, _ = _p2d_member(other, 'rev1033_otro3', ['company.view', 'sales.fiscal.view'])
+        response = self.client_for(outsider).get(
+            f'/api/admin/fiscal-documents/{document.pk}/administrative-reviews/evidence/{evidence.pk}/')
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
 
 class TheTypedConfirmationTest(_Base):
@@ -467,7 +523,7 @@ class TheEvidenceIsPrivateTest(_Base):
         self.assertEqual(refused.status_code, status.HTTP_403_FORBIDDEN)
         served = self.client_for(self.master).get(self.url(document, path))
         self.assertEqual(served.status_code, status.HTTP_200_OK)
-        self.assertEqual(b''.join(served.streaming_content), PDF)
+        self.assertEqual(served.content, PDF)
         self.assertEqual(served['Content-Type'], 'application/pdf')
         self.assertIn('attachment;', served['Content-Disposition'])
         self.assertIn(document.document_id, served['Content-Disposition'])
@@ -487,14 +543,112 @@ class TheEvidenceIsPrivateTest(_Base):
     def test_a_failed_save_leaves_no_orphan_in_storage(self):
         import os
 
+        def stored():
+            # The whole shared root: ids repeat between tests, so a path by id could hold an earlier test's file.
+            return {os.path.join(folder, name) for folder, _sub, names in os.walk(_ROOT) for name in names}
+
         document = self.registered_elsewhere()
-        with mock.patch('store.fiscal_review_services._next_sequence', side_effect=RuntimeError('boom')):
+        before = stored()
+        saved = []
+        real_save = __import__('store.evidence_storage', fromlist=['save']).save
+
+        def spy(key, content):
+            saved.append(key)
+            return real_save(key, content)
+
+        with mock.patch('store.fiscal_review_services.storage.save', side_effect=spy), \
+                mock.patch('store.fiscal_review_services._next_sequence', side_effect=RuntimeError('boom')):
             with self.assertRaises(RuntimeError):
                 self.record(document, files=[SimpleUploadedFile('c.pdf', PDF, content_type='application/pdf')])
-        stored = [name for _dir, _sub, names in os.walk(os.path.join(_ROOT, 'companies', str(self.company.pk),
-                                                                     'fiscal', str(document.pk)))
-                  for name in names]
-        self.assertEqual(stored, [])
+        self.assertEqual(len(saved), 1)               # it did reach the storage before failing
+        self.assertEqual(stored(), before)            # and removed what it wrote
+
+
+class TheEvidenceIntegrityTest(_Base):
+    """Owner decision P4: the stored SHA-256 is checked on every download; a file that changed is never served."""
+
+    def test_a_file_changed_in_storage_is_refused_and_audited(self):
+        import os
+
+        document = self.registered_elsewhere()
+        self.record(document, files=[SimpleUploadedFile('c.pdf', PDF, content_type='application/pdf')])
+        evidence = FiscalAdministrativeReviewEvidence.objects.get()
+        with open(os.path.join(_ROOT, evidence.storage_key), 'wb') as handle:
+            handle.write(PDF.replace(b'1.4', b'1.7'))
+        response = self.client_for(self.master).get(self.url(document, f'evidence/{evidence.pk}/'))
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertNotIn(b'%PDF', response.content)
+        failure = AdminAuditLog.objects.get(action='fiscal_1033_review_evidence_integrity_failed')
+        self.assertEqual(failure.company_id, self.company.pk)
+        self.assertEqual(failure.metadata['expected_sha256'], evidence.sha256)
+        self.assertFalse(AdminAuditLog.objects.filter(action='fiscal_1033_review_evidence_downloaded').exists())
+
+
+class NoReviewLiftsTheNoGoTest(_Base):
+    """
+    Owner decision P2: no administrative review removes the NO-GO by itself; fiscal and administrative states stay
+    apart. Only reconciliation with a CDR that proves the content settles the document.
+    """
+
+    def production_1033_levels(self):
+        from store import fiscal_preflight
+
+        return [check.level for check in fiscal_preflight._queue(self.company, 'production', timezone.now())
+                if '1033' in check.detail]
+
+    def test_every_outcome_and_every_correction_keeps_it_no_go(self):
+        from store import fiscal_preflight
+
+        document = self.registered_elsewhere()
+        FiscalDocument.objects.filter(pk=document.pk).update(environment='production')
+        previous = None
+        for outcome in ('inconclusive', 'other_document', 'same_document', 'same_document'):
+            with self.subTest(outcome=outcome):
+                extra = {'corrects': str(previous)} if previous else {}
+                previous = self.record(document, outcome=outcome, **extra).data['review']['id']
+                self.assertEqual(self.production_1033_levels(), [fiscal_preflight.NO_GO])
+                self.assertEqual(FiscalDocument.objects.get(pk=document.pk).status,
+                                 FiscalDocumentStatus.SUBMISSION_UNKNOWN)
+
+    def test_the_level_does_not_read_the_reviews(self):
+        from store import fiscal_preflight
+
+        document = self.registered_elsewhere()
+        FiscalDocument.objects.filter(pk=document.pk).update(environment='production')
+        with mock.patch('store.fiscal_review_services.latest_reviews', return_value={}):
+            without = self.production_1033_levels()
+        self.record(document, outcome='same_document')
+        self.assertEqual(self.production_1033_levels(), without)
+        self.assertEqual(without, [fiscal_preflight.NO_GO])
+
+    def test_only_a_cdr_that_proves_the_content_settles_it(self):
+        from store.test_sunat_submission_unknown import _cdr_with_hash
+
+        document = self.registered_elsewhere()
+        self.record(document, outcome='same_document')
+        outcome = reconcile_fiscal_document(document, _FakeConsultProvider(
+            _cdr_with_hash(document.document_id, document.digest_value)))
+        self.assertEqual(outcome.action, 'reconciled')
+        self.assertTrue(FiscalDocument.objects.get(pk=document.pk).is_accepted)
+
+    def test_no_module_decides_anything_from_a_review(self):
+        """The reviews are read only by their own module, their views, the preflight's text and the models."""
+        import re
+        from pathlib import Path
+
+        store = Path(__file__).resolve().parent
+        allowed = {'models.py', 'fiscal_review_services.py', 'fiscal_review_views.py', 'fiscal_preflight.py',
+                   'urls.py', 'request_limits.py'}
+        pattern = re.compile(r'FiscalAdministrativeReview|administrative_reviews|fiscal_review_services')
+        readers = {path.name for path in store.rglob('*.py')
+                   if 'migrations' not in path.parts and not path.name.startswith('test')
+                   and pattern.search(path.read_text(encoding='utf-8'))}
+        self.assertEqual(readers - allowed, set())
+        preflight = (store / 'fiscal_preflight.py').read_text(encoding='utf-8')
+        # In the preflight the reviews only feed the sentence: the level is decided before they are read.
+        block = preflight[preflight.index('def _registered_elsewhere'):preflight.index('def _consult')]
+        self.assertIn('NO_GO if production else WARN', block)
+        self.assertNotRegex(block, r'if [^\n]*review[^\n]*:\n[^\n]*NO_GO|GO if [^\n]*review')
 
 
 class TheUploadRouteHasItsOwnTierTest(SimpleTestCase):
