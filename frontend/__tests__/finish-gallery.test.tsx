@@ -332,17 +332,24 @@ describe('touch: the swipe never fights a pinch, a cancelled gesture or another 
     expect(thumbs()[0]).toHaveAttribute('aria-pressed', 'true');
   });
 
-  it('after a swipe the chosen thumbnail is scrolled into view, without moving the page', async () => {
-    const scroll = jest.fn();
+  it('after a swipe only the thumbnail strip scrolls, centring the chosen one; the page never moves', async () => {
+    const intoView = jest.fn();
     const original = Element.prototype.scrollIntoView;
-    Element.prototype.scrollIntoView = scroll;
+    Element.prototype.scrollIntoView = intoView;
     try {
       const stage = await renderBlue();
+      const strip = screen.getByRole('group', { name: 'Elegir foto' });
+      const scrollTo = jest.fn();
+      Object.assign(strip, { scrollTo, scrollLeft: 0 });
+      Object.defineProperty(strip, 'clientWidth', { value: 200, configurable: true });
+      strip.getBoundingClientRect = () => ({ left: 10, width: 200 } as DOMRect);
+      thumbs()[1].getBoundingClientRect = () => ({ left: 300, width: 72 } as DOMRect);
       fireEvent.touchStart(stage, { touches: [point(3, 300)] });
       fireEvent.touchEnd(stage, { touches: [], changedTouches: [point(3, 100)] });
       expect(thumbs()[1]).toHaveAttribute('aria-pressed', 'true');
-      expect(scroll).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
-      expect(scroll.mock.contexts.at(-1)).toBe(thumbs()[1]);
+      // 0 + (300 - 10) - (200 - 72) / 2 = 226: the thumbnail in the middle of the strip.
+      expect(scrollTo).toHaveBeenCalledWith({ left: 226, behavior: 'smooth' });
+      expect(intoView).not.toHaveBeenCalled();
     } finally {
       Element.prototype.scrollIntoView = original;
     }
