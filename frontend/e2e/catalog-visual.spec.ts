@@ -476,3 +476,72 @@ test("E · modelo sin stock: «Agotado», nada que comprar e «Imagen pendiente�
   await context.close();
 });
 
+
+// ── F: the model's cover follows the same licence rule (COVER-LICENCE-GATE) ─────────────────────────────────────
+
+test("F · portada del modelo: sólo verificada en lista, tarjetas, vista previa y JSON-LD; la externa nunca", async ({ browser, request }) => {
+  const EXTERNAL = "https://cdn.fabricante.invalid/portada.png";
+  const setCover = async (model: number, address: string) => {
+    const reply = await api<{ image_url: string; cover_public: boolean }>(sessions.manager!, "PATCH",
+      `/admin/catalog/models/${model}/`, { json: { image_url: address } });
+    expect(reply.status, ERR(reply)).toBe(200);
+    expect(reply.body.image_url, "el panel guarda la portada tal cual").toBe(address);
+    return reply.body.cover_public;
+  };
+  const cards = async () => {
+    const res = await request.get(`${apiBase()}/catalog/models/`);
+    expect(res.status()).toBe(200);
+    const body = (await res.json()) as { results: { slug: string; image_url: string }[] };
+    return Object.fromEntries(body.results.map((row) => [row.slug, row.image_url]));
+  };
+  const managed = (key: string) => `/api/storefront/images/${ids[key]}`;
+
+  // A verified own photo as the cover of the main model; an external address on the sold-out one.
+  expect(await setCover(seed.model.id, managed("negro1"))).toBe(true);
+  expect(await setCover(seed.empty.id, EXTERNAL), "el panel dice que la tienda no la muestra").toBe(false);
+  let list = await cards();
+  expect(list[seed.model.slug]).toBe(managed("negro1"));
+  expect(list[seed.empty.slug], "una dirección externa nunca se sirve").toBe("");
+
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await context.newPage();
+  // The shop's catalogue cards.
+  await page.goto("/product", { waitUntil: "networkidle" });
+  const card = (name: string) => page.getByRole("link", { name: new RegExp(name) }).first();
+  await expect(card(MODEL_NAME)).toBeVisible();
+  await expect.poll(async () => (await card(MODEL_NAME).locator("img").first().getAttribute("src")) ?? "").toContain(ids.negro1);
+  await expect(card(EMPTY_MODEL_NAME).locator("img")).toHaveCount(0);
+  expect(await page.content()).not.toContain("cdn.fabricante.invalid");
+
+  // The model page: link preview and JSON-LD carry the verified cover; the sold-out one carries no external picture.
+  const head = async (slug: string) => {
+    await page.goto(`/modelo/${slug}`, { waitUntil: "load" });
+    // The JSON-LD streams with the page: read it once its ProductGroup is there.
+    await expect.poll(() => page.locator('script[type="application/ld+json"]').evaluateAll((tags) =>
+      tags.filter((tag) => (tag.textContent ?? "").includes('"ProductGroup"')).length)).toBe(1);
+    const og = await page.locator('meta[property="og:image"]').evaluateAll((tags) => tags.map((tag) => tag.getAttribute("content") ?? ""));
+    const groups = await page.locator('script[type="application/ld+json"]').evaluateAll((tags) =>
+      tags.flatMap((tag) => { const block = JSON.parse(tag.textContent ?? "null"); return Array.isArray(block) ? block : [block]; }));
+    const group = groups.find((block: { "@type"?: string }) => block?.["@type"] === "ProductGroup") as { image?: string[] } | undefined;
+    return { og, image: group?.image ?? [], html: await page.content() };
+  };
+  const main = await head(seed.model.slug);
+  expect(main.og.some((url) => url.includes(ids.negro1))).toBe(true);
+  expect(main.image.some((url) => url.includes(ids.negro1))).toBe(true);
+  const empty = await head(seed.empty.slug);
+  expect(empty.og.some((url) => url.includes("cdn.fabricante.invalid"))).toBe(false);
+  expect(empty.image).toEqual([]);
+  expect(empty.html).not.toContain("cdn.fabricante.invalid");
+
+  // An upload nobody verified is not served either; verifying its licence publishes it.
+  expect(await setCover(seed.empty.id, managed("verde1"))).toBe(false);
+  list = await cards();
+  expect(list[seed.empty.slug]).toBe("");
+  const verde = (await api<{ finishes: { images: { id: number; url: string }[] }[] }>(sessions.manager!, "GET", finishRoute(seed.model.id)))
+    .body.finishes.flatMap((finish) => finish.images).find((image) => image.url.includes(ids.verde1))!;
+  const verified = await api(sessions.manager!, "PATCH", `${finishRoute(seed.model.id)}${verde.id}/`, { json: { license_verified: true } });
+  expect(verified.status, ERR(verified)).toBe(200);
+  list = await cards();
+  expect(list[seed.empty.slug]).toBe(managed("verde1"));
+  await context.close();
+});
