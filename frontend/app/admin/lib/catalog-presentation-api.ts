@@ -314,7 +314,8 @@ export function saveModelOptionOrder(
 export type CommercialSummary = {
   model_id: number;
   visibility: { is_published_online: boolean; is_featured: boolean; sort_order: number };
-  content: { has_description: boolean; has_cover: boolean; reference_key: string };
+  /** COVER-LICENCE-GATE: `cover_public` — the shop shows the saved cover (absent from an older server). */
+  content: { has_description: boolean; has_cover: boolean; cover_public?: boolean; reference_key: string };
   palette: { has_palette: boolean; options: Partial<Record<AttributeRole, number>>; exclusions: number };
   variants: { total: number; new: number; used: number; published: number; priced: number; pending_drafts: number; on_order: number };
   /**

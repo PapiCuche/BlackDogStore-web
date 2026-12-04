@@ -50,7 +50,7 @@ beforeEach(() => {
   fetchMock.mockReset();
   fetchMock.mockImplementation(async (url: string) => {
     if (String(url).includes('/catalog/models/')) return reply({ ...modelFixture(), slug: 'equipo-x', ...cover });
-    if (String(url).includes('/storefront/config/')) return reply({ branding: { logo_url: logo } });
+    if (String(url).includes('/storefront/config/')) return reply({ branding: { logo_url: logo }, page: { storefront_design: 'v4' } });
     return reply({}, 404);
   });
   global.fetch = fetchMock as unknown as typeof fetch;
@@ -63,24 +63,50 @@ async function ogImages(searchParams: Record<string, string> = {}) {
 }
 
 describe('vista previa al compartir: sólo una portada verificada; si no, el logo de la tienda', () => {
-  it('con portada verificada, la portada', async () => {
-    expect(await ogImages()).toEqual([COVER]);
+  it('con portada verificada, la portada (absoluta, como en la V4)', async () => {
+    expect(await ogImages()).toEqual([`https://tienda.example${COVER}`]);
   });
 
   it('sin portada que la tienda pueda mostrar, el logo de la tienda', async () => {
     cover = { image_url: '' };
-    expect(await ogImages()).toEqual([LOGO]);
+    expect(await ogImages()).toEqual([`https://tienda.example${LOGO}`]);
   });
 
   it('una portada demostrativa no se anuncia como el producto: el logo', async () => {
     cover = { image_url: COVER, image_is_demo: true };
-    expect(await ogImages()).toEqual([LOGO]);
+    expect(await ogImages()).toEqual([`https://tienda.example${LOGO}`]);
   });
 
   it('sin portada ni logo, ninguna imagen', async () => {
     cover = { image_url: '' };
     logo = '';
     expect(await ogImages()).toEqual([]);
+  });
+});
+
+describe('la ficha V4 (review of #489): la misma regla que la V3', () => {
+  async function v4Images() {
+    const { generateMetadata } = await import('@/app/v4/modelo/[slug]/page');
+    const meta = await generateMetadata({ params: Promise.resolve({ slug: 'equipo-x' }) });
+    return ((meta.openGraph?.images ?? []) as { url: string }[]).map((image) => String(image.url));
+  }
+
+  it('con portada verificada, la portada (absoluta)', async () => {
+    expect(await v4Images()).toEqual([`https://tienda.example${COVER}`]);
+  });
+
+  it('una portada demostrativa o ninguna: el logo de la tienda', async () => {
+    cover = { image_url: COVER, image_is_demo: true };
+    expect(await v4Images()).toEqual([`https://tienda.example${LOGO}`]);
+    for (const memo of requestMemos) memo.clear();
+    cover = { image_url: '' };
+    expect(await v4Images()).toEqual([`https://tienda.example${LOGO}`]);
+  });
+
+  it('sin portada ni logo, ninguna imagen', async () => {
+    cover = { image_url: '' };
+    logo = '';
+    expect(await v4Images()).toEqual([]);
   });
 });
 

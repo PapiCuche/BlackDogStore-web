@@ -3,13 +3,12 @@ import { notFound } from "next/navigation";
 import { JsonLd } from "../../components/JsonLd";
 import ModelDetail from "../../components/ModelDetail";
 import type { CatalogModel } from "../../lib/catalog-models";
-import { readCatalogModel, type ServerModelRead } from "../../lib/catalog-models-server";
+import { readCatalogModel, readStorefrontConfig, type ServerModelRead } from "../../lib/catalog-models-server";
 import { isE2eMockedModel } from "../../lib/e2e-mocked-models";
 import { markdownToPlainText } from "../../lib/markdown-lite";
 import { canonical } from "../../lib/canonical";
 import { siteOrigin } from "../../lib/site-origin";
-import { fetchStorefrontConfig } from "../../lib/storefront";
-import { V3_MODEL_PATHS, breadcrumbJsonLd, modelGroupJsonLd, v3ModelPath, variantShareImage } from "../../lib/structured-data";
+import { V3_MODEL_PATHS, breadcrumbJsonLd, modelGroupJsonLd, shareImage, v3ModelPath } from "../../lib/structured-data";
 // CATALOG-REFERENCE-01 · PR D: the configurator block's tokens. Every rule of this sheet is scoped to
 // `[data-design="v4"]` (`storefront-v4-route.test.tsx`), so loading it here restyles nothing outside the block.
 import "../../v4/v4.css";
@@ -60,13 +59,9 @@ const FAILED_READ: Metadata = { title: "Modelo", robots: { index: false, follow:
  * cover is not presented as the product (the JSON-LD rule); with no picture the shop may show, the shop's own logo.
  */
 async function previewImages(model: CatalogModel, value: string | string[] | undefined) {
-  const chosen = typeof value === "string" ? (model.variants ?? []).find((variant) => variant.slug === value) : undefined;
-  const image = chosen ? variantShareImage(chosen, await siteOrigin()) : model.image_is_demo ? "" : model.image_url;
-  if (image) return [{ url: image }];
-  // COVER-LICENCE-GATE: no picture the shop may show (the server sends the cover only once its licence is verified).
-  // The neutral fallback is the shop's own logo — the site-wide default of the root layout, never a product photo.
-  const logo = (await fetchStorefrontConfig()).branding.logo_url;
-  return logo ? [{ url: logo }] : [];
+  const [origin, config] = await Promise.all([siteOrigin(), readStorefrontConfig()]);
+  const image = shareImage(model, typeof value === "string" ? value : undefined, origin, config.branding.logo_url);
+  return image ? [{ url: image }] : [];
 }
 
 export async function generateMetadata(

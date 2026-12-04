@@ -158,7 +158,11 @@ describe('vista previa al compartir un enlace con ?variante= (revisión de #373)
     expect(images(await metadata({ variante: 'equipo-x-41' }))).toEqual([]);
   });
 
-  it('sin variante en la dirección, la del modelo, como antes', async () => {
-    expect(images(await metadata())).toEqual(['http://localhost/modelo.png']);
+  it('sin variante en la dirección, la portada del modelo (la verificada que manda el servidor, absoluta)', async () => {
+    // COVER-LICENCE-GATE: the server now sends a cover only as the shop's own verified upload.
+    const cover = MANAGED(7);
+    fetchMock.mockImplementation(async (url: string) =>
+      String(url).includes('/catalog/models/') ? reply({ ...served(), image_url: cover }) : reply({}, 404));
+    expect(images(await metadata())).toEqual([`https://tienda.example${cover}`]);
   });
 });

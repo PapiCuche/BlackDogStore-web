@@ -628,5 +628,16 @@ describe('Configuración comercial', () => {
   });
 });
 
+describe('Configuración comercial · portada (COVER-LICENCE-GATE)', () => {
+  it('una portada guardada que la tienda no muestra se dice; una visible, no', () => {
+    const { unmount } = render(<SummaryRows summary={{ ...SUMMARY, content: { ...SUMMARY.content, cover_public: false } }} canSeeCosts={false} />);
+    expect(screen.getByText(/Tiene portada, pero la tienda no la muestra/)).toBeInTheDocument();
+    unmount();
+    render(<SummaryRows summary={{ ...SUMMARY, content: { ...SUMMARY.content, cover_public: true } }} canSeeCosts={false} />);
+    expect(screen.getByText(/Tiene portada para las listas\./)).toBeInTheDocument();
+    expect(screen.queryByText(/la tienda no la muestra/)).not.toBeInTheDocument();
+  });
+});
+
 // Keeps `act` imported for environments where userEvent needs it wrapped.
 void act;

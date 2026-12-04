@@ -248,6 +248,20 @@ describe('colour chips follow the colour dimension (D-PRC-8), not only the `colo
   });
 });
 
+describe('variantGallery on an older server: a colourless model\'s demo cover stays a demo', () => {
+  it('keeps `image_is_demo` on the cover it falls back to', () => {
+    const model = {
+      ...(modelFixture() as unknown as CatalogModel),
+      attributes: [{ id: 3, name: 'Capacidad', kind: 'text', role: 'capacity', sort_order: 0, options: [] }],
+      image_url: MANAGED(99), image_is_demo: true,
+    } as CatalogModel;
+    const variant = { ...model.variants[0], options: { '3': 11 }, image_url: '', images: [] } as Variant;
+    delete variant.gallery;
+    model.variants = [variant];
+    expect(variantGallery(model, variant)).toEqual([expect.objectContaining({ url: MANAGED(99), is_demo: true })]);
+  });
+});
+
 describe('touch: a horizontal swipe on the photo moves within the finish', () => {
   async function renderBlue() {
     model = finishModel();

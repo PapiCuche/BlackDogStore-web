@@ -205,8 +205,9 @@ export function variantGallery(model: CatalogModel, variant: Variant | null): Va
     .filter((attribute) => attribute.role === "color" || attribute.kind === "color")
     .map((attribute) => attribute.id);
   const colourless = !(model.variants ?? []).some((other) => colourOptionOf(other, anyColour) != null);
+  // COVER-LICENCE-GATE: a demo cover stays labelled as one («Imagen referencial»).
   return colourless && model.image_url
-    ? [{ url: model.image_url, alt_text: "", is_primary: true, width: 0, height: 0 }]
+    ? [{ url: model.image_url, alt_text: "", is_primary: true, width: 0, height: 0, is_demo: model.image_is_demo }]
     : [];
 }
 

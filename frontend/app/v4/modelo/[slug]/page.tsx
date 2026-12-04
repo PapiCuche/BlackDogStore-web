@@ -7,7 +7,7 @@ import { markdownToPlainText } from "../../../lib/markdown-lite";
 import { siteOrigin } from "../../../lib/site-origin";
 import type { StorefrontConfig } from "../../../lib/storefront";
 import { designOf } from "../../../lib/storefront-design";
-import { absoluteUrl, breadcrumbJsonLd, modelGroupJsonLd, v4ModelPath } from "../../../lib/structured-data";
+import { breadcrumbJsonLd, modelGroupJsonLd, shareImage, v4ModelPath } from "../../../lib/structured-data";
 
 /**
  * P2 · F1 — the model page in the V4 preview.
@@ -67,8 +67,9 @@ export async function generateMetadata({ params }: Pick<Props, "params">): Promi
   const summary = markdownToPlainText(model.description, 160);
   const origin = await siteOrigin();
   const alternates = await canonical(v4ModelPath(slug));
-  // V4-SEO: a relative photo without `metadataBase` would resolve to localhost — absolute or none.
-  const image = absoluteUrl(model.image_url, origin);
+  // V4-SEO: a relative photo without `metadataBase` would resolve to localhost — absolute or none. COVER-LICENCE-GATE
+  // (review of #489): the same rule as the V3 page (`shareImage`): a verified, non-demo cover, else the shop's logo.
+  const image = shareImage(model, undefined, origin, config.branding.logo_url);
   return {
     title: name,
     description: summary || `Elige la opción de ${name} que prefieras.`,
