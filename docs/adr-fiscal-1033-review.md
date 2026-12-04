@@ -136,3 +136,6 @@ deshabilitado hasta escribir el identificador exacto.
   profunda nunca se quede a medias.
 - En producción, `PGOPTIONS='-c lock_timeout=5s -c statement_timeout=30s'`.
 - Necesita el almacenamiento de evidencias configurado (el mismo de las fotos de servicio). Sin adjuntos no lo usa.
+- **Toca `deploy/Caddyfile`**: la ruta de registro tiene su propio tope de 16 MiB (`request_limits`, tier
+  `fiscal_review`: 3 × 5 MB + 1 MiB de multipart). Sin él, Caddy y Django cortarían en 1 MiB cualquier revisión con
+  una evidencia. El release tiene que recargar Caddy con el archivo nuevo (ojo con el bind mount, como en R4.5).

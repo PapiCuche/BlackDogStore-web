@@ -89,6 +89,7 @@ entero a la aplicación.
 | Foto de evidencia del servicio técnico | 26 MiB | La pantalla acepta fotos de hasta 25 MB |
 | Libro de stock, de equipos o a inspeccionar | 11 MiB | El libro admite 10 MB |
 | Imagen de la tienda o de un producto | 9 MiB | La pantalla acepta hasta 8 MB |
+| Revisión administrativa de un comprobante 1033 | 16 MiB | Hasta 3 evidencias de 5 MiB y los campos |
 | Webhook de WhatsApp | 3 MiB | El máximo que documenta Meta |
 | Notificación de pago | 128 KiB | Una notificación pesa unos pocos kilobytes |
 | Todo lo demás, API y páginas | 1 MiB | Ninguna petición normal se acerca |
@@ -100,7 +101,7 @@ cuerpo que no anunció su tamaño lo corta al llegar al tope. La tabla vive en
 `backend/store/request_limits.py` y `deploy/Caddyfile` la repite; una prueba
 falla si dejan de coincidir. **Quien suba un límite por variable de entorno
 (`STOREFRONT_IMAGE_MAX_UPLOAD_BYTES`, `SERVICE_EVIDENCE_MAX_UPLOAD_BYTES`,
-`IMPORT_IMAGES_MAX_TOTAL_BYTES`) tiene que subirlo también en `deploy/Caddyfile`.**
+`IMPORT_IMAGES_MAX_TOTAL_BYTES`, `FISCAL_REVIEW_EVIDENCE_MAX_BYTES`) tiene que subirlo también en `deploy/Caddyfile`.**
 
 Además Caddy no espera indefinidamente: 15 segundos para las cabeceras, 15
 minutos para el cuerpo (una carga masiva por una conexión lenta) y 2 minutos
