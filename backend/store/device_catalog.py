@@ -1632,6 +1632,28 @@ def variant_galleries(products) -> dict[int, dict]:
     return result
 
 
+def public_covers(models) -> dict[int, tuple[str, bool]]:
+    """
+    COVER-LICENCE-GATE — the cover each model may show on the shop: model id → `(address, is a demo resource)`, or
+    `('', False)` when it may show none. The rule of every other device picture (owner, 2026-11-23; IMG-GATE-01;
+    `finish_media.is_public`): a managed upload of the model's OWN company whose licence somebody verified. An external
+    address (a manufacturer's CDN, another shop), an upload nobody verified or another company's file is never served
+    — the panel still keeps it as the company saved it (`cover_public` says so). A verified demo resource is served and
+    flagged, as the shop labels it «Imagen referencial». One query whatever the number of models.
+    """
+    from .finish_media import shop_states
+
+    models = [model for model in models if model is not None]
+    states = shop_states([model.image_url for model in models if model.image_url],
+                         {model.company_id for model in models})
+    out: dict[int, tuple[str, bool]] = {}
+    for model in models:
+        found = (states.get((model.company_id, storefront_media.managed_public_id(model.image_url)))
+                 if model.image_url else None)
+        out[model.pk] = (model.image_url, found[1]) if found is not None and found[0] else ('', False)
+    return out
+
+
 def variant_pictures(products) -> dict[int, tuple[str, bool, bool]]:
     """
     The picture each device variant opens on (`variant_galleries`'s primary, the one the model page opens on: the
@@ -1820,11 +1842,16 @@ def public_model(model, branch) -> dict:
             used_units.append(public_unit(unit, product, labels, default_warranty_days=default_warranty))
 
     labels = line_labels(model.company)
+    cover, cover_is_demo = public_covers([model])[model.pk]
     return {
         'slug': model.slug,
         'name': model.name,
         'description': model.description,
-        'image_url': model.image_url,
+        # COVER-LICENCE-GATE: only a verified upload of the company (`public_covers`); '' otherwise, so every surface
+        # built on this page (OpenGraph, JSON-LD, the page of a model without a line) shows its placeholder.
+        'image_url': cover,
+        # Only on a demo cover (the shop labels it «Imagen referencial»): every other page keeps its known shape.
+        **({'image_is_demo': True} if cover_is_demo else {}),
         'category': (
             {'slug': model.category.slug, 'name': model.category.name} if model.category_id else None
         ),
