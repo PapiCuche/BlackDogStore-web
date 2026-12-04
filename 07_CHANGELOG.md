@@ -3,7 +3,15 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
-## 2026-12-03 — SUNAT 1033: revisión administrativa (PR abierto, fuera de R18)
+## 2026-12-04 — Docs: auditoría de seminuevos (USED-DEVICES-FLOW)
+
+**Docs**
+- `docs/auditoria-seminuevos-2026-12.md`: estado por dato de la ficha de un seminuevo (IMPLEMENTADO/PARCIAL/PENDIENTE),
+  privacidad de fotos y textos, reglas de publicación del servidor, flujo del personal en el teléfono y juego de fotos
+  recomendado, pruebas, plantillas de carga y decisiones pendientes del propietario (D-USED-1..6). Registra #486
+  como fusionado (`a91951cf`) y sin desplegar.
+
+## 2026-12-03 — SUNAT 1033: revisión administrativa (#483 fusionado `0e0821dc`, fuera de R18, sin desplegar)
 
 **Backend**
 - `FiscalAdministrativeReview` y `FiscalAdministrativeReviewEvidence` (migración `0202_fiscal_administrative_review`),

@@ -3,7 +3,22 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
-## 2026-12-03 — SUNAT 1033: revisión administrativa (PR abierto, fuera de R18, sin fusionar ni desplegar)
+## 2026-12-04 — USED-DEVICES-FLOW: seminuevos · #486 fusionado en `master` (`a91951cf`) · SIN DESPLEGAR
+
+- Auditoría en `docs/auditoria-seminuevos-2026-12.md`: ficha por equipo, inspección, publicación y fotos propias ya
+  aplicadas por el servidor; ninguna regla de publicación era sólo de cliente.
+- #486 fusionado (merge `a91951cf`), fuera de R18 (congelada en `c1f76641`). **No desplegado**: necesita su propio
+  release y su GO. Sin migraciones.
+- Hueco de servidor corregido: los textos que lee el comprador rechazan números con forma de IMEI (14–16 dígitos) y
+  partes del IMEI o de la serie del propio equipo (`private_identifier`; umbrales por omisión 7/6, D-USED-6).
+  `check_unit_public_texts` (sólo lectura, sólo ids) lista los textos ya guardados que no pasarían.
+- Flujo en el teléfono: cámara, varias fotos (reintento sólo de las rechazadas), reducción en el teléfono a 2400 px,
+  «Cambiar lado», guía opcional de fotos; la lista ya no reabre una ficha vieja. E2E `used-devices-flow.spec.ts`
+  (Chromium y WebKit) y CI `e2e-used-devices.yml`.
+- Plantillas de carga sin cambios de formato; aviso al kit `stockreal-preview-r17`: una fila con un IMEI en los
+  textos para el comprador ahora es error de fila. Decisiones D-USED-1..6 pendientes.
+
+## 2026-12-03 — SUNAT 1033: revisión administrativa · #483 fusionado en `master` (`0e0821dc`) · fuera de R18 · SIN DESPLEGAR
 
 - Procedimiento aparte para un comprobante con código 1033 («registrado previamente con otros datos»): el MASTER
   registra la revisión hecha con el contador (resultado, contador, lo verificado en el portal de SUNAT, notas y
