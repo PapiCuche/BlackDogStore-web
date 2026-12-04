@@ -217,3 +217,171 @@ test('a serialized line asks for its devices before charging', () => {
   expect(screen.getByLabelText('IMEI o serie para Teléfono')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: /Cobrar/ })).toBeDisabled();
 });
+
+describe('C3b — the conversion issues in the SUNAT environment the dialog showed', () => {
+  const FISCAL = {
+    ...CONTEXT,
+    payment_methods: [{ value: 'card', label: 'Tarjeta' }],
+    receipt_options: [
+      { value: 'sales_note', label: 'Nota de venta interna', branches: [3], enabled: true, disabled_reason: '' },
+      { value: 'boleta', label: 'Boleta electrónica · BETA', branches: [3], enabled: true, disabled_reason: '',
+        environment: 'beta' },
+    ],
+  };
+
+  function chargeWith(receipt: string) {
+    fireEvent.change(screen.getByLabelText('Documento de la venta'), { target: { value: receipt } });
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: /Cobrar S\/ 100.00/ }));
+  }
+
+  test('a fiscal receipt carries the environment shown; an internal note carries none', async () => {
+    send.mockResolvedValue(reply(201, { quote: detail({ status: 'converted' }), sale: { order_id: 7, total: '100.00' } }));
+    const { unmount } = render(<QuoteConvertDialog quote={detail()} context={FISCAL} onClose={jest.fn()} onConverted={jest.fn()} />);
+    expect(screen.queryByText('Comprobante electrónico · BETA')).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Documento de la venta'), { target: { value: 'boleta' } });
+    expect(screen.getByText('Comprobante electrónico · BETA')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: /Cobrar S\/ 100.00/ }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(send.mock.calls[0][1].body)).toMatchObject({ receipt_type: 'boleta', expected_environment: 'beta' });
+    unmount();
+
+    send.mockClear();
+    render(<QuoteConvertDialog quote={detail()} context={FISCAL} onClose={jest.fn()} onConverted={jest.fn()} />);
+    chargeWith('sales_note');
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(send.mock.calls[0][1].body)).not.toHaveProperty('expected_environment');
+  });
+
+  /** Answers by URL: the conversion's replies in order, and the context read again after an environment 409. */
+  function route(converts: Response[], contexts: (Response | Error)[]) {
+    send.mockImplementation(async (url: string) => {
+      if (String(url).endsWith('/context/')) {
+        const next = contexts.shift() ?? new Error('sin contexto');
+        if (next instanceof Error) throw next;
+        return next;
+      }
+      return converts.shift();
+    });
+  }
+  const converts = () => send.mock.calls.filter((call) => String(call[0]).includes('/convert/'));
+
+  test('a 409 environment_changed charges nothing, names the new environment and asks again with the SAME key', async () => {
+    route([
+      reply(409, { detail: 'Cambió el ambiente', code: 'environment_changed', environment: 'production' }),
+      reply(201, { quote: detail({ status: 'converted' }), sale: { order_id: 8, total: '100.00' } }),
+    ], [reply(200, PRODUCTION)]);
+    const onConverted = jest.fn();
+    render(<QuoteConvertDialog quote={detail()} context={FISCAL} onClose={jest.fn()} onConverted={onConverted} />);
+    chargeWith('boleta');
+    expect(await screen.findByText(/El ambiente de SUNAT cambió y no se cobró nada/)).toHaveTextContent(
+      'Comprobante electrónico · SUNAT');
+    expect(onConverted).not.toHaveBeenCalled();
+    // Nothing on screen keeps saying BETA: the option is relabelled for the environment the server operates.
+    expect(screen.getByRole('option', { name: 'Boleta electrónica' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'Boleta electrónica · BETA' })).not.toBeInTheDocument();
+    // Now it would be REAL: it is confirmed expressly, with the issuer and series read again, before the next click.
+    const charge = screen.getByRole('button', { name: /Cobrar S\/ 100.00/ });
+    expect(charge).toBeDisabled();
+    fireEvent.click(await screen.findByRole('checkbox', { name: /serie B001, a nombre de EMPRESA PRUEBA SAC/ }));
+    fireEvent.click(charge);
+    await waitFor(() => expect(onConverted).toHaveBeenCalled());
+    const [first, second] = converts();
+    expect(first[1].headers['Idempotency-Key']).toBe(second[1].headers['Idempotency-Key']);
+    expect(JSON.parse(first[1].body).expected_environment).toBe('beta');
+    expect(JSON.parse(first[1].body)).not.toHaveProperty('confirm_real_emission');
+    expect(JSON.parse(second[1].body)).toMatchObject({ expected_environment: 'production', confirm_real_emission: true });
+  });
+
+  test('without fresh issuer and series after a 409, a real emission cannot be confirmed', async () => {
+    const STALE = { ...FISCAL, receipt_options: [FISCAL.receipt_options[0], { ...FISCAL.receipt_options[1],
+      issuer: { legal_name: 'EMISOR VIEJO SAC', tax_id: '20999999991' }, series: { '3': 'B777' } }] };
+    route([reply(409, { detail: 'Cambió', code: 'environment_changed', environment: 'production' })],
+      [new Error('red')]);
+    render(<QuoteConvertDialog quote={detail()} context={STALE} onClose={jest.fn()} onConverted={jest.fn()} />);
+    chargeWith('boleta');
+    await screen.findByText(/El ambiente de SUNAT cambió y no se cobró nada/);
+    const confirm = screen.getByTestId('real-emission-confirm');
+    expect(confirm).not.toHaveTextContent('EMISOR VIEJO SAC');
+    expect(confirm).not.toHaveTextContent('B777');
+    expect(screen.getByRole('checkbox', { name: /faltan los datos del emisor/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Cobrar S\/ 100.00/ })).toBeDisabled();
+  });
+
+  const PRODUCTION = {
+    ...FISCAL,
+    receipt_options: [
+      FISCAL.receipt_options[0],
+      { value: 'boleta', label: 'Boleta electrónica', branches: [3], enabled: true, disabled_reason: '',
+        environment: 'production', issuer: { legal_name: 'EMPRESA PRUEBA SAC', tax_id: '20100066603' },
+        series: { '3': 'B001' } },
+    ],
+  };
+
+  test('in PRODUCCIÓN the real emission is confirmed expressly, naming the issuer', async () => {
+    send.mockResolvedValue(reply(201, { quote: detail({ status: 'converted' }), sale: { order_id: 9, total: '100.00' } }));
+    render(<QuoteConvertDialog quote={detail()} context={PRODUCTION} onClose={jest.fn()} onConverted={jest.fn()} />);
+    fireEvent.change(screen.getByLabelText('Documento de la venta'), { target: { value: 'boleta' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: /Informé al cliente/ }));
+    const confirm = screen.getByRole('checkbox', { name: /Confirmo la emisión REAL ante SUNAT/ });
+    expect(confirm).toHaveAccessibleName(expect.stringContaining('serie B001, a nombre de EMPRESA PRUEBA SAC, RUC 20100066603'));
+    const charge = screen.getByRole('button', { name: /Cobrar S\/ 100.00/ });
+    expect(charge).toBeDisabled();
+    fireEvent.click(confirm);
+    fireEvent.click(charge);
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(send.mock.calls[0][1].body)).toMatchObject({
+      receipt_type: 'boleta', expected_environment: 'production', confirm_real_emission: true });
+  });
+
+  test('choosing another document asks the confirmation again; an internal note needs none', () => {
+    render(<QuoteConvertDialog quote={detail()} context={PRODUCTION} onClose={jest.fn()} onConverted={jest.fn()} />);
+    const select = screen.getByLabelText('Documento de la venta');
+    fireEvent.change(select, { target: { value: 'boleta' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: /Confirmo la emisión REAL ante SUNAT/ }));
+    fireEvent.change(select, { target: { value: 'sales_note' } });
+    expect(screen.queryByRole('checkbox', { name: /Confirmo la emisión REAL/ })).not.toBeInTheDocument();
+    fireEvent.change(select, { target: { value: 'boleta' } });
+    expect(screen.getByRole('checkbox', { name: /Confirmo la emisión REAL ante SUNAT/ })).not.toBeChecked();
+  });
+
+  test('only the last re-read of the context counts: an earlier one answering late is ignored', async () => {
+    let lateAnswer: (value: Response) => void = () => undefined;
+    const late = new Promise<Response>((resolve) => { lateAnswer = resolve; });
+    const STALE = { ...PRODUCTION, receipt_options: [PRODUCTION.receipt_options[0], { ...PRODUCTION.receipt_options[1],
+      issuer: { legal_name: 'EMISOR VIEJO SAC', tax_id: '20999999991' }, series: { '3': 'B777' } }] };
+    const contexts: Promise<Response>[] = [late, Promise.resolve(reply(200, PRODUCTION))];
+    const converts = [
+      reply(409, { detail: 'Sin ambiente', code: 'environment_missing', environment: 'beta' }),
+      reply(409, { detail: 'Cambió', code: 'environment_changed', environment: 'production' }),
+    ];
+    send.mockImplementation(async (url: string) => (String(url).endsWith('/context/') ? contexts.shift() : converts.shift()));
+    render(<QuoteConvertDialog quote={detail()} context={FISCAL} onClose={jest.fn()} onConverted={jest.fn()} />);
+    chargeWith('boleta');
+    await screen.findByText(/No se indicó el ambiente de SUNAT y no se cobró nada/);
+    // The first re-read has not answered; the second refusal asks again and gets the fresh options.
+    fireEvent.click(screen.getByRole('button', { name: /Cobrar S\/ 100.00/ }));
+    await screen.findByText(/El ambiente de SUNAT cambió y no se cobró nada/);
+    expect(await screen.findByRole('checkbox', { name: /serie B001, a nombre de EMPRESA PRUEBA SAC/ })).toBeInTheDocument();
+    lateAnswer(reply(200, STALE));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.getByTestId('real-emission-confirm')).not.toHaveTextContent('EMISOR VIEJO SAC');
+    expect(screen.getByTestId('real-emission-confirm')).toHaveTextContent('serie B001');
+  });
+
+  test('a 409 environment_missing or production_confirmation_required charges nothing and says why', async () => {
+    route([
+      reply(409, { detail: 'Sin ambiente', code: 'environment_missing', environment: 'beta' }),
+      reply(409, { detail: 'Confirma', code: 'production_confirmation_required', environment: 'production' }),
+    ], [reply(200, FISCAL), reply(200, PRODUCTION)]);
+    const onConverted = jest.fn();
+    render(<QuoteConvertDialog quote={detail()} context={FISCAL} onClose={jest.fn()} onConverted={onConverted} />);
+    chargeWith('boleta');
+    expect(await screen.findByText(/No se indicó el ambiente de SUNAT y no se cobró nada/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Cobrar S\/ 100.00/ }));
+    expect(await screen.findByText(/sería REAL ante SUNAT y no se cobró nada/)).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: /Confirmo la emisión REAL ante SUNAT/ })).not.toBeChecked();
+    expect(onConverted).not.toHaveBeenCalled();
+  });
+});

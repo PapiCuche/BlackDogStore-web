@@ -766,7 +766,8 @@ class OneEnvironmentFromResolvingToSigningTest(_NoNetwork):
 
         from store import fiscal_summary_views, fiscal_views, fiscal_void_views
 
-        for module, calls in ((fiscal_views, 2), (fiscal_summary_views, 1), (fiscal_void_views, 1)):
+        # fiscal_views: «Emitir» and note signing, plus the note's numbering (C3b, #476).
+        for module, calls in ((fiscal_views, 3), (fiscal_summary_views, 1), (fiscal_void_views, 1)):
             with self.subTest(module=module.__name__):
                 self.assertEqual(inspect.getsource(module).count("credentials_environment="), calls)
 
@@ -986,8 +987,9 @@ class SubmissionUnknownGuardTest(SimpleTestCase):
 class SwitchOffDifferencesStayHarmlessTest(_GateBase):
     """
     Review #5, the one behaviour that changes with the switch OFF: credentials resolved for one environment never sign
-    a document of another (503). The number reserved for that document is not lost: the retry signs THAT document,
-    with that number, and creates no other.
+    a document of another. Since C3b (#476) «Emitir» pins the environment the credentials were resolved for, so the
+    difference is refused BEFORE anything is reserved (409 `environment_changed`): no number is spent, and the retry
+    issues and signs ONE document with the first number.
     """
 
     def test_the_retry_signs_the_same_document_with_the_same_number(self):
@@ -1006,8 +1008,10 @@ class SwitchOffDifferencesStayHarmlessTest(_GateBase):
         order = self.order()
         with mock.patch.object(fiscal_views, 'issuing_credentials', side_effect=flipped):
             first = self.issue(order)
-            self.assertEqual(first.status_code, 503, first.data)
-            self.assertIn('otro ambiente', first.data['detail'])
+            self.assertEqual((first.status_code, first.data['code']), (409, 'environment_changed'), first.data)
+            self.assertFalse(FiscalDocument.objects.filter(company=self.company).exists())
+            self.series.refresh_from_db()
+            self.assertEqual(self.series.next_number, 1)
             second = self.issue(order)
         self.assertIn(second.status_code, (200, 201), second.data)
         documents = FiscalDocument.objects.filter(company=self.company)
@@ -1092,7 +1096,7 @@ class ActivationAgainstIssuingTest(TransactionTestCase):
             try:
                 held.wait(60)
                 with transaction.atomic():
-                    get_or_create_fiscal_document(order)
+                    get_or_create_fiscal_document(order, expected_environment='beta')
                 issued.set()
             except Exception as exc:  # noqa: BLE001 — the test reads it
                 outcomes.append(repr(exc))

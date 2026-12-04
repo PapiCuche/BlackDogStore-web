@@ -89,7 +89,7 @@ class PromotedFiscalFixtures(FiscalFixtures):
             actor=self.seller, company=self.company, branch=self.company.default_inventory_branch,
             items=[{'product': product.pk, 'quantity': quantity} for product, quantity in items],
             payment_method=PaymentMethod.CARD, receipt_type=receipt_type, **kw)
-        document, _ = get_or_create_fiscal_document(order)
+        document, _ = get_or_create_fiscal_document(order, expected_environment='beta')
         key, cert = self_signed_pem(ISSUER_RUC)
         return sign_fiscal_document(document, key_pem=key, cert_pem=cert)
 

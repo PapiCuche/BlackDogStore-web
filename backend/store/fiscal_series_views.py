@@ -214,7 +214,7 @@ class FiscalSeriesListView(_SeriesView):
 
         with transaction.atomic():
             # The company row orders two creations for the same slot: the second sees the first.
-            Company.objects.select_for_update().get(pk=company.pk)
+            Company.objects.select_for_update(no_key=True).get(pk=company.pk)
             duplicate = _Invalid({'series': (f'La empresa ya tiene la serie {name} de {_NOUN[document_type]} en '
                                              f'«{environment}».')})
             if FiscalSeries.objects.filter(company=company, document_type=document_type, series=name,
@@ -248,8 +248,10 @@ class FiscalSeriesDetailView(_SeriesView):
             return Response({'detail': 'No encontrado.'}, status=status.HTTP_404_NOT_FOUND)
         with transaction.atomic():
             # The company first, then the series: the order POST takes, so two activations of the
-            # same slot (or an activation and a creation) cannot both find it free.
-            Company.objects.select_for_update().get(pk=company_id)
+            # same slot (or an activation and a creation) cannot both find it free. FOR NO KEY UPDATE: it still
+            # orders the panel's own writers, and does not conflict with an emission inserting a document of
+            # this company (KEY SHARE), which would otherwise deadlock with «Emitir» on the series row.
+            Company.objects.select_for_update(no_key=True).get(pk=company_id)
             series = (FiscalSeries.objects.select_for_update(of=('self',)).select_related('branch', 'company')
                       .filter(pk=pk).first())
             if series is None:

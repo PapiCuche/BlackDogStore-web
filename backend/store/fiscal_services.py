@@ -48,6 +48,7 @@ from django.utils import timezone
 from lxml import etree
 
 from . import fiscal_logo
+from .fiscal_config import FiscalConfigError
 from .fiscal import builder, packaging, rules, schema, signing
 from .fiscal.data import (
     ALLOWANCE_GLOBAL_TAXABLE, ALLOWANCE_LINE_TAXABLE, Allowance, InvoiceData, Line,
@@ -56,7 +57,7 @@ from .fiscal.data import (
 from .fiscal.provider import ProviderOutcome, ProviderResult
 from .models import (
     FISCAL_NOTE_TYPES, FISCAL_ORIGINAL_TYPES, DiscountSource,
-    FiscalDocument, FiscalDocumentStatus, FiscalDocumentType, FiscalSeries,
+    FiscalDocument, FiscalDocumentStatus, FiscalDocumentType, FiscalEnvironment, FiscalSeries,
     FiscalSubmissionAttempt, Order,
 )
 
@@ -108,6 +109,89 @@ UNCERTAIN_ATTEMPT_RESULTS = frozenset({
 
 class FiscalError(Exception):
     """Una venta que no puede convertirse en comprobante. Las vistas dan 400."""
+
+
+def environment_word(value) -> str:
+    """A client-supplied environment, as it may be echoed or audited: one of the known names, or «?»."""
+    return value if value in (FiscalEnvironment.BETA, FiscalEnvironment.PRODUCTION) else '?'
+
+
+class FiscalEnvironmentChanged(FiscalError):
+    """
+    C3b: la serie que tocaría es de otro ambiente de SUNAT que el fijado al empezar el cobro (la consola cambió
+    entre medias, en cualquier sentido). No se reserva número ni se crea nada. La caja y la conversión de
+    cotizaciones lo responden 409 `environment_changed`; quien no lo distingue lo trata como `FiscalError` (400).
+    """
+
+    def __init__(self, expected: str, current: str):
+        super().__init__(
+            f'El ambiente de SUNAT cambió («{expected}» → «{current}»): no se emite. Vuelve a cargar la pantalla.')
+        self.expected, self.current = expected, current
+
+
+class FiscalEnvironmentUnavailable(FiscalError, FiscalConfigError):
+    """
+    C3b: the environment cannot be decided any more (production chosen and not usable) while resolving the series,
+    reserving the number or signing. Nothing is issued, never in BETA instead: `environment_unavailable` (400 at the
+    till, 503 in «Emitir»). Also a `FiscalConfigError`, so the callers that answer one with a 503 keep doing so.
+    """
+
+
+class FiscalIssuingStopped(FiscalError):
+    """
+    C3b (re-review of #476): the console was PAUSED (`issuing_paused`) or switched OFF (`issuing_unavailable`), also
+    when it happened after the checks made before the transaction: read again under the environment lock, so a
+    document is never born after an emergency pause or switch-off that committed in between.
+    """
+
+    def __init__(self, message: str, *, code: str):
+        super().__init__(message)
+        self.code = code
+
+
+def issuing_still_running(*, had_console: bool) -> None:
+    """
+    Raises `FiscalIssuingStopped` if the console was switched off or paused. Only the console can change while a
+    request runs: without a console row the server's settings decide, they were checked before and do not move —
+    unless the console was there when the emission started and has DISAPPEARED (revoked) since: then the settings
+    decide again, and issuing off in them stops the emission (its absence is never read as «carry on»).
+    """
+    from . import fiscal_config
+
+    active = fiscal_config._console_row()
+    if active is None:
+        if had_console and not fiscal_config.fiscal_enabled():
+            raise FiscalIssuingStopped('La emisión electrónica no está habilitada en este servidor.',
+                                       code='issuing_unavailable')
+        return
+    if not active.enabled:
+        raise FiscalIssuingStopped('La emisión electrónica no está habilitada en este servidor.',
+                                   code='issuing_unavailable')
+    if active.paused:
+        raise FiscalIssuingStopped(fiscal_config.PAUSED, code='issuing_paused')
+
+
+def _environment_still(company, series: FiscalSeries, expected_environment: str | None) -> None:
+    """
+    C3b: the environment the server operates NOW is still the series' one. Raises `FiscalEnvironmentChanged`
+    (409 for the callers that know it) or, if it cannot be decided any more, `FiscalEnvironmentUnavailable`. Looked
+    up on the module, like `resolve_series`, so the pin and this check are decided by the same resolver.
+    """
+    from . import fiscal_config
+
+    try:
+        now = fiscal_config.resolve_environment(company)
+    except fiscal_config.FiscalConfigError as exc:
+        raise FiscalEnvironmentUnavailable(str(exc)) from None
+    if now != series.environment:
+        shown = environment_word(expected_environment) if expected_environment else series.environment
+        raise FiscalEnvironmentChanged(shown, now)
+
+
+def _same_environment(document: FiscalDocument, expected_environment: str | None) -> None:
+    """C3b: an existing document is handed to a request that confirmed an environment only if it is of that one."""
+    if expected_environment is not None and document.environment != expected_environment:
+        raise FiscalEnvironmentChanged(environment_word(expected_environment), document.environment)
 
 
 def keep_unreadable_zip(model, pk, result) -> bool:
@@ -574,10 +658,15 @@ def _refuse_external_receipt(order: Order) -> None:
             f'Si ese registro es un error, anúlalo con su motivo antes de emitir otro.')
 
 
-def get_or_create_fiscal_document(order: Order, *, expected_environment: str | None = None
-                                  ) -> tuple[FiscalDocument, bool]:
+def get_or_create_fiscal_document(order: Order, *, expected_environment: str | None,
+                                  had_console: bool | None = None) -> tuple[FiscalDocument, bool]:
     """
     El comprobante de esta venta, creándolo si no existe. IDEMPOTENTE.
+
+    `expected_environment` es OBLIGATORIO y con nombre (C3b, decisión del propietario 2026-11-30): el ambiente de
+    SUNAT que se confirmó. Con él, un documento nuevo sale en ése o no sale, y uno que ya existe (o que otra petición
+    crea a la vez) de OTRO ambiente se niega con `FiscalEnvironmentChanged`: nunca se entrega bajo un clic que
+    confirmó otro ambiente. `None` dice «sólo el que ya existe» (firmar o reintentar): sin documento, no se crea.
 
     Dos clics en «Emitir» producen UN documento con UN correlativo. La
     restricción de base de datos es la que lo garantiza de verdad —la
@@ -609,6 +698,7 @@ def get_or_create_fiscal_document(order: Order, *, expected_environment: str | N
 
     existing = original_fiscal_documents(order).order_by('-pk').first()
     if existing is not None and existing.status != FiscalDocumentStatus.REJECTED:
+        _same_environment(existing, expected_environment)
         return existing, False
 
     if existing is not None:
@@ -629,13 +719,18 @@ def get_or_create_fiscal_document(order: Order, *, expected_environment: str | N
             f'correlativo sin resolver la causa del rechazo.'
         )
 
-    # C3: en pausa no nace ningún comprobante NUEVO. Antes de la serie y del número.
-    from .fiscal_config import FiscalConfigError as _PausedError, refuse_new_document_while_paused
+    if expected_environment is None:
+        # C3b: a NEW document is issued only in an environment somebody confirmed.
+        raise FiscalError('No se indicó el ambiente de SUNAT (BETA o PRODUCCIÓN): no se emite un comprobante nuevo.')
 
-    try:
-        refuse_new_document_while_paused()
-    except _PausedError as exc:
-        raise FiscalError(str(exc)) from None
+    # C3: en pausa no nace ningún comprobante NUEVO. Antes de la serie y del número (y otra vez bajo el candado).
+    from . import fiscal_config as _console
+
+    if _console.new_documents_paused():
+        raise FiscalIssuingStopped(_console.PAUSED, code='issuing_paused')
+    if had_console is None:
+        # The caller did not sample it at its own first check (the till and «Emitir» do): sampled here.
+        had_console = _console._console_row() is not None
 
     # LA SERIE LA ELIGE UN RESOLVER, no `order_by('pk').first()`.
     #
@@ -651,14 +746,17 @@ def get_or_create_fiscal_document(order: Order, *, expected_environment: str | N
             document_type=document_type,
         )
     except FiscalConfigError as exc:
+        # C3b: an environment that cannot be decided is not «no series»: it has its own code.
+        try:
+            _console.resolve_environment(order.company)
+        except FiscalConfigError:
+            raise FiscalEnvironmentUnavailable(str(exc)) from None
         raise FiscalError(str(exc)) from None
 
     # C3: el ambiente que se mostró a quien vende. Si el modo cambió entre la
     # comprobación y la serie, no se reserva nada (revisión de #468).
     if expected_environment is not None and series.environment != expected_environment:
-        raise FiscalError(
-            f'El ambiente de SUNAT cambió («{expected_environment}» → «{series.environment}»): no se emite. '
-            f'Vuelve a cargar la pantalla.')
+        raise FiscalEnvironmentChanged(environment_word(expected_environment), series.environment)
 
     # Antes de reservar el número: un cobro de pruebas no es una venta (H-11).
     _refuse_rehearsal_payment(order, series.environment)
@@ -685,7 +783,22 @@ def get_or_create_fiscal_document(order: Order, *, expected_environment: str | N
             # order lock that `external_receipts.register` also takes, and
             # before the number is reserved.
             _refuse_external_receipt(order)
+            # C3b (review 2 of #476): the environment is held still from the read below until this transaction
+            # (or the sale's, at the till) commits; a console change takes the same lock exclusively and waits.
+            from . import fiscal_config as _environment
+
+            _environment.lock_environment(exclusive=False)
+            # C3b (re-review of #476): a pause or a switch-off leaves the environment as it was, so it is checked
+            # again here too: one that committed after the checks above refuses, and the reservation unwinds.
+            issuing_still_running(had_console=had_console)
             number = _reserve(series)
+            # C3b (review of #476): the series' environment was compared OUTSIDE this transaction, before the
+            # logo was copied. A console switched in that window would leave a number reserved, and a document
+            # created, in an environment the server no longer operates. Read again HERE, with the series row
+            # locked, in the transaction that reserves the number: a difference unwinds the reservation (the
+            # number goes back) and is the same 409 `environment_changed`. A switch committed after this read
+            # is ordered after this emission, like any other later switch.
+            _environment_still(order.company, series, expected_environment)
             data = _order_to_invoice_data(order, series, number)
             # Se traduce a `FiscalError` para que quien llame tenga UN tipo de
             # excepción. Dejar escapar `FiscalRuleError` hacía que una vista
@@ -734,6 +847,8 @@ def get_or_create_fiscal_document(order: Order, *, expected_environment: str | N
             .order_by('-pk').first()
         )
         if existing is not None:
+            # C3b (review 2 of #476): the winner of the race may be of another environment than this click's.
+            _same_environment(existing, expected_environment)
             return existing, False
         raise
     return document, True
@@ -747,9 +862,12 @@ def refuse_signing_in_another_environment(document: FiscalDocument) -> None:
     del otro ambiente; firmarlo ahora con el certificado y las reglas del ambiente
     actual mezclaría los dos. Se niega antes de tocar nada.
     """
-    from .fiscal_config import resolve_environment
+    from . import fiscal_config
 
-    current = resolve_environment(document.company)
+    try:
+        current = fiscal_config.resolve_environment(document.company)
+    except fiscal_config.FiscalConfigError as exc:
+        raise FiscalEnvironmentUnavailable(str(exc)) from None      # C3b: never signed in BETA «instead»
     if current != document.environment:
         raise FiscalError(
             f'El comprobante {document.document_id} es del ambiente «{document.environment}» y el servidor '

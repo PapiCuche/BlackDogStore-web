@@ -43,7 +43,10 @@ import { PosInFlightNotice, usePosInFlight } from "./PosInFlight";
 import { retryPrintJob } from "../../lib/printing-api";
 import { notifyStockChanged } from "../../../lib/stock-events";
 import Link from "next/link";
-import { PosReceiptSelector, isSelectable } from "./PosReceiptSelector";
+import {
+  PosReceiptSelector, RealEmissionConfirm, isSelectable, needsRealEmissionConfirmation, realEmissionComplete,
+} from "./PosReceiptSelector";
+import { environmentRefusalText, freshReceiptOptions, relabelledOptions } from "../../lib/pos-environment";
 import { PosSaleSteps } from "./PosSaleSteps";
 import { PosSoldUnits } from "./PosSoldUnits";
 import { PosReviewPanel } from "./PosReviewPanel";
@@ -67,6 +70,7 @@ import {
 } from "../../components/InternalControlGuard";
 import {
   PosConflictError,
+  PosEnvironmentChangedError,
   PosPriceChangedError,
   PosStockError,
   PosUnitError,
@@ -139,6 +143,9 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
   onDeviceHandled: () => void;
 }) {
   const companyId = ctx.selectedCompanyId;
+  // C3b: which company the till belongs to NOW, for a read that answers after it changed.
+  const companyRef = useRef(companyId);
+  useEffect(() => { companyRef.current = companyId; }, [companyId]);
   const serviceSlug = ctx.dashboard?.company?.slug ?? null;
   const capabilities = ctx.dashboard?.access.capabilities ?? [];
   // POS-SVC-01. Switching leaves the basket as it was: a service is not a sale.
@@ -159,7 +166,14 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
   const [branch, setBranch] = useState<number | null>(null);
   const [lines, setLines] = useState<Line[]>([]);
   const [payment, setPayment] = useState("cash");
-  const [receiptType, setReceiptType] = useState("");
+  const [receiptType, setReceiptTypeState] = useState("");
+  // C3b (owner, 2026-11-30): a REAL receipt (PRODUCCIÓN) is confirmed expressly, for THIS document and environment;
+  // choosing another document, or the server saying another environment, asks again.
+  const [realConfirmed, setRealConfirmed] = useState(false);
+  const setReceiptType = useCallback((value: string) => {
+    setReceiptTypeState(value);
+    setRealConfirmed(false);
+  }, []);
   const [feedback, setFeedback] = useState<Feedback>(null);
   // DC3: un producto escaneado sin estante que una oferta cubre — la opción, a la vista.
   const [onOrderOffer, setOnOrderOffer] = useState<PosProduct | null>(null);
@@ -530,8 +544,15 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
     setLines((prev) => withQuantity(prev, productId, quantity));
   }
 
+  // C3b: the fiscal option on screen, and whether it would issue a REAL receipt (to be confirmed expressly).
+  const chosenReceipt = (context?.receipt_options ?? []).find((o) => o.value === receiptType) ?? null;
+  const needsRealConfirmation = needsRealEmissionConfirmation(chosenReceipt);
+  // Only a confirmation made with the issuer and the series on screen counts (re-review of #476).
+  const realConfirmedNow = realConfirmed && chosenReceipt !== null && realEmissionComplete(chosenReceipt, branch);
+
   async function charge() {
     if (charging || !lines.length || branch === null || !terms) return;
+    if (needsRealConfirmation && !realConfirmedNow) return;
     const saleKey = keyRef.current;
     if (!saleKey) {
       setFeedback({
@@ -592,10 +613,13 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
         ...(preview && previewFor === currentInputs ? { expected_total: preview.total } : {}),
         receipt_type: receiptType,
         // C3: the SUNAT environment this screen showed; if the server would issue in another, it answers 409.
+        // C3b: a fiscal receipt ALWAYS says it (a missing one is refused, never read as BETA) and, in PRODUCCIÓN,
+        // carries the explicit confirmation of the real emission.
         ...((() => {
-          const shown = (context?.receipt_options ?? []).find((o) => o.value === receiptType)?.environment;
+          const shown = chosenReceipt?.environment;
           return receiptType !== "sales_note" && shown ? { expected_environment: shown } : {};
         })()),
+        ...(needsRealConfirmation ? { confirm_real_emission: realConfirmedNow } : {}),
         terms_confirmed: terms,
         coupon_code: couponCode.trim(),
         manual_discount_type: manualType,
@@ -609,6 +633,7 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
       setDone(result);
       setLines([]);
       setTerms(false);
+      setRealConfirmed(false);
       setCustomer(null);
       setCouponCode("");
       setManualType("");
@@ -645,6 +670,27 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
         setFeedback({
           kind: "warn",
           text: `El precio cambió: el total era ${money(Number(err.expected))} y ahora es ${money(Number(err.current))}. Revisa el nuevo total y vuelve a cobrar.`,
+        });
+      } else if (err instanceof PosEnvironmentChangedError) {
+        // C3b: nothing was charged. The till shows the environment the server operates now and the cashier
+        // charges again, knowingly; the basket and its key stay.
+        // The server said which environment it operates now: options and labels follow it at once, without
+        // waiting for (or trusting) a reload that could fail or answer for another company.
+        const environment = err.environment;
+        setContext((current) => current && {
+          ...current,
+          receipt_options: relabelledOptions(current.receipt_options, environment),
+        });
+        // Whatever was confirmed was confirmed for what the screen said before: it is asked again.
+        setRealConfirmed(false);
+        setFeedback({ kind: "warn", text: environmentRefusalText(err.code, environment) });
+        // Then the fresh options (enabled branches, series, issuer) — guarded: only for this same company, and a
+        // failed read keeps the relabelled ones (review 2 of #476).
+        const askedFor = companyId;
+        void freshReceiptOptions(askedFor, fetchPosContext, () => companyRef.current).then((options) => {
+          if (options === null) return;
+          setContext((current) => current && { ...current, receipt_options: options });
+          setRealConfirmed(false);
         });
       } else if (err instanceof PosStockError) {
         const extra = err.elsewhere.length
@@ -780,7 +826,8 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
               {done.receipt_type === "sales_note"
                 ? `Nota interna: ${done.document_number}`
                 : isFiscalReceipt
-                  ? `Comprobante electrónico: ${done.document_number || "—"}`
+                  // C3b: the environment of THIS receipt (also when the sale was answered again), not the console's.
+                  ? `Comprobante electrónico: ${done.document_number || "—"}${done.document_environment === "production" ? " · PRODUCCIÓN" : done.document_environment === "beta" ? " · BETA" : ""}`
                   : "Sin documento"}
             </p>
             <p>Cliente: {done.customer || "Sin identificar"}</p>
@@ -1703,6 +1750,10 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
                 política de garantía, y que fueron aceptadas.
               </span>
             </label>
+            {needsRealConfirmation && chosenReceipt ? (
+              <RealEmissionConfirm option={chosenReceipt} branch={branch} checked={realConfirmed} disabled={charging}
+                onChange={setRealConfirmed} />
+            ) : null}
 
             <button
               type="button"
@@ -1711,6 +1762,7 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
                 lines.length === 0 ||
                 branch === null ||
                 !terms ||
+                (needsRealConfirmation && !realConfirmedNow) ||
                 unitsMissing > 0 ||
                 unpriced > 0 ||
                 reasonsMissing > 0 ||

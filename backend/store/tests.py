@@ -20393,6 +20393,9 @@ def _c1_sale(**kwargs):
     # the ones that ARE about it pass their own amount and are not routed here.
     if kwargs.get('payment_method', PaymentMethod.CASH) == PaymentMethod.CASH:
         kwargs.setdefault('amount_received', Decimal('1000000.00'))
+    # C3b (owner, 2026-11-30): a fiscal receipt states the environment it was shown in. These tests sell in BETA.
+    if kwargs.get('receipt_type') in Order.ReceiptType.values:
+        kwargs.setdefault('expected_environment', 'beta')
     return _pos.create_pos_sale(**kwargs)
 
 
@@ -42194,7 +42197,7 @@ class Fiscal6ReceiptOptionsTest(Ip1PosBase):
             document_number='20000000001')
         response = client.post(
             '/api/v1/internal/ip1-tienda/sales/pos/sales/',
-            self.sale_body(receipt_type='factura', customer=ruc.pk,
+            self.sale_body(receipt_type='factura', customer=ruc.pk, expected_environment='beta',
                            payment_method='card', amount_received=None),
             format='json')
         self.assertEqual(response.status_code, 400, response.content)
@@ -42227,8 +42230,10 @@ class Fiscal6ReceiptOptionsTest(Ip1PosBase):
         self.assertEqual(set(options), {'sales_note', 'factura', 'boleta'})
         base = {'value', 'label', 'branches', 'enabled', 'disabled_code', 'disabled_reason'}
         for value, option in options.items():
-            # C3: a fiscal option also says which SUNAT environment it would be issued in.
-            self.assertEqual(set(option), base if value == 'sales_note' else base | {'environment'})
+            # C3: a fiscal option also says which SUNAT environment it would be issued in; C3b: a usable one
+            # also says who issues it (for the confirmation of a real emission).
+            fiscal = base | {'environment'} | ({'issuer', 'series'} if option['enabled'] else set())
+            self.assertEqual(set(option), base if value == 'sales_note' else fiscal)
         self.assertEqual(options['boleta']['environment'], 'beta')
         self.assertTrue(options['boleta']['enabled'])
         self.assertFalse(options['factura']['enabled'])
@@ -42240,6 +42245,8 @@ class Fiscal6ReceiptOptionsTest(Ip1PosBase):
 
 class StabilizationPosReceiptTest(Ip1PosBase):
     def sell(self, **over):
+        if over.get('receipt_type') in ('boleta', 'factura'):
+            over.setdefault('expected_environment', 'beta')    # C3b: stated explicitly, BETA too
         return self.client.post('/api/v1/internal/ip1-tienda/sales/pos/sales/',
                                 self.sale_body(**over), format='json')
 
@@ -50263,7 +50270,7 @@ class C22A1DomainTest(TestCase):
         """
         from .fiscal_services import _order_to_invoice_data
         order = self._non_clean_order()
-        doc, created = get_or_create_fiscal_document(order)
+        doc, created = get_or_create_fiscal_document(order, expected_environment='beta')
         self.assertTrue(created)
         self.series.refresh_from_db()
         self.assertEqual(self.series.next_number, 2)
@@ -50281,7 +50288,7 @@ class C22A1DomainTest(TestCase):
         from .fiscal_services import FiscalError
         order = self._non_clean_order(taxable=Decimal('200.00'), tax=Decimal('-80.20'))
         with self.assertRaises(FiscalError):
-            get_or_create_fiscal_document(order)
+            get_or_create_fiscal_document(order, expected_environment='beta')
         self.series.refresh_from_db()
         self.assertEqual(self.series.next_number, 1,
                          'un fallo de reconciliación no gasta correlativo')
@@ -50307,7 +50314,7 @@ class C22A1DomainTest(TestCase):
         OrderItem.objects.create(
             order=order, product=self.product, quantity=1, price=Decimal('100.00'))
         with self.assertRaises(FiscalError):
-            get_or_create_fiscal_document(order)
+            get_or_create_fiscal_document(order, expected_environment='beta')
         self.series.refresh_from_db()
         self.assertEqual(self.series.next_number, 1)
         self.assertEqual(FiscalDocument.objects.count(), 0)
@@ -50316,7 +50323,7 @@ class C22A1DomainTest(TestCase):
 
     def test_the_first_document_takes_the_first_number(self):
         order = self._paid_invoice_order()
-        doc, created = get_or_create_fiscal_document(order)
+        doc, created = get_or_create_fiscal_document(order, expected_environment='beta')
         self.assertTrue(created)
         self.assertEqual(doc.document_id, 'F001-1')
         self.series.refresh_from_db()
@@ -50327,8 +50334,8 @@ class C22A1DomainTest(TestCase):
         IDEMPOTENCIA. Dos clics en «Emitir» no gastan dos correlativos.
         """
         order = self._paid_invoice_order()
-        first, created_first = get_or_create_fiscal_document(order)
-        second, created_second = get_or_create_fiscal_document(order)
+        first, created_first = get_or_create_fiscal_document(order, expected_environment='beta')
+        second, created_second = get_or_create_fiscal_document(order, expected_environment='beta')
 
         self.assertTrue(created_first)
         self.assertFalse(created_second)
@@ -50343,11 +50350,11 @@ class C22A1DomainTest(TestCase):
         rechazado. Reciclarlo produciría dos documentos que alguna vez
         compartieron identificador fiscal.
         """
-        primero, _ = get_or_create_fiscal_document(self._paid_invoice_order())
+        primero, _ = get_or_create_fiscal_document(self._paid_invoice_order(), expected_environment='beta')
         primero.status = FiscalDocumentStatus.REJECTED
         primero.save(update_fields=['status'])
 
-        segundo, creado = get_or_create_fiscal_document(self._paid_invoice_order())
+        segundo, creado = get_or_create_fiscal_document(self._paid_invoice_order(), expected_environment='beta')
         self.assertTrue(creado)
         self.assertEqual(segundo.number, 2)
         self.assertNotEqual(primero.number, segundo.number)
@@ -50366,13 +50373,13 @@ class C22A1DomainTest(TestCase):
         de datos es la que sigue impidiendo dos documentos VIVOS.
         """
         order = self._paid_invoice_order()
-        primero, _ = get_or_create_fiscal_document(order)
+        primero, _ = get_or_create_fiscal_document(order, expected_environment='beta')
         primero.status = FiscalDocumentStatus.REJECTED
         primero.save(update_fields=['status'])
 
         # El servicio se niega: reemitir tiene que ser una decisión.
         with self.assertRaises(FiscalError):
-            get_or_create_fiscal_document(order)
+            get_or_create_fiscal_document(order, expected_environment='beta')
 
         # Pero el modelo lo admitiría, que es lo que deja la puerta abierta al
         # flujo de corrección de una fase futura.
@@ -50401,14 +50408,14 @@ class C22A1DomainTest(TestCase):
         order.status = Order.Status.PENDING_PAYMENT
         order.save(update_fields=['paid', 'status'])
         with self.assertRaises(FiscalError):
-            get_or_create_fiscal_document(order)
+            get_or_create_fiscal_document(order, expected_environment='beta')
 
     def test_a_sale_that_asked_for_a_boleta_is_refused(self):
         order = self._paid_invoice_order()
         order.receipt_type = Order.ReceiptType.BOLETA
         order.save(update_fields=['receipt_type'])
         with self.assertRaises(FiscalError):
-            get_or_create_fiscal_document(order)
+            get_or_create_fiscal_document(order, expected_environment='beta')
 
     def test_a_sale_without_the_c21_snapshot_is_refused(self):
         """
@@ -50419,7 +50426,7 @@ class C22A1DomainTest(TestCase):
         order.taxable_amount = None
         order.save(update_fields=['taxable_amount'])
         with self.assertRaises(FiscalError):
-            get_or_create_fiscal_document(order)
+            get_or_create_fiscal_document(order, expected_environment='beta')
 
     # -- el dinero viene de C2.1 ---------------------------------------------
 
@@ -50428,7 +50435,7 @@ class C22A1DomainTest(TestCase):
         C2.1 MANDA. Ni un céntimo de diferencia entre lo cobrado y lo declarado.
         """
         order = self._paid_invoice_order()
-        doc, _ = get_or_create_fiscal_document(order)
+        doc, _ = get_or_create_fiscal_document(order, expected_environment='beta')
         self.assertEqual(doc.taxable_amount, order.taxable_amount)
         self.assertEqual(doc.tax_amount, order.tax_amount)
         self.assertEqual(doc.total, order.total)
@@ -50440,7 +50447,7 @@ class C22A1DomainTest(TestCase):
         Un comprobante emitido hace dos años sigue diciendo lo que dijo aunque
         la empresa se haya cambiado el nombre.
         """
-        doc, _ = get_or_create_fiscal_document(self._paid_invoice_order())
+        doc, _ = get_or_create_fiscal_document(self._paid_invoice_order(), expected_environment='beta')
         antes = doc.issuer_legal_name
 
         self.company.legal_name = 'OTRO NOMBRE SAC'
@@ -50451,7 +50458,7 @@ class C22A1DomainTest(TestCase):
     # -- envío y reintentos ---------------------------------------------------
 
     def _signed_document(self):
-        doc, _ = get_or_create_fiscal_document(self._paid_invoice_order())
+        doc, _ = get_or_create_fiscal_document(self._paid_invoice_order(), expected_environment='beta')
         key, cert = self_signed_pem('20100066603')
         return sign_fiscal_document(doc, key_pem=key, cert_pem=cert)
 
@@ -50696,7 +50703,7 @@ class C22A1ConcurrencyTest(TransactionTestCase):
         def emitir(order):
             try:
                 barrera.wait(timeout=10)
-                doc, _ = get_or_create_fiscal_document(order)
+                doc, _ = get_or_create_fiscal_document(order, expected_environment='beta')
                 numeros.append(doc.number)
             except Exception as exc:  # noqa: BLE001
                 errores.append(exc)
@@ -50733,7 +50740,7 @@ class C22A1ConcurrencyTest(TransactionTestCase):
         def emitir():
             try:
                 barrera.wait(timeout=10)
-                doc, _ = get_or_create_fiscal_document(order)
+                doc, _ = get_or_create_fiscal_document(order, expected_environment='beta')
                 docs.append(doc.pk)
             except Exception as exc:  # noqa: BLE001
                 errores.append(exc)
@@ -50798,7 +50805,7 @@ class C22A1ConcurrencyTest(TransactionTestCase):
         def emitir(order):
             try:
                 barrera.wait(timeout=15)
-                doc, _ = get_or_create_fiscal_document(order)
+                doc, _ = get_or_create_fiscal_document(order, expected_environment='beta')
                 resultados.append((doc.company_id, doc.number))
             except Exception as exc:  # noqa: BLE001
                 errores.append(exc)
@@ -50830,7 +50837,7 @@ class C22A1ConcurrencyTest(TransactionTestCase):
 
         from django.db import connection
 
-        doc, _ = get_or_create_fiscal_document(self._order())
+        doc, _ = get_or_create_fiscal_document(self._order(), expected_environment='beta')
         key, cert = self_signed_pem('20100066603')
         doc = sign_fiscal_document(doc, key_pem=key, cert_pem=cert)
 
@@ -50891,7 +50898,7 @@ class C22A1ConcurrencyTest(TransactionTestCase):
         def emitir():
             try:
                 barrera.wait(timeout=10)
-                doc, _ = get_or_create_fiscal_document(order)
+                doc, _ = get_or_create_fiscal_document(order, expected_environment='beta')
                 creados.append(doc.pk)
             except Exception as exc:  # noqa: BLE001
                 errores.append(type(exc).__name__)
@@ -50917,7 +50924,7 @@ class C22A1ConcurrencyTest(TransactionTestCase):
         """
         numeros = []
         for _ in range(6):
-            doc, creado = get_or_create_fiscal_document(self._order())
+            doc, creado = get_or_create_fiscal_document(self._order(), expected_environment='beta')
             self.assertTrue(creado)
             numeros.append(doc.number)
         self.assertEqual(numeros, list(range(1, 7)))
@@ -50932,7 +50939,7 @@ class C22A1ConcurrencyTest(TransactionTestCase):
         """
         from django.db import IntegrityError
 
-        doc, _ = get_or_create_fiscal_document(self._order())
+        doc, _ = get_or_create_fiscal_document(self._order(), expected_environment='beta')
         with self.assertRaises(IntegrityError):
             FiscalDocument.objects.create(
                 order=self._order(), company=self.company,
@@ -50994,14 +51001,14 @@ class C22A1TenantIsolationTest(TestCase):
         order_b = self._order_de(self.b, producto_b)
 
         with self.assertRaises(FiscalError) as ctx:
-            get_or_create_fiscal_document(order_b)
+            get_or_create_fiscal_document(order_b, expected_environment='beta')
         self.assertIn('serie', str(ctx.exception).lower())
         self.serie_a.refresh_from_db()
         self.assertEqual(self.serie_a.next_number, 1, 'se gastó el contador de A')
 
     def test_a_document_belongs_to_the_company_of_its_sale(self):
         doc, _ = get_or_create_fiscal_document(
-            self._order_de(self.a, self.producto_a))
+            self._order_de(self.a, self.producto_a), expected_environment='beta')
         self.assertEqual(doc.company_id, self.a.pk)
         self.assertEqual(
             FiscalDocument.objects.filter(company=self.b).count(), 0)
@@ -51311,13 +51318,13 @@ class C22BRejectionPolicyTest(TestCase):
 
     def test_a_rejected_document_is_terminal_for_the_generic_button(self):
         order = self._order()
-        doc, _ = get_or_create_fiscal_document(order)
+        doc, _ = get_or_create_fiscal_document(order, expected_environment='beta')
         doc.status = FiscalDocumentStatus.REJECTED
         doc.sunat_response_code = '2335'
         doc.save(update_fields=['status', 'sunat_response_code'])
 
         with self.assertRaises(FiscalError) as ctx:
-            get_or_create_fiscal_document(order)
+            get_or_create_fiscal_document(order, expected_environment='beta')
         mensaje = str(ctx.exception)
         self.assertIn(doc.document_id, mensaje)
         self.assertIn('2335', mensaje)
@@ -51328,7 +51335,7 @@ class C22BRejectionPolicyTest(TestCase):
         número y dejaba un hueco que hay que explicar ante SUNAT.
         """
         order = self._order()
-        doc, _ = get_or_create_fiscal_document(order)
+        doc, _ = get_or_create_fiscal_document(order, expected_environment='beta')
         doc.status = FiscalDocumentStatus.REJECTED
         doc.save(update_fields=['status'])
         self.series.refresh_from_db()
@@ -51336,7 +51343,7 @@ class C22BRejectionPolicyTest(TestCase):
 
         for _ in range(3):
             with self.assertRaises(FiscalError):
-                get_or_create_fiscal_document(order)
+                get_or_create_fiscal_document(order, expected_environment='beta')
 
         self.series.refresh_from_db()
         self.assertEqual(self.series.next_number, contador)
@@ -51345,7 +51352,7 @@ class C22BRejectionPolicyTest(TestCase):
     def test_reading_a_rejected_document_still_works(self):
         """Rechazado no significa invisible: hay que poder ver por qué."""
         order = self._order()
-        doc, _ = get_or_create_fiscal_document(order)
+        doc, _ = get_or_create_fiscal_document(order, expected_environment='beta')
         doc.status = FiscalDocumentStatus.REJECTED
         doc.save(update_fields=['status'])
         self.assertEqual(
@@ -51382,7 +51389,7 @@ class C22BSubmissionClaimTest(TestCase):
             fulfillment_branch=self.company.default_inventory_branch)
         OrderItem.objects.create(
             order=order, product=self.product, quantity=1, price=Decimal('118.00'))
-        doc, _ = get_or_create_fiscal_document(order)
+        doc, _ = get_or_create_fiscal_document(order, expected_environment='beta')
         key, cert = self_signed_pem('20100066603')
         self.doc = sign_fiscal_document(doc, key_pem=key, cert_pem=cert)
 
@@ -51506,14 +51513,14 @@ class C22BDiscountFailsClosedTest(TestCase):
 
     def test_a_sale_without_a_discount_still_issues(self):
         """La negativa es para el descuento, no para todas las ventas."""
-        doc, creado = get_or_create_fiscal_document(self._order())
+        doc, creado = get_or_create_fiscal_document(self._order(), expected_environment='beta')
         self.assertTrue(creado)
         self.assertEqual(doc.total, Decimal('236.00'))
 
     def test_a_discounted_sale_is_refused_with_a_reason(self):
         """`_order` deja `discount_source` en `none`: un descuento sin origen."""
         with self.assertRaises(FiscalError) as ctx:
-            get_or_create_fiscal_document(self._order(descuento=Decimal('18.00')))
+            get_or_create_fiscal_document(self._order(descuento=Decimal('18.00')), expected_environment='beta')
         mensaje = str(ctx.exception).lower()
         self.assertIn('descuento', mensaje)
         self.assertIn('origen', mensaje)
@@ -51529,7 +51536,7 @@ class C22BDiscountFailsClosedTest(TestCase):
         for _ in range(3):
             with self.assertRaises(FiscalError):
                 get_or_create_fiscal_document(
-                    self._order(descuento=Decimal('18.00')))
+                    self._order(descuento=Decimal('18.00')), expected_environment='beta')
         serie.refresh_from_db()
         self.assertEqual(serie.next_number, antes)
         self.assertEqual(FiscalDocument.objects.count(), 0)
@@ -51612,7 +51619,7 @@ class C22BRecipientTest(TestCase):
         venta dijera DNI: el número viajaba con la etiqueta equivocada y SUNAT
         recibía una declaración falsa sobre qué documento identifica al comprador.
         """
-        doc, _ = get_or_create_fiscal_document(self._order())
+        doc, _ = get_or_create_fiscal_document(self._order(), expected_environment='beta')
         self.assertEqual(doc.customer_doc_type, '6')
 
     def test_a_factura_with_a_dni_is_refused_before_spending_a_number(self):
@@ -51623,7 +51630,7 @@ class C22BRecipientTest(TestCase):
         antes = self.series.next_number
         with self.assertRaises(FiscalError) as ctx:
             get_or_create_fiscal_document(self._order(
-                document_type=Order.DocumentType.DNI, document_number='12345678'))
+                document_type=Order.DocumentType.DNI, document_number='12345678'), expected_environment='beta')
         self.assertIn('boleta', str(ctx.exception).lower())
 
         self.series.refresh_from_db()
@@ -51634,7 +51641,7 @@ class C22BRecipientTest(TestCase):
     def test_a_sale_without_a_recipient_name_is_refused(self):
         antes = self.series.next_number
         with self.assertRaises(FiscalError):
-            get_or_create_fiscal_document(self._order(customer_name=''))
+            get_or_create_fiscal_document(self._order(customer_name=''), expected_environment='beta')
         self.series.refresh_from_db()
         self.assertEqual(self.series.next_number, antes)
 
@@ -51659,7 +51666,7 @@ class C22BRecipientTest(TestCase):
         OrderItem.objects.create(
             order=order, product=producto, quantity=1, price=Decimal('118.00'))
         with self.assertRaises(FiscalError):
-            get_or_create_fiscal_document(order)
+            get_or_create_fiscal_document(order, expected_environment='beta')
 
 
 @override_settings(
@@ -51719,7 +51726,8 @@ class C22BFiscalApiTest(TestCase):
         with override_settings(FISCAL_CERT_PEM=self.cert_pem,
                                FISCAL_KEY_PEM=self.key_pem):
             return self._as(user or self.emisor).post(
-                f'/api/admin/orders/{(order or self.order).pk}/fiscal-document/')
+                f'/api/admin/orders/{(order or self.order).pk}/fiscal-document/',
+                {'expected_environment': 'beta'}, format='json')    # C3b: stated explicitly, BETA too
 
     # -- forma de la respuesta ------------------------------------------------
 
@@ -51907,7 +51915,7 @@ class C22BFiscalTenantIsolationTest(TestCase):
             order=self.order_a, product=producto, quantity=1,
             price=Decimal('118.00'))
 
-        doc, _ = get_or_create_fiscal_document(self.order_a)
+        doc, _ = get_or_create_fiscal_document(self.order_a, expected_environment='beta')
         key, cert = self_signed_pem('20100066603')
         self.doc_a = sign_fiscal_document(doc, key_pem=key, cert_pem=cert)
         self.doc_a = submit_fiscal_document(self.doc_a, _FakeProvider(_accepted()))
@@ -52060,7 +52068,7 @@ class C22BFiscalPdfTest(TestCase):
             fulfillment_branch=self.company.default_inventory_branch)
         OrderItem.objects.create(
             order=order, product=producto, quantity=1, price=Decimal('118.00'))
-        doc, _ = get_or_create_fiscal_document(order)
+        doc, _ = get_or_create_fiscal_document(order, expected_environment='beta')
         key, cert = self_signed_pem('20100066603')
         self.doc = sign_fiscal_document(doc, key_pem=key, cert_pem=cert)
 
@@ -52136,7 +52144,7 @@ class C22BFiscalPdfTest(TestCase):
             status=Order.Status.PAID, paid=True, paid_at=legal,
             fulfillment_branch=self.company.default_inventory_branch)
         OrderItem.objects.create(order=order, product=prod, quantity=1, price=Decimal('118.00'))
-        doc, _ = get_or_create_fiscal_document(order)
+        doc, _ = get_or_create_fiscal_document(order, expected_environment='beta')
         key, cert = self_signed_pem('20100066603')
         doc = sign_fiscal_document(doc, key_pem=key, cert_pem=cert)
 
@@ -52301,7 +52309,8 @@ class C22BAdversarialTest(TestCase):
         with override_settings(FISCAL_CERT_PEM=cert.decode(),
                                FISCAL_KEY_PEM=key.decode()):
             return self._client().post(
-                f'/api/admin/orders/{order.pk}/fiscal-document/')
+                f'/api/admin/orders/{order.pk}/fiscal-document/',
+                {'expected_environment': 'beta'}, format='json')    # C3b: stated explicitly, BETA too
 
     def test_sabotage_4_two_issue_clicks_produce_one_correlativo(self):
         """Doble clic en «Emitir»."""
@@ -54919,8 +54928,8 @@ class H412SelectedBranchWebTest(H412ScopeBase):
             company=self.company, document_type=_H412DocType.INVOICE,
             series='F001', next_number=1,
         )
-        doc_b, _ = _h412_issue(self.b1)
-        doc_a, _ = _h412_issue(self.a1)
+        doc_b, _ = _h412_issue(self.b1, expected_environment='beta')
+        doc_a, _ = _h412_issue(self.a1, expected_environment='beta')
         base = '/api/admin/fiscal-documents'
 
         submitted = self.web_send(self.selected_a, 'post', f'{base}/{doc_b.pk}/submit/')
@@ -57161,7 +57170,7 @@ class C22CReconcileServiceTest(TestCase):
     def _errored_doc(self):
         """Un comprobante firmado cuyo envío quedó en SUBMISSION_ERROR."""
         with override_settings(FISCAL_CERT_PEM=self.cert_pem, FISCAL_KEY_PEM=self.key_pem):
-            doc, _ = get_or_create_fiscal_document(self._order())
+            doc, _ = get_or_create_fiscal_document(self._order(), expected_environment='beta')
             doc = sign_fiscal_document(doc, key_pem=self.key_pem.encode(),
                                        cert_pem=self.cert_pem.encode())
         doc = submit_fiscal_document(doc, _FakeProvider(ProviderResult(
@@ -57248,7 +57257,7 @@ class C22CReconcileServiceTest(TestCase):
 
     def test_an_unsent_document_cannot_be_reconciled(self):
         with override_settings(FISCAL_CERT_PEM=self.cert_pem, FISCAL_KEY_PEM=self.key_pem):
-            doc, _ = get_or_create_fiscal_document(self._order())
+            doc, _ = get_or_create_fiscal_document(self._order(), expected_environment='beta')
             doc = sign_fiscal_document(doc, key_pem=self.key_pem.encode(),
                                        cert_pem=self.cert_pem.encode())
         self.assertEqual(doc.status, FiscalDocumentStatus.SIGNED)
@@ -57372,7 +57381,7 @@ class C22CReconcileApiTest(TestCase):
         with override_settings(FISCAL_ENABLED=True, FISCAL_SOL_RUC='20100066603',
                                FISCAL_SOL_USER='MODDATOS', FISCAL_SOL_PASSWORD='moddatos',
                                FISCAL_CERT_PEM=self.cert_pem, FISCAL_KEY_PEM=self.key_pem):
-            doc, _ = get_or_create_fiscal_document(self._order())
+            doc, _ = get_or_create_fiscal_document(self._order(), expected_environment='beta')
             doc = sign_fiscal_document(doc, key_pem=self.key_pem.encode(),
                                        cert_pem=self.cert_pem.encode())
         return submit_fiscal_document(doc, _FakeProvider(ProviderResult(
@@ -57519,7 +57528,7 @@ class C22DBoletaTest(TestCase):
         return order
 
     def _issue(self, order):
-        doc, _ = get_or_create_fiscal_document(order)
+        doc, _ = get_or_create_fiscal_document(order, expected_environment='beta')
         return sign_fiscal_document(doc, key_pem=self.key_pem.encode(),
                                     cert_pem=self.cert_pem.encode())
 
@@ -57547,7 +57556,7 @@ class C22DBoletaTest(TestCase):
         order = self._boleta(price='800.00', total='800.00',
                              taxable='677.97', tax='122.03')
         with self.assertRaises(FiscalError):
-            get_or_create_fiscal_document(order)
+            get_or_create_fiscal_document(order, expected_environment='beta')
         self.series.refresh_from_db()
         self.assertEqual(self.series.next_number, 1)
         self.assertEqual(FiscalDocument.objects.count(), 0)
@@ -57586,7 +57595,7 @@ class C22DBoletaTest(TestCase):
         with self.assertRaises(FiscalError) as ctx:
             get_or_create_fiscal_document(
                 self._boleta(discount='10.00', total='108.00', subtotal='118.00',
-                             taxable='91.53', tax='16.47'))
+                             taxable='91.53', tax='16.47'), expected_environment='beta')
         self.assertIn('origen', str(ctx.exception))
         self.assertEqual(FiscalDocument.objects.count(), 0)
         self.series.refresh_from_db()
@@ -57633,14 +57642,14 @@ class C22DBoletaTest(TestCase):
         Order.objects.filter(pk=order.pk).update(subtotal_amount=None)
         order.refresh_from_db()
         with self.assertRaises(FiscalError) as ctx:
-            get_or_create_fiscal_document(order)
+            get_or_create_fiscal_document(order, expected_environment='beta')
         self.assertIn('subtotal', str(ctx.exception))
         self.assertEqual(FiscalDocument.objects.count(), 0)
 
     def test_a_non_taxed_boleta_fails_closed(self):
         with self.assertRaises(FiscalError):
             get_or_create_fiscal_document(
-                self._boleta(treatment='exempt', tax='0.00', taxable='118.00'))
+                self._boleta(treatment='exempt', tax='0.00', taxable='118.00'), expected_environment='beta')
         self.assertEqual(FiscalDocument.objects.count(), 0)
 
     def test_the_boleta_resolver_does_not_borrow_the_factura_series(self):
@@ -57665,7 +57674,7 @@ class C22DBoletaTest(TestCase):
         OrderItem.objects.create(order=order, product=prod, quantity=1,
                                  price=Decimal('118.00'))
         with self.assertRaises(FiscalError):
-            get_or_create_fiscal_document(order)
+            get_or_create_fiscal_document(order, expected_environment='beta')
 
     def test_the_qr_of_a_boleta_uses_type_03_and_the_buyer_doc(self):
         from .fiscal_pdf_services import build_fiscal_context
@@ -57696,7 +57705,7 @@ class C22DBoletaTest(TestCase):
         order = self._boleta(name='CLIENTE')
         order.paid_at = paid
         order.save(update_fields=['paid_at'])
-        doc, _ = get_or_create_fiscal_document(order)
+        doc, _ = get_or_create_fiscal_document(order, expected_environment='beta')
         self.assertEqual(timezone.localtime(doc.issued_at).date(), paid.date())
 
 
@@ -57762,7 +57771,7 @@ class Fiscal6DiscountDeclarationTest(TestCase):
         return order
 
     def _issue(self, order):
-        doc, _ = get_or_create_fiscal_document(order)
+        doc, _ = get_or_create_fiscal_document(order, expected_environment='beta')
         return sign_fiscal_document(doc, key_pem=self.key_pem, cert_pem=self.cert_pem)
 
     def _xml(self, doc):
@@ -58163,7 +58172,7 @@ class Fiscal6DiscountDeclarationTest(TestCase):
     def _assert_refused(self, order, *fragments):
         before = self.boleta_series.next_number
         with self.assertRaises(FiscalError) as ctx:
-            get_or_create_fiscal_document(order)
+            get_or_create_fiscal_document(order, expected_environment='beta')
         for fragment in fragments:
             self.assertIn(fragment, str(ctx.exception))
         self.assertEqual(FiscalDocument.objects.filter(order=order).count(), 0)
@@ -59190,7 +59199,7 @@ class Fiscal5aNoteBase(TestCase):
         return order
 
     def _accepted_invoice(self):
-        doc, _ = get_or_create_fiscal_document(self._paid_invoice_order())
+        doc, _ = get_or_create_fiscal_document(self._paid_invoice_order(), expected_environment='beta')
         key, cert = self_signed_pem('20100066603')
         self._key, self._cert = key, cert
         doc = sign_fiscal_document(doc, key_pem=key, cert_pem=cert)
@@ -59314,7 +59323,7 @@ class Fiscal5aCreditNoteTest(Fiscal5aNoteBase):
         # §10: sin CDR aceptado, no hay nota.
         from .fiscal_note_services import create_fiscal_note
         from .fiscal_services import FiscalError
-        doc, _ = get_or_create_fiscal_document(self._paid_invoice_order())
+        doc, _ = get_or_create_fiscal_document(self._paid_invoice_order(), expected_environment='beta')
         key, cert = self_signed_pem('20100066603')
         doc = sign_fiscal_document(doc, key_pem=key, cert_pem=cert)  # firmada, sin enviar
         with self.assertRaises(FiscalError):
@@ -59453,7 +59462,7 @@ class Fiscal5aNoteApiTest(TestCase):
         return order
 
     def _accepted_original(self):
-        doc, _ = get_or_create_fiscal_document(self._order())
+        doc, _ = get_or_create_fiscal_document(self._order(), expected_environment='beta')
         doc = sign_fiscal_document(
             doc, key_pem=self.key_pem.encode(), cert_pem=self.cert_pem.encode())
         return submit_fiscal_document(doc, _FakeProvider(_accepted()))
@@ -59500,7 +59509,7 @@ class Fiscal5aNoteApiTest(TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.data['id'], self.original.pk)
         with self.subTest(surface='idempotent issuance'):
-            document, created = get_or_create_fiscal_document(order)
+            document, created = get_or_create_fiscal_document(order, expected_environment='beta')
             self.assertFalse(created)
             self.assertEqual(document.pk, self.original.pk)
 
@@ -59549,7 +59558,7 @@ class Fiscal5aNoteApiTest(TestCase):
 
     def test_a_note_on_an_unaccepted_original_is_refused(self):
         # Un original firmado pero sin CDR: no procede una nota.
-        doc, _ = get_or_create_fiscal_document(self._order())
+        doc, _ = get_or_create_fiscal_document(self._order(), expected_environment='beta')
         doc = sign_fiscal_document(
             doc, key_pem=self.key_pem.encode(), cert_pem=self.cert_pem.encode())
         with override_settings(FISCAL_CERT_PEM=self.cert_pem,
@@ -59646,7 +59655,7 @@ class Fiscal5aBoletaNotePendingTest(Fiscal5aNoteBase):
         FiscalSeries.objects.create(
             company=self.company, document_type=FiscalDocumentType.RECEIPT,
             series='B001')
-        doc, _ = get_or_create_fiscal_document(order)
+        doc, _ = get_or_create_fiscal_document(order, expected_environment='beta')
         key, cert = self_signed_pem('20100066603')
         self._key, self._cert = key, cert
         # Una boleta se otorga al firmarse; su envío va por el Resumen.
@@ -59687,7 +59696,7 @@ class Fiscal5aReviewHardeningTest(Fiscal5aNoteBase):
     _CAC = 'urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2'
 
     def _accepted(self, order):
-        doc, _ = get_or_create_fiscal_document(order)
+        doc, _ = get_or_create_fiscal_document(order, expected_environment='beta')
         key, cert = self_signed_pem('20100066603')
         self._key, self._cert = key, cert
         doc = sign_fiscal_document(doc, key_pem=key, cert_pem=cert)
@@ -59877,7 +59886,7 @@ class Fiscal5bAcceptanceDateTest(Fiscal5aNoteBase):
     """
 
     def _signed(self):
-        doc, _ = get_or_create_fiscal_document(self._paid_invoice_order())
+        doc, _ = get_or_create_fiscal_document(self._paid_invoice_order(), expected_environment='beta')
         key, cert = self_signed_pem('20100066603')
         self._key, self._cert = key, cert
         return sign_fiscal_document(doc, key_pem=key, cert_pem=cert)
@@ -59942,7 +59951,7 @@ class Fiscal5bGrantEvidenceTest(Fiscal5aNoteBase):
     """
 
     def test_a_freshly_issued_document_has_no_grant_evidence(self):
-        doc, _ = get_or_create_fiscal_document(self._paid_invoice_order())
+        doc, _ = get_or_create_fiscal_document(self._paid_invoice_order(), expected_environment='beta')
         self.assertIsNone(doc.granted_at)
         self.assertEqual(doc.granted_method, '')
         self.assertIsNone(doc.granted_by)
@@ -59952,7 +59961,7 @@ class Fiscal5bGrantEvidenceTest(Fiscal5aNoteBase):
         # «CDR aceptada» NO es «otorgado». Son hechos distintos y el artículo 14
         # depende del segundo, no del primero.
         key, cert = self_signed_pem('20100066603')
-        doc, _ = get_or_create_fiscal_document(self._paid_invoice_order())
+        doc, _ = get_or_create_fiscal_document(self._paid_invoice_order(), expected_environment='beta')
         doc = sign_fiscal_document(doc, key_pem=key, cert_pem=cert)
         doc = submit_fiscal_document(doc, _FakeProvider(_accepted()))
         self.assertTrue(doc.is_accepted)
@@ -60154,7 +60163,7 @@ class Fiscal5bVoidServiceTest(Fiscal5aNoteBase):
         from .fiscal_services import FiscalError
         from .fiscal_void_services import check_void_eligible
         key, cert = self_signed_pem('20100066603')
-        doc, _ = get_or_create_fiscal_document(self._paid_invoice_order())
+        doc, _ = get_or_create_fiscal_document(self._paid_invoice_order(), expected_environment='beta')
         doc = sign_fiscal_document(doc, key_pem=key, cert_pem=cert)
         with self.assertRaises(FiscalError):
             check_void_eligible(doc)
@@ -60669,7 +60678,7 @@ class Fiscal5bVoidApiTest(TestCase):
             fulfillment_branch=self.company.default_inventory_branch)
         OrderItem.objects.create(
             order=order, product=self.product, quantity=1, price=Decimal('118.00'))
-        doc, _ = get_or_create_fiscal_document(order)
+        doc, _ = get_or_create_fiscal_document(order, expected_environment='beta')
         doc = sign_fiscal_document(
             doc, key_pem=self.key_pem.encode(), cert_pem=self.cert_pem.encode())
         return submit_fiscal_document(doc, _FakeProvider(_accepted()))

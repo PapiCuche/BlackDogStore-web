@@ -43,6 +43,56 @@ copió ninguna credencial real.
   un BORRADOR para la empresa dueña del RUC. `reseal_integration_secrets` también vuelve a sellar estas credenciales.
 - Release propia (no R17), con su SHA, kit y ensayo. Decisiones P1–P7 del propietario (2026-11-30) en el ADR §9.
 
+## 2026-11-30 — SUNAT C3b, primera parte: guardas de ambiente · PR abierto, sin fusionar ni desplegar · sin migraciones
+
+Una venta de caja o una conversión de cotización no emite nunca un comprobante en un ambiente de SUNAT distinto del que
+confirmó quien cobra. No activa nada: `FISCAL_PRODUCTION_ENABLED` sigue apagado y la consola sigue en BETA.
+- La caja **fija** el ambiente al empezar el cobro y el comprobante sale en ése o no sale. Un cambio de la consola en
+  cualquier sentido (BETA→PRODUCCIÓN o PRODUCCIÓN→BETA) entre la confirmación y el documento responde 409
+  `environment_changed` y no escribe nada: ni venta, ni número, ni stock. Antes, sin `expected_environment`, el
+  documento salía en el ambiente de la serie que tocara.
+- Un ambiente que el servidor no puede decidir (producción elegida y no disponible) es una negativa clara (400), no un 500.
+  Con G6 (#478) fusionado, la caja, la conversión, «Emitir» y las notas fijan el ambiente de las credenciales
+  (`credentials['environment']`, una sola lectura): nunca se gasta un correlativo con credenciales de otro ambiente.
+- «Emitir» sobre un pedido ya pagado (`POST admin/orders/<id>/fiscal-document/`) fija el ambiente igual: un cambio antes de
+  reservar la serie es 409 auditado.
+- Decisión del propietario D1 (2026-11-30): antes de «Preparar» la pantalla muestra el emisor (razón social y nombre
+  comercial), RUC, ambiente, tipo, serie y si se puede emitir (`GET admin/orders/<id>/fiscal-document/context/`, sólo lectura, sin secretos, con
+  `sales.fiscal.issue` y dentro de la empresa). En BETA dice que no tiene validez tributaria; en PRODUCCIÓN exige marcar
+  la confirmación de emisión real. El servidor exige `expected_environment` y, en producción, `confirm_real_emission`
+  para un documento nuevo (409 `environment_changed` / `production_confirmation_required`, auditados); firmar o
+  reintentar uno existente no pide nada y devuelve el mismo documento, salvo que la pantalla diga otro ambiente que el
+  del documento ya creado (409).
+- Decisiones definitivas del propietario (2026-11-30): toda emisión NUEVA (caja, conversión, «Emitir») dice el ambiente,
+  también en BETA: sin él, 409 `environment_missing` (ya no se fija BETA en silencio). La app móvil v1 sigue con su nota
+  interna y no emite boleta ni factura sin ambiente. En PRODUCCIÓN la caja y la conversión también exigen
+  `confirm_real_emission` (409 `production_confirmation_required`), con empresa, RUC, tipo y serie a la vista.
+- Revisión 2: el ambiente se relee con la serie bloqueada al reservar el correlativo, un cambio de consola espera a las
+  emisiones en curso (y ellas a él) con un candado del ambiente, y un documento de otro ambiente nunca se entrega ni se
+  firma bajo un clic que confirmó otro. Códigos y cuerpos en `docs/sunat-estado-2026-11.md` §6.3.
+- Decisión D3: pruebas de navegador `frontend/e2e/fiscal-env.spec.ts` (Chromium y WebKit, 5 escenarios: caja,
+  cotizaciones y «Emitir» en los dos sentidos, otra empresa, correlativos y ningún envío) y trabajo de CI
+  `e2e-fiscal-env.yml` con base desechable y Django detrás de un proxy inexistente: nada puede llegar a SUNAT.
+- La conversión de cotizaciones manda `expected_environment` y sigue las reglas de la caja: una conversión con
+  comprobante que no lo dice se niega, en BETA y en PRODUCCIÓN.
+- Cada negativa por ambiente queda en la bitácora de la empresa (`fiscal_issue_refused`, motivo `environment_changed`),
+  sin secretos.
+- La caja y el diálogo de conversión muestran el ambiente nuevo (también en el texto de cada opción) y cobran sólo si se
+  vuelve a pulsar, con la misma clave.
+- Se mantiene: un reintento con la misma clave devuelve la venta ya hecha, sin otro documento; numeración propia por
+  ambiente; otra empresa no recibe documento ni número de la consola ajena (con una sola Clave SOL, falla cerrado).
+- Pruebas: `store/test_sunat_c3b_env_guard.py`, `test_sunat_c3b_order_issue.py`, `test_sunat_c3b_explicit_env.py`,
+  `test_sunat_c3b_review2.py` y `test_sunat_c3b_review3.py`, con carreras reales de dos conexiones en PostgreSQL
+  (cambio de ambiente, pausa y apagado por la consola real, candado de la consola); frontend
+  `pos-environment-changed.test.ts`, `pos-environment-refusal.test.tsx`, `sales-quotes.test.tsx` y
+  `fiscal-document-panel.test.tsx`; Playwright arriba.
+- Revisión 3: la pausa y el apagado también se releen bajo el candado (`issuing_paused`, `issuing_unavailable`); la
+  consola no hace cola tras una venta lenta (409 «reintenta», auditado); tras un 409 de ambiente la confirmación de
+  emisión real no se puede marcar hasta tener el emisor y la serie nuevos.
+- Queda para la siguiente parte de C3b: envío programado y Resumen Diario con alertas. Las notas de crédito y débito
+  entran en esta (candado, pausa, apagado y ambiente). #467 (G5) y #478 (G6-1) están fusionados e integrados; fuera:
+  G6-2 y `AddressTypeCode`.
+
 ## 2026-11-30 — R17 candidata `d9500293` ENSAYADA en prod-02 · sin migraciones · NO desplegada (espera «GO despliegue d950029 prod-02»)
 
 - Autorización del propietario (2026-11-30): compilar y ensayar R17 sobre copias aisladas; no autoriza desplegar.

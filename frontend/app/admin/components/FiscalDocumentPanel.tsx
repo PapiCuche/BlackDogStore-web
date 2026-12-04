@@ -14,18 +14,27 @@
  * a comprobarse en el servidor, y ocultar un botón nunca impidió que alguien
  * llame a la ruta.
  *
+ * ANTES DE PREPARAR SE MUESTRA QUÉ SE EMITIRÍA (SUNAT C3b · D1). Empresa y RUC,
+ * ambiente (BETA o PRODUCCIÓN), tipo, serie y si se puede emitir ahora. En BETA
+ * se dice que no tiene validez tributaria; en PRODUCCIÓN la emisión real se
+ * confirma expresamente. Se manda el ambiente mostrado y el servidor lo vuelve a
+ * comprobar: si cambió, no emite nada (409) y aquí se vuelve a mostrar.
+ *
  * NO SE DICE «ACEPTADA» SIN CONSTANCIA. El estado que se pinta es el que manda
  * el backend, que sólo lo marca aceptado cuando hay CDR persistida.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import {
   downloadFiscalArtifact,
   fetchFiscalDocument,
+  fetchFiscalIssueContext,
+  FiscalIssueRefused,
   issueFiscalDocument,
   reconcileFiscalDocument,
   submitFiscalDocument,
   type FiscalDocument,
+  type FiscalIssueContext,
 } from "../../lib/fiscal";
 
 type Props = {
@@ -75,6 +84,77 @@ export function FiscalDocumentPanel({ orderId, isPaid, receiptType, canIssue = f
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
+  // D1: what «Preparar» would issue, read before it is done; and the explicit confirmation of a real emission.
+  const [issueContext, setIssueContext] = useState<FiscalIssueContext | null>(null);
+  const [contextError, setContextError] = useState<string | null>(null);
+  const [contextTick, setContextTick] = useState(0);
+  const [confirmed, setConfirmed] = useState(false);
+  const confirmId = useId();
+  const needsContext = canIssue && isPaid && !loading && !loadFailed && !document;
+
+  useEffect(() => {
+    if (!needsContext) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const found = await fetchFiscalIssueContext(orderId);
+        if (cancelled) return;
+        if (found.document) {
+          // Somebody else prepared it meanwhile: show THAT document (it keeps its environment), not a dead button.
+          const existing = await fetchFiscalDocument(orderId);
+          if (!cancelled && existing) { setDocument(existing); return; }
+        }
+        if (!cancelled) { setIssueContext(found); setContextError(null); }
+      } catch (err) {
+        if (!cancelled) {
+          setIssueContext(null);
+          setContextError(err instanceof Error ? err.message : "No se pudo consultar qué se emitiría.");
+        }
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [orderId, needsContext, contextTick]);
+
+  async function prepare() {
+    if (busy) return;
+    if (document) {
+      // Signing the document that already exists: it keeps its environment and its number.
+      await run("issue", () => issueFiscalDocument(orderId));
+      return;
+    }
+    if (!issueContext) return;
+    setBusy("issue");
+    setError(null);
+    try {
+      setDocument(await issueFiscalDocument(orderId, {
+        expected_environment: issueContext.environment,
+        ...(issueContext.requires_confirmation ? { confirm_real_emission: confirmed } : {}),
+      }));
+    } catch (err) {
+      if (err instanceof FiscalIssueRefused) {
+        // Nothing was issued. What the server operates now is read again and confirmed again; the stale context
+        // leaves the screen at once, so a quick second click cannot send it again.
+        setConfirmed(false);
+        setIssueContext(null);
+        setContextTick((tick) => tick + 1);
+        // C3b: a document of another environment already exists — the server names it, and the context read
+        // again shows THAT document instead of «Preparar».
+        setError(err.document
+          ? `Esta venta ya tiene el comprobante ${err.document.identifier} de ${err.document.environment === "production" ? "PRODUCCIÓN" : "BETA"}: no se emitió ni se firmó nada bajo tu confirmación.`
+          : err.code === "environment_changed"
+            ? `El ambiente de SUNAT cambió y no se emitió nada: ahora es ${err.environment === "production" ? "PRODUCCIÓN" : "BETA"}. Revisa los datos y vuelve a confirmar.`
+            : err.message);
+      } else {
+        setError(err instanceof Error ? err.message : "No se pudo completar la acción.");
+      }
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const mayPrepare = document
+    ? true
+    : Boolean(issueContext?.can_issue && (!issueContext.requires_confirmation || confirmed));
   const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
@@ -139,7 +219,7 @@ export function FiscalDocumentPanel({ orderId, isPaid, receiptType, canIssue = f
         Comprobante electrónico
       </h2>
       <p className="mb-4 text-xs text-muted">
-        {receiptType === "factura" ? "Factura" : "Boleta"} solicitada. Ambiente BETA de pruebas, sin emisión en producción.
+        {receiptType === "factura" ? "Factura" : "Boleta"} solicitada.
       </p>
       {receiptType === "boleta" ? <p className="mb-4 text-xs text-muted">
         El envío de boletas se gestiona mediante el Resumen Diario. Esta pantalla permite preparar, firmar y consultar; la gestión del resumen aún no está disponible en la web.
@@ -213,6 +293,60 @@ export function FiscalDocumentPanel({ orderId, isPaid, receiptType, canIssue = f
             </p>
           )}
 
+          {needsContext && issueContext ? (
+            <section aria-label="Qué se emitiría" data-testid="fiscal-issue-context"
+              className={`mb-4 rounded-lg border px-4 py-3 ${issueContext.environment === "production"
+                ? "border-warning-border bg-warning-surface" : "border-bd-border bg-surface-2"}`}>
+              <dl className="grid gap-x-6 gap-y-2 sm:grid-cols-2">
+                <div>
+                  <dt className="text-[11px] font-semibold uppercase tracking-widest text-muted">Emisor (razón social)</dt>
+                  <dd className="mt-0.5 text-sm text-foreground">
+                    {issueContext.company.legal_name}
+                    {issueContext.company.name && issueContext.company.name !== issueContext.company.legal_name
+                      ? <span className="block text-xs text-muted">{issueContext.company.name}</span> : null}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] font-semibold uppercase tracking-widest text-muted">RUC</dt>
+                  <dd className="mt-0.5 font-mono text-sm text-foreground">{issueContext.company.tax_id || "—"}</dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] font-semibold uppercase tracking-widest text-muted">Ambiente SUNAT</dt>
+                  <dd className="mt-0.5 text-sm font-semibold text-foreground">{issueContext.environment_label || "—"}</dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] font-semibold uppercase tracking-widest text-muted">Documento</dt>
+                  <dd className="mt-0.5 text-sm text-foreground">
+                    {issueContext.document_label || "—"}{issueContext.series ? ` · serie ${issueContext.series}` : ""}
+                  </dd>
+                </div>
+              </dl>
+              {issueContext.environment_notice ? (
+                <p className="mt-3 text-sm text-foreground">{issueContext.environment_notice}</p>
+              ) : null}
+              {issueContext.problems.length ? (
+                <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-danger">
+                  {issueContext.problems.map((problem) => <li key={problem}>{problem}</li>)}
+                </ul>
+              ) : (
+                <p className="mt-3 text-xs text-muted">Habilitado para emitir.</p>
+              )}
+              {issueContext.requires_confirmation && issueContext.can_issue ? (
+                <label htmlFor={confirmId} className="mt-3 flex items-start gap-2 text-sm font-medium text-foreground">
+                  <input id={confirmId} type="checkbox" className="mt-1" checked={confirmed}
+                    onChange={(event) => setConfirmed(event.target.checked)} />
+                  <span>
+                    Confirmo la emisión REAL ante SUNAT (producción) de esta {issueContext.document_label.toLowerCase() || "venta"}
+                    {" "}a nombre de {issueContext.company.legal_name}, RUC {issueContext.company.tax_id}. No se puede deshacer.
+                  </span>
+                </label>
+              ) : null}
+            </section>
+          ) : null}
+          {needsContext && contextError ? (
+            <p className="mb-4 text-sm text-danger">{contextError}</p>
+          ) : null}
+
           {/*
             G5. UN ENVÍO INCIERTO NO SE REENVÍA. SUNAT pudo haberlo registrado: la
             única salida es consultar su constancia. No hay «confirmar que no llegó»:
@@ -252,8 +386,8 @@ export function FiscalDocumentPanel({ orderId, isPaid, receiptType, canIssue = f
             {canIssue && (!document || !document.has_xml) && !loadFailed ? (
               <button
                 type="button"
-                onClick={() => void run("issue", () => issueFiscalDocument(orderId))}
-                disabled={busy !== null}
+                onClick={() => void prepare()}
+                disabled={busy !== null || !mayPrepare}
                 className="rounded-lg bg-foreground px-4 py-2 text-sm font-semibold text-background transition hover:bg-foreground/90 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 {busy === "issue" ? "Preparando…" : document ? "Firmar comprobante" : `Preparar ${receiptType}`}

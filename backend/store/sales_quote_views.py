@@ -499,6 +499,12 @@ class AdminSalesQuoteConvertView(APIView):
                 'can_keep_quoted': exc.can_keep_quoted,
                 'preview': pos_payloads.preview_payload(exc.priced, may_see_commission=may_see_commission),
             }, status=status.HTTP_409_CONFLICT)
+        except quotes.QuoteEnvironmentChanged as exc:
+            # C3b: nothing was written (the conversion rolled back); the refusal itself is audited.
+            pos_services.audit_environment_refusal(actor=request.user, company=company, exc=exc.pos_error,
+                                                   endpoint='sales_quote_convert', request=request,
+                                                   target_type='sales_quote', target_id=quote.pk)
+            return _error(exc)
         except quotes.QuoteError as exc:
             return _error(exc)
         except inventory_services.InsufficientStockError as exc:

@@ -77,7 +77,7 @@ class _Base(TestCase):
             tax_amount=Decimal('18.00'), tax_rate=Decimal('0.18'), tax_treatment='taxed', currency='PEN',
             status=Order.Status.PAID, paid=True, paid_at=timezone.now(), fulfillment_branch=self.branch)
         OrderItem.objects.create(order=order, product=self.product, quantity=1, price=Decimal('118.00'))
-        document, _ = get_or_create_fiscal_document(order)
+        document, _ = get_or_create_fiscal_document(order, expected_environment='beta')
         return sign_fiscal_document(document, key_pem=KEY, cert_pem=CERT)
 
     def sent(self, result_or_provider):

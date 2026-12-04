@@ -42,7 +42,7 @@ class SecondSubmitAfterTheAnswerTest(TransactionTestCase):
             status=Order.Status.PAID, paid=True, paid_at=timezone.now(),
             fulfillment_branch=self.company.default_inventory_branch)
         OrderItem.objects.create(order=order, product=product, quantity=1, price=Decimal('118.00'))
-        doc, _ = get_or_create_fiscal_document(order)
+        doc, _ = get_or_create_fiscal_document(order, expected_environment='beta')
         key, cert = self_signed_pem('20100066604')
         self.doc = sign_fiscal_document(doc, key_pem=key, cert_pem=cert)
 
