@@ -78,7 +78,7 @@ class _Base(TestCase):
         return order
 
     def sent(self, result):
-        document, _ = get_or_create_fiscal_document(self.order())
+        document, _ = get_or_create_fiscal_document(self.order(), expected_environment='beta')
         document = sign_fiscal_document(document, key_pem=KEY, cert_pem=CERT)
         submit_fiscal_document(document, _FakeProvider(result))
         return FiscalDocument.objects.get(pk=document.pk)
@@ -338,7 +338,7 @@ class TheReviewChangesNothingFiscalTest(_Base):
         document = self.registered_elsewhere()
         self.record(document, outcome='other_document')
         next_number = FiscalSeries.objects.get(pk=self.series.pk).next_number
-        again, created = get_or_create_fiscal_document(document.order)
+        again, created = get_or_create_fiscal_document(document.order, expected_environment=document.environment)
         self.assertFalse(created)
         self.assertEqual((again.pk, again.number), (document.pk, document.number))
         self.assertEqual(FiscalSeries.objects.get(pk=self.series.pk).next_number, next_number)
