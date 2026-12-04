@@ -304,6 +304,10 @@ def _provably_unsent(exc: BaseException) -> bool:
 _TUNNEL_REFUSED = re.compile(r'Tunnel connection failed: ([1-5][0-9]{2})(?: [^\r\n]*)?')
 
 
+# SÓLO VALE CON UN INTENTO POR ENVÍO. `MaxRetryError.reason` es el ÚLTIMO intento; hoy `_post` usa
+# `requests.post` sin adaptador de reintentos (Retry(0)), así que es el único. Si algún día se reintenta, un primer
+# POST entregado y un túnel rechazado en el reintento parecerían «no enviado». Lo vigila
+# `OneAttemptPerSendTest` (revisión de #491).
 def _refused_tunnel_status(exc: BaseException) -> int | None:
     """
     El estado HTTP con que el proxy de salida RECHAZÓ el CONNECT, o None. (FISCAL-PROXY-01)

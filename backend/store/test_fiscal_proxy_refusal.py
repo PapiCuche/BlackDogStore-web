@@ -178,6 +178,29 @@ class AnythingElseThroughTheProxyStaysUncertainTest(_ProviderCase):
             _wrap_proxy_error(ConnectionResetError(54, 'reset'), 'http')))
 
 
+class OneAttemptPerSendTest(SimpleTestCase):
+    """
+    The refusal rule reads `MaxRetryError.reason`, which is only the LAST attempt. It is sound only while every send
+    is ONE attempt: `requests.post` with requests' default `Retry(0, read=False)`. With a retrying adapter, a first
+    POST could be delivered, answered 503 and retried; a refused tunnel on the retry would then hide a delivered
+    document. If this test fails, the rule in `_refused_tunnel_status` must be revisited first (review of #491).
+    """
+
+    def test_the_provider_sends_with_plain_requests_post_and_no_retry_adapter(self):
+        import inspect
+        import io
+        import tokenize
+
+        from store.fiscal import provider
+
+        # Code names only: comments and docstrings may mention them.
+        names = {tok.string for tok in tokenize.generate_tokens(io.StringIO(inspect.getsource(provider)).readline)
+                 if tok.type == tokenize.NAME}
+        for forbidden in ('HTTPAdapter', 'Retry', 'Session', 'max_retries', 'mount'):
+            self.assertNotIn(forbidden, names, forbidden)
+        self.assertIn('requests.post(', inspect.getsource(provider.SunatSoapProvider._post))
+
+
 class ProxyItselfUnreachableIsUnchangedTest(_ProviderCase):
     """R18 already proves these unsent (`NewConnectionError` in the chain): unchanged."""
 
