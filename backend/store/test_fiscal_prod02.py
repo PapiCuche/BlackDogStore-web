@@ -76,7 +76,7 @@ class _Base(TestCase):
         return order
 
     def signed(self, order):
-        document, _ = get_or_create_fiscal_document(order)
+        document, _ = get_or_create_fiscal_document(order, expected_environment='beta')
         return sign_fiscal_document(document, key_pem=KEY, cert_pem=CERT)
 
     def accepted(self):
@@ -118,7 +118,8 @@ class IssuingSwitchedOffSpendsNothingTest(_Base):
     def test_the_order_endpoint_still_issues_when_issuing_is_on(self):
         order = self.order()
         with override_settings(**ON):
-            response = self.client_for().post(f'/api/admin/orders/{order.pk}/fiscal-document/')
+            response = self.client_for().post(f'/api/admin/orders/{order.pk}/fiscal-document/',
+                                              {'expected_environment': 'beta'}, format='json')
         self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
         self.assertEqual(response.data['identifier'], 'F001-1')
 
@@ -220,7 +221,7 @@ class TestPaymentNeverGetsAProductionDocumentTest(_Base):
         order = self.paid_with('test')
         with self.production():
             with self.assertRaisesMessage(FiscalError, 'pruebas'):
-                get_or_create_fiscal_document(order)
+                get_or_create_fiscal_document(order, expected_environment='production')
         self.assertEqual(self.production_numbers(), 1)
         self.assertFalse(FiscalDocument.objects.filter(order=order).exists())
 
@@ -229,25 +230,25 @@ class TestPaymentNeverGetsAProductionDocumentTest(_Base):
         order = self.paid_with('')
         with self.production():
             with self.assertRaises(FiscalError):
-                get_or_create_fiscal_document(order)
+                get_or_create_fiscal_document(order, expected_environment='production')
         self.assertEqual(self.production_numbers(), 1)
 
     def test_a_production_payment_gets_its_production_document(self):
         order = self.paid_with('production')
         with self.production():
-            document, created = get_or_create_fiscal_document(order)
+            document, created = get_or_create_fiscal_document(order, expected_environment='production')
         self.assertTrue(created)
         self.assertEqual(document.environment, FiscalEnvironment.PRODUCTION)
 
     def test_a_till_sale_without_a_gateway_attempt_is_not_affected(self):
         order = self.order()
         with self.production():
-            document, _ = get_or_create_fiscal_document(order)
+            document, _ = get_or_create_fiscal_document(order, expected_environment='production')
         self.assertEqual(document.environment, FiscalEnvironment.PRODUCTION)
 
     def test_in_beta_a_test_payment_still_gets_its_beta_document(self):
         order = self.paid_with('test')
-        document, created = get_or_create_fiscal_document(order)
+        document, created = get_or_create_fiscal_document(order, expected_environment='beta')
         self.assertTrue(created)
         self.assertEqual(document.environment, FiscalEnvironment.BETA)
 
@@ -259,7 +260,8 @@ class TestPaymentNeverGetsAProductionDocumentTest(_Base):
         key, cert = ca_issued_pem(RUC)
         with override_settings(**{**ON, 'FISCAL_CERT_PEM': cert.decode(), 'FISCAL_KEY_PEM': key.decode()}), \
                 self.production():
-            response = self.client_for().post(f'/api/admin/orders/{order.pk}/fiscal-document/')
+            response = self.client_for().post(f'/api/admin/orders/{order.pk}/fiscal-document/', {
+                'expected_environment': 'production', 'confirm_real_emission': True}, format='json')
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.data)
         self.assertIn('pruebas', response.data['detail'])
         self.assertEqual(self.production_numbers(), 1)
@@ -320,9 +322,8 @@ class SendBillTransportIsHonestAboutUncertaintyTest(SimpleTestCase):
 class UncertainSendIsNeverResentBlindTest(_Base):
     """
     H-03 and H-04 in the domain. An uncertain send leaves the document where only a CDR
-    lookup can settle it: the same invoice is not transmitted again. FP-4's own state
-    (`SUBMISSION_UNKNOWN`) needs a migration; until then the uncertainty is a fact of the
-    last attempt — its `result` — and the document stays `SUBMISSION_ERROR`.
+    lookup can settle it: the same invoice is not transmitted again. Since 0200 (G5) the
+    document says so with its own status, `SUBMISSION_UNKNOWN`.
     """
 
     def uncertain(self, result):
@@ -339,7 +340,7 @@ class UncertainSendIsNeverResentBlindTest(_Base):
         for outcome in (ProviderOutcome.TRANSPORT_UNKNOWN, ProviderOutcome.UNKNOWN_RESPONSE):
             with self.subTest(outcome=outcome):
                 document = self.uncertain(outcome)
-                self.assertEqual(document.status, FiscalDocumentStatus.SUBMISSION_ERROR)
+                self.assertEqual(document.status, FiscalDocumentStatus.SUBMISSION_UNKNOWN)
                 again = _FakeProvider(_accepted())
                 with self.assertRaises(FiscalSubmissionUncertain):
                     submit_fiscal_document(document, again)
@@ -367,7 +368,7 @@ class UncertainSendIsNeverResentBlindTest(_Base):
                 raise RuntimeError('fallo al leer la respuesta')
 
         document = submit_fiscal_document(self.signed(self.order()), Exploding())
-        self.assertEqual(document.status, FiscalDocumentStatus.SUBMISSION_ERROR)
+        self.assertEqual(document.status, FiscalDocumentStatus.SUBMISSION_UNKNOWN)
         attempt = document.attempts.get()
         self.assertIsNotNone(attempt.finished_at, 'el intento quedó abierto')
         self.assertEqual(attempt.result, 'provider_exception')
@@ -465,7 +466,7 @@ class UncertainSendIsNeverResentBlindTest(_Base):
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
         self.assertTrue(response.data['submission_uncertain'])
         self.assertTrue(AdminAuditLog.objects.filter(
-            company=self.company, target_id=document.pk, action='fiscal_document_submission_error').exists())
+            company=self.company, target_id=document.pk, action='fiscal_document_submission_unknown').exists())
 
 
 # ---------------------------------------------------------------------------
@@ -1095,7 +1096,7 @@ class AnUnreadableZipIsEvidenceNotACdrTest(_Base):
         document = submit_fiscal_document(self.signed(self.order()), _FakeProvider(self.unreadable()))
         stored = FiscalDocument.objects.get(pk=document.pk)
         self.assert_only_the_zip(stored)
-        self.assertEqual(stored.status, FiscalDocumentStatus.SUBMISSION_ERROR)
+        self.assertEqual(stored.status, FiscalDocumentStatus.SUBMISSION_UNKNOWN)
         self.assertTrue(submission_uncertainty(stored), 'un CDR ilegible no zanja nada')
 
     def test_a_reconciliation_keeps_the_zip_and_invents_no_cdr(self):

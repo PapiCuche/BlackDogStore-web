@@ -8,7 +8,8 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.db import models
-from django.db.models.functions import Lower, Now
+from django.db.models.functions import Length, Lower, Now
+from django.db.models.lookups import LessThanOrEqual
 from django.core.validators import MaxLengthValidator, MinValueValidator, MaxValueValidator
 from django.contrib.postgres.functions import RandomUUID
 from django.utils import timezone
@@ -10919,8 +10920,15 @@ class FiscalDocumentStatus(models.TextChoices):
     ACCEPTED = 'accepted', 'Aceptado por SUNAT'
     ACCEPTED_WITH_OBSERVATION = 'accepted_observed', 'Aceptado con observaciones'
     REJECTED = 'rejected', 'Rechazado por SUNAT'
-    #: Se intentó enviar y no se sabe qué pasó. Reintentable.
+    #: El envío no llegó a SUNAT (conexión rechazada, excepción 0100-1999 de
+    #: SUNAT): «no informado». Se reintenta EL MISMO documento.
     SUBMISSION_ERROR = 'submission_error', 'Error de envío'
+    #: G5 (docs/sunat-estado-2026-11.md). Se transmitió y no hay veredicto
+    #: utilizable: timeout de lectura, corte, 5xx, respuesta ilegible, fallo del
+    #: adaptador a mitad de envío, intento abandonado o un CDR que no respondía
+    #: por este documento. SUNAT pudo registrarlo: NO se reenvía, se reconcilia
+    #: por su CDR (`getStatusCdr`).
+    SUBMISSION_UNKNOWN = 'submission_unknown', 'Envío con resultado incierto'
 
 
 class FiscalGrantMethod(models.TextChoices):
@@ -11218,6 +11226,12 @@ class FiscalDocument(models.Model):
         )
 
 
+#: G5. Un CDR real ocupa unos pocos KB; esto deja margen y acota la fila. El mismo
+#: tope en el código (`FiscalSubmissionAttempt.MAX_DISCARDED_CDR_BYTES`) y en la base
+#: (CHECK `fiscal_attempt_discarded_cdr_bounded`).
+MAX_DISCARDED_CDR_BYTES = 256 * 1024
+
+
 class FiscalSubmissionAttempt(models.Model):
     """
     Un intento de envío. HISTORIAL, no «último error».
@@ -11252,7 +11266,17 @@ class FiscalSubmissionAttempt(models.Model):
     request_sha256 = models.CharField(max_length=64, blank=True)
     response_sha256 = models.CharField(max_length=64, blank=True)
 
+    #: H-06/G5. El CDR que SUNAT devolvió y que NO respondía por este documento
+    #: (otro identificador, otro emisor, otro tipo, códigos incoherentes). No es su
+    #: constancia —por eso no va en el documento—, pero sí la prueba de lo que
+    #: llegó, para investigarlo. ACOTADO (`MAX_DISCARDED_CDR_BYTES`, también en la
+    #: base) y nunca expuesto por la API: sólo su huella aparece en un mensaje.
+    discarded_cdr = models.BinaryField(null=True, blank=True, editable=False)
+    discarded_cdr_sha256 = models.CharField(max_length=64, blank=True, default='', db_default='')
+
     created_at = models.DateTimeField(auto_now_add=True)
+
+    MAX_DISCARDED_CDR_BYTES = MAX_DISCARDED_CDR_BYTES
 
     class Meta:
         verbose_name = 'Intento de envío fiscal'
@@ -11262,6 +11286,11 @@ class FiscalSubmissionAttempt(models.Model):
             models.UniqueConstraint(
                 fields=['document', 'attempt_number'],
                 name='fiscal_attempt_unique_number',
+            ),
+            models.CheckConstraint(
+                # NULL (no CDR discarded) passes: a CHECK only refuses FALSE.
+                condition=LessThanOrEqual(Length('discarded_cdr'), MAX_DISCARDED_CDR_BYTES),
+                name='fiscal_attempt_discarded_cdr_bounded',
             ),
         ]
 
@@ -12580,6 +12609,105 @@ class IntegrationConfig(models.Model):
 
     def __str__(self):
         return f'{self.provider}:{self.company_id or "platform"}:{self.slot}'
+
+
+class FiscalCredentialStatus(models.TextChoices):
+    DRAFT = 'draft', 'Borrador'
+    ACTIVE = 'active', 'Activa'
+    RETIRED = 'retired', 'Reemplazada'
+    REVOKED = 'revoked', 'Revocada'
+
+
+class FiscalCredential(models.Model):
+    """
+    G6 — ONE VERSION of a company's own SUNAT identity in one environment: the SOL user and
+    password and the signing certificate (docs/adr-g6-fiscal-credentials-per-company.md).
+
+    The rows of a company and environment ARE the rotation history: one draft being
+    prepared, at most one active, and the retired or revoked ones before it. A version that
+    stops being active LOSES ITS SECRETS in the same write (a check constraint refuses
+    anything else): the history keeps who, when and which certificate, never a key.
+
+    WHAT IS NOT HERE: a secret in the clear. `sealed_secrets` is what the secret store sealed
+    for THIS row (its context names the company, the environment and `seal_id`), `secret_meta` says only
+    that each secret exists, since when and by whom, and the `certificate_*` columns are the
+    certificate's public metadata.
+
+    Whether issuing uses these rows is decided by `fiscal_config.resolve_credentials`, behind
+    `FISCAL_COMPANY_CREDENTIALS_ENABLED` (off by default).
+    """
+
+    PROVIDER_SUNAT_SEE = 'sunat_see'
+    PROVIDER_CHOICES = [(PROVIDER_SUNAT_SEE, 'SUNAT · SEE del contribuyente')]
+    END_ROTATED = 'rotated'
+    END_REVOKED = 'revoked'
+
+    company = models.ForeignKey(Company, on_delete=models.PROTECT, related_name='fiscal_credentials')
+    environment = models.CharField(max_length=16, choices=FiscalEnvironment.choices, default=FiscalEnvironment.BETA)
+    provider = models.CharField(max_length=32, choices=PROVIDER_CHOICES, default=PROVIDER_SUNAT_SEE)
+    version = models.PositiveIntegerField()
+    status = models.CharField(max_length=12, choices=FiscalCredentialStatus.choices,
+                              default=FiscalCredentialStatus.DRAFT)
+    #: The company's RUC when the draft was made. Activating and every signature ask again.
+    ruc = models.CharField(max_length=11)
+    sol_user = models.CharField(max_length=64)
+    #: Binds the sealed text to this row: pasted into another, it opens and is refused.
+    seal_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    sealed_secrets = models.TextField(blank=True)
+    secret_meta = models.JSONField(default=dict, blank=True)
+    certificate_fingerprint = models.CharField(max_length=64, blank=True)
+    certificate_not_before = models.DateTimeField(null=True, blank=True)
+    certificate_not_after = models.DateTimeField(null=True, blank=True)
+    certificate_self_signed = models.BooleanField(null=True, blank=True)
+    certificate_ruc_in_subject = models.BooleanField(null=True, blank=True)
+    #: The last LOCAL verification (no network) passed on exactly this row_version.
+    validated = models.BooleanField(default=False)
+    last_verified_at = models.DateTimeField(null=True, blank=True)
+    last_verified_status = models.CharField(max_length=20, blank=True)
+    last_verified_message = models.CharField(max_length=300, blank=True)
+    #: Optimistic concurrency: every write names the row_version it read.
+    row_version = models.PositiveIntegerField(default=1)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name='+')
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name='+')
+    activated_at = models.DateTimeField(null=True, blank=True)
+    activated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                     related_name='+')
+    ended_at = models.DateTimeField(null=True, blank=True)
+    ended_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                 related_name='+')
+    end_reason = models.CharField(max_length=20, blank=True)
+
+    class Meta:
+        verbose_name = 'Credencial fiscal de empresa'
+        verbose_name_plural = 'Credenciales fiscales de empresa'
+        constraints = [
+            models.UniqueConstraint(fields=['company', 'environment', 'version'],
+                                    name='fiscal_credential_unique_version'),
+            models.UniqueConstraint(fields=['company', 'environment'], condition=models.Q(status='active'),
+                                    name='fiscal_credential_one_active'),
+            models.UniqueConstraint(fields=['company', 'environment'], condition=models.Q(status='draft'),
+                                    name='fiscal_credential_one_draft'),
+            # P6 (owner, 2026-11-30): one RUC runs for ONE company per environment of the installation.
+            # The backstop of `fiscal_credentials.ruc_taken`, which also checks the companies' records.
+            models.UniqueConstraint(fields=['ruc', 'environment'], condition=models.Q(status='active'),
+                                    name='fiscal_credential_one_active_per_ruc'),
+            models.CheckConstraint(condition=models.Q(status__in=['draft', 'active', 'retired', 'revoked']),
+                                   name='fiscal_credential_status_valid'),
+            models.CheckConstraint(condition=models.Q(environment__in=['beta', 'production']),
+                                   name='fiscal_credential_environment_valid'),
+            models.CheckConstraint(condition=models.Q(provider__in=['sunat_see']),
+                                   name='fiscal_credential_provider_valid'),
+            # A version that no longer runs keeps no secret.
+            models.CheckConstraint(condition=models.Q(status__in=['draft', 'active']) | models.Q(sealed_secrets=''),
+                                   name='fiscal_credential_ended_without_secrets'),
+        ]
+
+    def __str__(self):
+        return f'{self.company_id}:{self.environment}:v{self.version}:{self.status}'
 
 
 class MeasurementContext(models.Model):

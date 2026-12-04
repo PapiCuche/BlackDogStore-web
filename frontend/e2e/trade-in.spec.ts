@@ -92,8 +92,17 @@ async function clearBlockers(page: Page) {
   const pending = all.getByRole("button").filter({ hasText: "Sin responder" });
   for (let guard = 0; guard < 20; guard++) {
     if (!(await all.evaluate((el) => (el as HTMLDetailsElement).open))) await all.locator("summary").click();
+    // Count only an OPEN list: a closed <details> hides its buttons from getByRole, and that 0 would read as «all
+    // answered» and skip every blocker in silence (the check then stays PENDIENTE DE VERIFICACIÓN).
+    await expect(all).toHaveJSProperty("open", true);
     const before = await pending.count();
-    if (before === 0) return;
+    if (before === 0) {
+      // Done only when every blocker reads «Sin problema»: a renamed badge must fail here, not later at «APTO».
+      const rows = all.getByRole("listitem");
+      await expect(rows).not.toHaveCount(0);
+      await expect(rows.filter({ hasNotText: "Sin problema" })).toHaveCount(0);
+      return;
+    }
     await pending.first().click();
     const answers = walker.getByRole("group", { name: /^Respuesta: / });
     await answers.getByRole("button", { name: "Sin problema" }).click();
@@ -110,7 +119,12 @@ async function clearBlockers(page: Page) {
 async function secure(page: Page, onForm?: () => Promise<void>) {
   await page.getByLabel("Buscar cliente").fill(CUSTOMER_LAST);
   await page.getByRole("button", { name: `Cliente ${CUSTOMER_LAST}` }).click();
-  await expect(page.getByText(`Cliente ${CUSTOMER_LAST}`)).toBeVisible();
+  // Wait for the SAVED customer, not for its name: the search result just clicked already reads «Cliente …». When the
+  // save lands, the search gives way to «Quitar» and everything below moves up; a click in flight then misses.
+  const customer = page.getByRole("region", { name: /^Cliente\b/ });
+  // 15 s like the other server saves of this step (each blocker, the identity record).
+  await expect(customer.getByRole("button", { name: "Quitar" })).toBeVisible({ timeout: 15_000 });
+  await expect(customer).toContainText(`Cliente ${CUSTOMER_LAST}`);
   await clearBlockers(page);
   const identity = page.getByRole("region", { name: "Verificación de identidad" });
   await identity.getByRole("button", { name: "Registrar verificación" }).click();
@@ -123,6 +137,17 @@ async function secure(page: Page, onForm?: () => Promise<void>) {
   await expect(page.getByText("Seguridad del equipo:").locator("..")).toContainText("APTO");
   await page.getByRole("button", { name: "Continuar al checklist" }).click();
   await expect(page.getByRole("heading", { name: "Checklist técnico" })).toBeVisible();
+}
+
+/**
+ * Paso 4 → 5. The summary shows first and fetches the checklist's questions after: until they arrive its lines read the
+ * raw codes («bateria: 75»), and when they do the lines are renamed and the page moves, so a click on «Continuar» in
+ * flight misses. `line` is a deduction as the questions name it: once it reads so, the layout is final.
+ */
+async function toReview(page: Page, line: string) {
+  await expect(page.getByRole("region", { name: "Deducciones aplicadas" })).toContainText(line);
+  await page.getByRole("button", { name: "Continuar a la revisión" }).click();
+  await expect(page.getByRole("heading", { name: "Revisión" })).toBeVisible();
 }
 
 test.describe("parte de pago de punta a punta", () => {
@@ -162,7 +187,7 @@ test.describe("parte de pago de punta a punta", () => {
     await expect(summary.getByText("S/ 1000.00").first()).toBeVisible();
     await expect(summary.getByRole("region", { name: "Deducciones aplicadas" })).toContainText("− S/ 50.00");
     await expect(summary.getByText("S/ 950.00").first()).toBeVisible();
-    await page.getByRole("button", { name: "Continuar a la revisión" }).click();
+    await toReview(page, "Salud de batería");
 
     // Paso 5 · revisión: generar es solicitar la aprobación. Quien valorizó TIENE `sales.tradein.approve` (no
     // `approve_own`): lo que le impide aprobar su propia valorización es la regla de los cuatro ojos.
@@ -457,13 +482,16 @@ test.describe("parte de pago de punta a punta", () => {
     await expect(page.getByRole("heading", { name: "Resumen del cálculo" })).toBeVisible({ timeout: 30_000 });
     await expect(stepSection(page).getByText("APTO CON DESCUENTOS").first()).toBeVisible();
     await expect(stepSection(page).getByText("S/ 900.00").first()).toBeVisible();
+    // The summary as it finally reads (its lines named by the questions), not the first paint, is what must fit.
+    await expect(page.getByRole("region", { name: "Deducciones aplicadas" })).toContainText("Pantalla: Con detalle");
     await expectNoPageOverflow(page, "evaluación · resumen");
-    await page.getByRole("button", { name: "Continuar a la revisión" }).click();
-    await expect(page.getByRole("heading", { name: "Revisión" })).toBeVisible();
+    await toReview(page, "Pantalla: Con detalle");
     await expectNoPageOverflow(page, "evaluación · revisión");
     await page.getByRole("button", { name: "Generar la cotización" }).click();
     const quoteBox = page.getByRole("region", { name: /^Cotización CRE-/ });
     await expect(quoteBox).toContainText("Aprobada", { timeout: 30_000 });
+    // The quote shows first and the assessment is read again after it: wait for that re-read before clicking.
+    await expect(stepSection(page)).toContainText("· Cotizada");
     await quoteBox.getByRole("button", { name: "Emitir" }).click();
     await expect(quoteBox).toContainText("Emitida", { timeout: 30_000 });
     await expect(quoteBox.getByRole("button", { name: "Imprimir ticket" })).toBeVisible();

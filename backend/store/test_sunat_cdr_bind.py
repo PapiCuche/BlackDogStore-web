@@ -110,7 +110,7 @@ class _Base(TestCase):
             tax_amount=Decimal('18.00'), tax_rate=Decimal('0.18'), tax_treatment='taxed', currency='PEN',
             status=Order.Status.PAID, paid=True, paid_at=timezone.now(), fulfillment_branch=self.branch)
         OrderItem.objects.create(order=order, product=self.product, quantity=1, price=Decimal('118.00'))
-        document, _ = get_or_create_fiscal_document(order)
+        document, _ = get_or_create_fiscal_document(order, expected_environment='beta')
         return sign_fiscal_document(document, key_pem=KEY, cert_pem=CERT)
 
 
@@ -118,7 +118,7 @@ class ASendBillCdrIsBoundToItsDocumentTest(_Base):
     def assert_discarded(self, document, answer):
         document = submit_fiscal_document(document, _FakeProvider(answer))
         stored = FiscalDocument.objects.get(pk=document.pk)
-        self.assertEqual(stored.status, FiscalDocumentStatus.SUBMISSION_ERROR)
+        self.assertEqual(stored.status, FiscalDocumentStatus.SUBMISSION_UNKNOWN)
         self.assertFalse(stored.is_accepted)
         self.assertIsNone(stored.cdr_accepted_at)
         # Somebody else's CDR is not this document's evidence.
@@ -223,7 +223,7 @@ class ASendBillCdrIsBoundToItsDocumentTest(_Base):
         self.assertTrue(response.data['can_reconcile'])
         self.assertFalse(response.data['can_retry'])
         entry = AdminAuditLog.objects.get(
-            company=self.company, target_id=document.pk, action='fiscal_document_submission_error')
+            company=self.company, target_id=document.pk, action='fiscal_document_submission_unknown')
         self.assertEqual(entry.metadata['attempt_result'], CDR_MISMATCH_RESULT)
 
 
@@ -280,11 +280,11 @@ class TheConsultEndpointDependsOnTheDocumentsEnvironmentTest(_Base):
             response = self.reconcile(document)
         self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE, response.data)
         network.assert_not_called()
-        self.assertEqual(FiscalDocument.objects.get(pk=document.pk).status, FiscalDocumentStatus.SUBMISSION_ERROR)
+        self.assertEqual(FiscalDocument.objects.get(pk=document.pk).status, FiscalDocumentStatus.SUBMISSION_UNKNOWN)
 
     def test_the_reconcile_view_answers_503_not_500_for_a_bad_endpoint(self):
         document = self.uncertain()
         with override_settings(FISCAL_CONSULT_ENDPOINT='http://consulta.example.test/x'):
             response = self.reconcile(document)
         self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE, response.data)
-        self.assertEqual(FiscalDocument.objects.get(pk=document.pk).status, FiscalDocumentStatus.SUBMISSION_ERROR)
+        self.assertEqual(FiscalDocument.objects.get(pk=document.pk).status, FiscalDocumentStatus.SUBMISSION_UNKNOWN)

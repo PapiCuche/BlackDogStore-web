@@ -1,27 +1,32 @@
-# NEXT ACTION — 2026-11-30
+# NEXT ACTION — 2026-12-03
 
-## PRODUCCIÓN (prod-02) — R16 `fc8a9384` desde 2026-11-29 09:11 (Lima), esquema `0199_trade_in_quote_print`; sana
-Imágenes `release-fc8a938` (backend `4f43cc6d…`, frontend `fa156dfe…`). Vuelta atrás de código preparada hacia R15
-`af23e3b1` (`release-af23e3b`, backend `9bbaf0cf…`, frontend `b68fd744…`) con `backups/release-r16/rollback_r16_code.sh`,
-lanzado desacoplado como dice `RUNBOOK-r16-prod02.md`. R15 funciona sobre el esquema 0199 (ensayado). La vuelta atrás
-de esquema (`rollback_r16_schema.sh`) borra los datos de parte de pago y necesita su propio GO
-(«GO vuelta atrás esquema 0199 prod-02»).
+## PRODUCCIÓN (prod-02) — R17 `d9500293` desde 2026-12-03 16:09:49 (Lima, cambio de imágenes; despliegue terminado 16:11:41), esquema `0199_trade_in_quote_print`; sana
+Imágenes `rc-d950029` (backend `sha256:8093e588…`, frontend `sha256:4f8b0c13…`). Vuelta atrás sólo de código preparada
+hacia R16 `fc8a9384` (`release-fc8a938`, backend `4f43cc6d…`, frontend `fa156dfe…`) con
+`backups/release-r17/rollback_r17_code.sh`, lanzado desacoplado como dice `RUNBOOK-r17-prod02.md` (los QR impresos de
+parte de pago responderían 404 con R16; 0 emitidas al 2026-12-03 16:09). R17 no tiene migraciones: no hay vuelta atrás
+de esquema propia. La vuelta atrás del esquema 0199 (`rollback_r16_schema.sh`) borra los datos de parte de pago, exige
+volver antes al código de R15 y necesita su propio GO («GO vuelta atrás esquema 0199 prod-02»).
 
-## R17 `d9500293` — LISTA PARA DESPLEGAR · espera «GO despliegue d950029 prod-02» (no concedido)
+## R17 DESPLEGADA (2026-12-03) — «GO despliegue d950029 prod-02»
 Candidata `d9500293b051f07ff84b5a478de9903b01ab07bf` (parte de pago fases 5c, 6, 7 y 8; #469, #471–#474). Sin
 migraciones (esquema sigue en 0199), sin cambios en `deploy/`, compose ni archivos de compilación; 69 archivos.
-Autorización del propietario del 2026-11-30 para compilar y ensayar (no para desplegar). Kit `backups/release-r17/`,
+Autorización del propietario del 2026-11-30 para compilar y ensayar; GO de despliegue escrito por el propietario el
+2026-12-03. Ejecutor: Claude (sesión principal), bajo `backups/ops/prod_lock.sh` (`LOCK_TAKEN` y `LOCK_RELEASED rc=0` en el log). Kit `backups/release-r17/`,
 `RUNBOOK-r17-prod02.md`.
 
-| Paso | Hora (Lima, 2026-11-30) | Resultado |
+| Paso | Fecha y hora (Lima) | Resultado |
 |---|---|---|
-| Compilación `rc-d950029` | 13:08–13:10 | Bajo el candado; backend `sha256:8093e588…`, frontend `sha256:4f8b0c13…`; etiquetas de producción sin tocar. Ids fijados con `pin_r17.sh --from-docker` (69 archivos, diff de `deploy/` vacío) |
-| Ensayo | 13:11–13:42 | `R17_REHEARSAL_DONE fails=0`: plan de migración vacío con los dos códigos; 568 pruebas focales en la imagen OK; sondas R14–R17; simulación de stock 19/19; vuelta atrás de código a R16 en la misma copia; copia de identidad igual antes y después |
-| Preflights (sólo lectura) | 13:44–13:45 | `PREFLIGHT OK` y `ROLLBACK PREFLIGHT OK` (destino `release-fc8a938`) |
+| Compilación `rc-d950029` | 2026-11-30 13:08–13:10 | Bajo el candado; backend `sha256:8093e588…`, frontend `sha256:4f8b0c13…`; etiquetas de producción sin tocar. Ids fijados con `pin_r17.sh --from-docker` (69 archivos, diff de `deploy/` vacío) |
+| Ensayo | 2026-11-30 13:11–13:42 | `R17_REHEARSAL_DONE fails=0`: plan de migración vacío con los dos códigos; 568 pruebas focales en la imagen OK; sondas R14–R17; simulación de stock 19/19; vuelta atrás de código a R16 en la misma copia; copia de identidad igual antes y después |
+| Preflights (sólo lectura) | 2026-11-30 13:44–13:45 | `PREFLIGHT OK` y `ROLLBACK PREFLIGHT OK` (destino `release-fc8a938`) |
+| Preflights repetidos (sólo lectura) | 2026-12-03 16:01:55–16:03:44 | Antes de lanzar: kit igual a su MANIFEST, candado libre, `PREFLIGHT OK` (`migrate --plan` vacío, `makemigrations --check` sin cambios, `ROUTES_UNEXPECTED 0`, despliegue permitido por la ventana) y `ROLLBACK PREFLIGHT OK` (0/0 cotizaciones emitidas). Logs `r17-preflight-20261203.log`, `r17-rollback-preflight-20261203.log` |
+| Despliegue | 2026-12-03, lanzado 16:09:00; cambio de imágenes 16:09:49; fin 16:11:41 | `D_DONE fails=0`, `D_END rc=0`. Backup previo `backups/db-20261203-160939.sql.gz`. Plan de migración vacío; sólo backend y frontend recreados, sanos ~12 s después del cambio; huella de datos igual antes y después; postura fiscal igual (BETA=GO, producción=NO-GO como antes, con el interruptor apagado entre las causas); `deploy/preflight.py` idéntico; 0 errores desde el cambio. 0 capacidades de parte de pago concedidas; cron `expire_trade_in_quotes` NO instalado (0 líneas antes y después); `VERDICT edges unchanged (routing, caddy, crm, crontab)`. Log `backups/d-r17-go.log` |
+| R17POST | 2026-12-03 16:12–16:19 | `R17POST_DONE fails=0`. Escrituras sólo en copias desechables: sondas R14, R15, R16 y R17 OK, simulación de stock 19/19, humo profundo, escaneo, listas de proveedor y comprobación cruzada OK; copia de identidad sin cambios. `PRODUCTION UNCHANGED (… routing, Caddy, CRM, crontab, tags): yes`. Después: HEAD `d9500293`, imágenes `rc-d950029`, esquema 0199, candado libre. Log `backups/release-r17/r17post-run.log` |
 
-Despliegue: lo lanza la sesión principal con `/tmp/d_deploy_r17.sh` desacoplado, en las ventanas :54–:58 o :09–:13
+Cómo se lanzó: la sesión principal con `/tmp/d_deploy_r17.sh` desacoplado, en las ventanas :54–:58 o :09–:13
 (nunca :30–:50 ni 03:10–03:59). Vuelta atrás: sólo de código, `rollback_r17_code.sh` hacia R16 (los QR impresos de
-parte de pago responderían 404 con R16; `rollback_r17_code.sh --preflight` contó 0 emitidas el 2026-11-30 13:45). Después, R17POST (`r17post_driver.sh`). El despliegue no
+parte de pago responderían 404 con R16; `rollback_r17_code.sh --preflight` contó 0/0 emitidas el 2026-12-03 16:03 y GUARDS `issued_quotes=0/0` a las 16:09:32). Después, R17POST (`r17post_driver.sh`). El despliegue no
 concede capacidades de parte de pago ni instala el cron `expire_trade_in_quotes`: cada cosa con su propio GO.
 
 ## R16 DESPLEGADA (2026-11-29) — «GO despliegue fc8a938 prod-02»
@@ -40,6 +45,11 @@ usó sólo después de comprobar todas esas condiciones.
 | R16POST | 09:11–09:19 | `R16POST_DONE fails=0`. Escrituras sólo en copias desechables: sondas R14 75 OK, R15 71 OK, sondas R16 (puerta SUNAT, caja BETA), simulación 19/19, humo 32/32, escaneo y listas de proveedor sin romper Kardex. Producción después: HEAD, imágenes, esquema, IMEI #22/#23, notas `c2be046bf7bce2d8`, Caddy, CRM y crontab sin cambios. Log `backups/release-r16/r16post-run.log` |
 
 ## SUNAT REAL — preparado, NO activado
+> **Nota (decisiones del 2026-11-30, P4 y «Orden»):** la activación real ya no se hace sobre R16. Espera al
+> despliegue de R18 y a la activación controlada de las credenciales propias de la empresa (P4 pasos 4–9). La
+> evidencia BETA de abajo habrá que rehacerla con la imagen de R18. Lista completa de GO separados en «DECISIONES
+> DEFINITIVAS DEL PROPIETARIO».
+
 Diagnóstico de sólo lectura tras R16 (`backups/sunat-activation/fiscal_diag_ro.sh`, log `diag-20261129.log`):
 - Empresa activa con RUC, única emisora de ese RUC; la consola usa el mismo RUC.
 - Usuario y clave SOL presentes; certificado válido del 27/10/2026 al 26/10/2029, RUC en el sujeto, no autofirmado.
@@ -74,14 +84,16 @@ agente revisor distinto del autor; sin uso todavía):
 
 Nada de esto se hace sin su GO. No se crean ventas ficticias ni comprobantes de prueba en producción.
 
-## STOCK REAL — kit R16 ENSAYADO · faltan los archivos del propietario, la aprobación del informe y «GO carga stock real prod-02»
+## STOCK REAL — kit R16 OBSOLETO (producción ya es R17): readaptar a R17 y reensayar · después archivos, aprobación y «GO carga stock real prod-02»
 Kit `backups/stockreal-preview-r16/` (acepta sólo R16 `fc8a9384`), ensayado el 2026-11-30 con archivos sintéticos:
 `VALIDATE_DONE mismatches=0`, producción sin cambios. Carpetas privadas `backups/stock-real-inbox/` e
 `backups/stock-real-inbox-existente/`, vacías. Guía `docs/carga-stock-real.md` §0 y `README-stockreal-preview.md` del
-kit. Si R17 se despliega antes de la carga, hay que readaptar el kit a R17 y reensayarlo.
+kit. R17 se desplegó el 2026-12-03: el kit R16 ya no se puede usar; se readapta a R17 y se reensaya con archivos
+sintéticos antes de cualquier carga.
 
-## EN DESARROLLO (nada desplegado)
-- **Parte de pago fases 5c–8** (en `master`, candidata R17 `d9500293` ensayada; ver arriba):
+## EN DESARROLLO
+- **Parte de pago fases 5c–8** (desplegadas con R17 el 2026-12-03; la fase 8 son pruebas y CI; sin capacidades
+  concedidas ni cron; V1–V7 y D1–D12 abiertas):
   - Fase 6 (#469 `2766bb2b`): pantallas de tarifario, reglas y configuración.
   - Fase 5c (#471): página pública del QR (`/cotizacion-equipo/[token]`), sin importes, equipo, IMEI ni cliente.
   - Fase 7 (#472 `7c86a5db`): evaluación guiada en 5 pasos (`/admin/trade-in/assessments/new`) y cotizaciones de
@@ -90,12 +102,30 @@ kit. Si R17 se despliega antes de la carga, hay que readaptar el kit a R17 y ree
     de CI nuevo `e2e-trade-in.yml` (6 min en la ejecución de #473; corre en PR y en push a `master`
     que tocan `backend/**` o `frontend/app/**`).
   - Decisiones V1–V7 (ADR §13) y D1–D12 abiertas; sin ellas no hay liquidación real.
-- **SUNAT C3b, primera parte (#476, abierto, CI verde, revisado; no se fusiona mientras R17 esté pendiente, irá en
-  R18 — decisiones D4/D5 del propietario, 2026-11-30):**
-  caja, conversión de cotizaciones y «Emitir» fijan el ambiente; un cambio BETA↔PRODUCCIÓN a mitad responde 409 sin
-  escribir nada y queda auditado. Sin migraciones.
-- **SUNAT C3b, siguientes:** envío programado de facturas y Resumen Diario con alertas; #467 (G5; su migración necesita un número nuevo después de 0199, a coordinar con G6; #476 no la toca); G6 (credenciales
-  por empresa); `AddressTypeCode` (migración); releer las reglas de validación de SUNAT (xlsx del 26.08.2026, descargado a mano).
+- **Candidata R18 en preparación (nada fusionado; R17 y su R17POST ya están hechos, así que #467, #478 y #476 se fusionan cuando terminen sus revisiones de las correcciones y su CI; #479 tiene su propia condición):**
+  - **#476 SUNAT C3b** (`8f96a0f6`, CI 10/10 verde; revisión independiente en curso): toda emisión nueva fija BETA o
+    PRODUCCIÓN; sin ambiente, 409 `environment_missing` también en BETA; en PRODUCCIÓN, casilla de confirmación de
+    emisión real en caja, conversión de cotización y «Emitir»; el ambiente se vuelve a leer con la serie bloqueada
+    dentro de la transacción que reserva el número (cerraba una ventana real, reproducida con dos conexiones). Caja
+    móvil v1: notas internas sí; boleta o factura sin ambiente, no. Pruebas de navegador 6/6 en Chromium y WebKit.
+    Sin migraciones.
+  - **#467 SUNAT G5** (PR en borrador; migración renumerada a `0200_fiscal_submission_unknown`, sobre `0199_trade_in_quote_print`;
+    CI verde en `1875fc9a`): revisión independiente sin bloqueos; sus correcciones (la migración pasa a ser sólo de
+    esquema y el marcado se hace con un comando después del cambio de imágenes; códigos SUNAT 1032/1033 a
+    consulta; botón «Consultar constancia en SUNAT») están en curso.
+  - **#478 SUNAT G6-1** (migración `0201_fiscal_credential`, interruptor `FISCAL_COMPANY_CREDENTIALS_ENABLED`
+    apagado; `b0db5723`, CI verde): P1–P3, P6 y P7 implementadas; P4 y P5 sólo documentadas en el ADR;
+    revisión independiente sin bloqueos, sus correcciones en curso. Documentos que el propietario pidió corregir en
+    #478: la descripción del ajuste para instalaciones nuevas de 0201 (quita las capacidades nuevas del rol
+    Administrador sembrado cuando no hay membresías), `docs/sunat-estado-2026-11.md` y P1–P7 en el ADR.
+  - **Orden de fusión de migraciones:** primero #467 (0200), después #478, cuya 0201 pasa a depender de 0200 y
+    repite la guarda `refuse_reverse_with_discarded_cdrs` de 0200. Hoy las dos dependen de 0199: fusionadas tal cual
+    serían dos hojas, y las pruebas de hoja única lo detienen en CI.
+  - **#479 ADR G6-2** (sólo diseño, no entra en R18): revisado y corregido; se fusiona cuando #476 y #478 publiquen
+    su versión final y se confirmen sus referencias.
+- **SUNAT C3b, siguientes:** envío programado de facturas y Resumen Diario con alertas; `AddressTypeCode`
+  (migración); releer las reglas de validación de SUNAT (xlsx); contrato de integración de la app móvil (después de
+  fusionar el backend).
 - **Cron horario `expire_trade_in_quotes`:** necesita su propio GO (`docs/despliegue-produccion.md` §6.1.3f).
 
 ## DECISIONES FISCALES DEL PROPIETARIO (2026-11-30) — C3b y plan R18
@@ -106,16 +136,68 @@ kit. Si R17 se despliega antes de la carga, hay que readaptar el kit a R17 y ree
 - **D2:** G6 (identidad y credenciales fiscales por empresa) es prioridad de R18: SOL, certificado, proveedor y series
   por empresa, secretos cifrados, permisos, auditoría, rotación, errores sin datos sensibles. Sin migrar credenciales
   reales automáticamente; el mecanismo actual se conserva hasta verificar la migración. Si necesita migraciones, van en
-  una release propia con su kit. Mientras tanto, ninguna otra empresa emite con la identidad de Black Dog Store. En
-  curso: ADR + implementación en una rama aparte.
+  una release propia con su kit. Mientras tanto, ninguna otra empresa emite con la identidad de Black Dog Store. G6-1
+  en #478 (ADR `docs/adr-g6-fiscal-credentials-per-company.md`); G6-2 en #479.
 - **D3:** antes de fusionar C3b, pruebas de navegador (Chromium y WebKit): caja, conversión de cotización y «Emitir»
   con cambio de ambiente en los dos sentidos, 409 comprensible, reversión de la venta nueva, venta pagada intacta, sin
   correlativos duplicados, reintentos con la misma identidad fiscal, aislamiento entre empresas.
-- **D4:** R17 congelada en `d9500293`; #476 no se fusiona mientras R17 esté pendiente.
+- **D4:** R17 congelada en `d9500293`; #476 no se fusiona mientras R17 esté pendiente. Cumplida: R17 desplegada el
+  2026-12-03.
 - **D5:** después de R17: C3b y G6 en la candidata R18 con revisión, CI, ensayo, preflight y vuelta atrás; SUNAT
   producción sigue sin activar.
 
-## PREGUNTAS ABIERTAS PARA EL PROPIETARIO (ninguna bloquea R17)
+## DECISIONES DEFINITIVAS DEL PROPIETARIO (2026-11-30) — G6, C3b y continuidad R17/R18
+- **P1 Gestión:** el MASTER gestiona las credenciales fiscales de las empresas y puede conceder una a una
+  `sales.fiscal.credentials.view` y `.manage` al responsable fiscal designado. Nunca automáticamente a roles, presets
+  ni administradores existentes. Aislamiento por empresa y capacidad explícita.
+- **P2 Producción:** en G6-1 sólo el MASTER activa, revoca o descarta credenciales de PRODUCCIÓN. La delegación con
+  aprobación reforzada y auditoría se diseña en G6-2. #478 no amplía permisos productivos sin una revisión específica.
+- **P3 Rotación:** al rotar se destruyen los secretos anteriores; se conservan historial, metadatos, huella y
+  responsables; el historial nunca guarda valores secretos recuperables. Validar exhaustivamente la versión nueva
+  antes de rotar. Recuperación sólo por backup cifrado de acceso restringido,
+  sin restauración automática ni secretos en la aplicación.
+- **P4 Migración de Black Dog Store:** no ahora. Orden: (1) desplegar R17; (2) integrar y ensayar R18 con G6-1;
+  (3) desplegar R18 con el interruptor nuevo apagado; (4) comprobar el flujo fiscal anterior; (5) diagnóstico de
+  credenciales y entorno; (6) preparar la migración de las credenciales actuales a un borrador de Black Dog Store (con su GO de migración de
+  secretos); (7) validar ese
+  borrador; (8) GO específico para activar sus credenciales propias; (9) verificar que no cambian el RUC, el
+  certificado autorizado, las series ni la identidad fiscal de los documentos. Sin autorización propia no se activa G6
+  ni se migran secretos; ningún comprobante real hasta cumplir los requisitos de producción.
+- **P5 G6-2:** aprobada como fase aparte (interruptor, ambiente y pausa por empresa; estado y diagnóstico; series y
+  credenciales propias; concurrencia; auditoría; permisos; idempotencia), con interruptor global como defensa
+  adicional, ADR propio (#479) y pruebas multiempresa. No entra en la candidata R18 sin revisión, estimación y
+  ensayo nuevos.
+- **P6 RUC único:** dos empresas emisoras activas no pueden usar el mismo RUC en una instalación. Auditoría previa de
+  sólo lectura en prod-02 (2026-11-30): una empresa con RUC, ningún duplicado. Nunca modificar, fusionar ni
+  desactivar registros históricos automáticamente; validación transaccional y restricción de base de datos; errores
+  sin datos de la otra empresa.
+- **P7 Proveedor:** emisión directa SUNAT primero; PSE y OSE a futuro; se conserva la abstracción de proveedor; sin
+  adaptadores ficticios.
+- **C3b ambiente explícito:** toda emisión nueva fija BETA o PRODUCCIÓN; en BETA tampoco se asume; en PRODUCCIÓN,
+  confirmación expresa del ambiente y los datos fiscales; 409 si el ambiente cambia entre confirmación y emisión;
+  una venta nueva no confirmada se revierte entera cuando corresponda; una venta ya pagada se conserva y sólo se
+  rechaza la emisión; sin documentos, pagos ni movimientos duplicados.
+- **Caja móvil:** hasta adaptarla, notas internas según sus permisos; ningún comprobante sin ambiente confirmado; la
+  ausencia de ambiente nunca autoriza BETA; flujos no fiscales compatibles; errores claros y documentados. Contrato de
+  integración (con capacidades y pruebas de regresión) después de fusionar el backend, sin anticipar rutas ni campos no fusionados.
+- **Pruebas obligatorias** (E2E): caja con ambiente fijado; cambio concurrente en los dos sentidos; conversión de
+  cotización; emisión de pedido pagado; 409; reintentos idempotentes; falta de ambiente; notas internas móviles;
+  permisos fiscales; rotación y revocación; aislamiento por empresa; RUC duplicado; recuperación ante errores; panel
+  G6 en navegador de escritorio y móvil. Nunca con credenciales reales fuera de un procedimiento autorizado.
+- **Orden:** R17 congelada en `d9500293` → volver a verificar ensayo y producción → GO de despliegue (sin GO no se
+  despliega) → R17POST → #476, #467 y #478 → migraciones 0200/0201 sin ramas divergentes → pruebas, revisión y CI → candidata R18 con SHA, imágenes, backup, ensayo y vuelta atrás → GO de
+  despliegue R18 → después, activación controlada de credenciales propias y SUNAT real.
+- **GO separados**, ninguno sustituye a otro: despliegue; migración de secretos; interruptor G6; activación SUNAT
+  producción; interruptor productivo SUNAT; emisión de comprobantes reales.
+
+## PREGUNTAS ABIERTAS PARA EL PROPIETARIO (ninguna bloquea R18)
+- C3b (#476): la confirmación expresa en PRODUCCIÓN (decidida para toda emisión nueva) se aplica en caja y
+  conversión de cotización con una casilla que deja «Cobrar» desactivado hasta marcarla, igual que en «Emitir».
+  ¿Basta esa forma (casilla), o se prefiere escribir un texto como en la consola?
+- G5 (#467): un documento con resultado incierto que SUNAT dice no tener (`not_available`) queda incierto; no hay
+  acción manual «confirmar que no llegó y permitir reenviar» (sería tratar lo incierto como rechazo). ¿Se diseña un
+  procedimiento con aprobación, o se resuelve fuera del sistema? En BETA no hay servicio de consulta.
+- G6-2 (#479): preguntas Q1–Q16 del ADR §19.
 - Escaneo: D-SCAN-2 (si el escaneo registra como entrada de compra) y la prueba en iPad o Android de que el teclado no
   aparece al escanear. D-SCAN-1, D-SCAN-3 y D-SCAN-4 están decididos (2026-11-27, `docs/adr-scan-to-stock.md` §5).
 - Selector: valores fijados por el texto de la lista, colores marcados a mano, piezas que nombran otro modelo, límite

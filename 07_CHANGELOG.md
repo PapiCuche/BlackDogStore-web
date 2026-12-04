@@ -3,6 +3,63 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-03 — Ops: R17 `d9500293` desplegada en prod-02
+
+**Ops**
+- «GO despliegue d950029 prod-02»: despliegue 16:09–16:11 (Lima) `D_DONE fails=0`, R17POST `fails=0`. Sin migraciones.
+  Parte de pago fases 5c, 6 y 7 en producción (la fase 8 son pruebas y CI), sin capacidades concedidas ni cron de
+  vencimiento.
+
+## 2026-12-03 — Docs: decisiones definitivas G6 + C3b
+
+**Docs**
+- `docs/NEXT_ACTION.md`: decisiones P1–P7 de G6, ambiente explícito de C3b, caja móvil, pruebas obligatorias, orden
+  R17 → R18 y GO separados; estado de #467, #476, #478 y #479; preguntas abiertas nuevas.
+
+## 2026-11-30 — SUNAT G6-1: credenciales SUNAT por empresa (PR abierto, sin fusionar ni desplegar)
+
+**Added**
+- `FiscalCredential` y migración `0201_fiscal_credential` (aditiva, con guarda de reversa).
+- `store/fiscal_credentials.py`, `store/fiscal_credential_views.py` y las rutas `admin/fiscal-credentials/…`.
+- Capacidades `sales.fiscal.credentials.view` y `sales.fiscal.credentials.manage` (concesión explícita).
+- Interruptor `FISCAL_COMPANY_CREDENTIALS_ENABLED` (apagado), en `settings.py`, `deploy/.env.production.example` y
+  `deploy/preflight.py`.
+- Comando `fiscal_credentials_from_installation` (ensayo por defecto; sólo crea un borrador).
+- Pantalla «Credenciales SUNAT» y su entrada de menú.
+- `docs/adr-g6-fiscal-credentials-per-company.md`.
+
+**Changed**
+- `fiscal_config.resolve_credentials` admite `environment=` y, con el interruptor encendido, resuelve por empresa;
+  apagado, sin cambios. `fiscal_preflight` sigue la misma resolución (`console_only` para la consola).
+- `tax_id_change_problem`: con el interruptor encendido, el RUC de la instalación no se asigna ni se quita.
+- `reseal_integration_secrets` vuelve a sellar también las credenciales por empresa.
+
+## 2026-11-30 — SUNAT C3b, primera parte: guardas de ambiente en caja y cotizaciones (sin fusionar ni desplegar)
+
+**Changed**
+- Caja: el ambiente de SUNAT se fija al empezar el cobro y el comprobante sólo sale en ése. Un cambio de la consola en
+  cualquier sentido antes del documento responde 409 `environment_changed` sin escribir nada.
+- Caja: un ambiente que no se puede decidir es un 400 con el motivo, no un 500; un cambio mientras se revisan las
+  credenciales es 409.
+- «Emitir» sobre un pedido pagado: fija el ambiente tras revisar las credenciales; un cambio antes de la serie es 409.
+- «Emitir» (D1): la pantalla muestra empresa, RUC, ambiente, tipo y serie antes de «Preparar»; en PRODUCCIÓN pide
+  confirmar la emisión real y el servidor lo exige (`confirm_real_emission`); en BETA avisa que no tiene validez tributaria.
+- Conversión de cotizaciones: manda `expected_environment`, con las reglas de la caja.
+- Decisiones definitivas del propietario (2026-11-30): sin ambiente no se emite ningún comprobante nuevo, tampoco en
+  BETA (409 `environment_missing`); en PRODUCCIÓN la caja y la conversión también exigen confirmar la emisión real
+  (409 `production_confirmation_required`), con empresa, RUC, tipo y serie a la vista; la nota interna de la app móvil
+  sigue igual. Códigos y cuerpos en `docs/sunat-estado-2026-11.md` §6.3.
+- Revisión 2: un cambio de consola y una emisión no se cruzan (candado del ambiente); un documento de otro ambiente
+  nunca se entrega ni se firma bajo un clic que confirmó otro.
+- Caja y diálogo de conversión: ante el 409 muestran el ambiente nuevo, también en el texto de cada opción, y cobran
+  sólo si se vuelve a pulsar.
+
+**Added**
+- Bitácora `fiscal_issue_refused` (motivo `environment_changed`) en cada negativa por ambiente, con la empresa.
+- `store/test_sunat_c3b_env_guard.py`, con una carrera real de dos conexiones en ambos sentidos.
+- `GET admin/orders/<id>/fiscal-document/context/`: lo que se emitiría, sin secretos.
+- Playwright `e2e/fiscal-env.spec.ts` (Chromium y WebKit) y el trabajo de CI `e2e-fiscal-env.yml` (D3), sin SUNAT.
+
 ## 2026-11-30 — Ops: R17 candidata `d9500293` ensayada (sin desplegar)
 
 **Ops**

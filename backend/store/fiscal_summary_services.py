@@ -110,7 +110,7 @@ def select_eligible_boletas(company, reference_date: date, environment: str
 
 
 def generate_and_sign_daily_summaries(company, reference_date: date, environment: str, *,
-                                      key_pem: bytes, cert_pem: bytes
+                                      key_pem: bytes, cert_pem: bytes, credentials_environment: str | None = None
                                       ) -> list[FiscalDailySummary]:
     """
     Arma y firma los resúmenes del día COMO UN SOLO ACTO. (FISCAL-PROD-02)
@@ -122,7 +122,8 @@ def generate_and_sign_daily_summaries(company, reference_date: date, environment
     """
     with transaction.atomic():
         summaries = generate_daily_summaries(company, reference_date, environment)
-        return [sign_daily_summary(s, key_pem=key_pem, cert_pem=cert_pem) for s in summaries]
+        return [sign_daily_summary(s, key_pem=key_pem, cert_pem=cert_pem,
+                                   credentials_environment=credentials_environment) for s in summaries]
 
 
 def generate_daily_summaries(company, reference_date: date, environment: str, *,
@@ -240,7 +241,7 @@ def _build_summary_data(summary: FiscalDailySummary) -> SummaryData:
 
 
 def sign_daily_summary(summary: FiscalDailySummary, *, key_pem: bytes,
-                       cert_pem: bytes) -> FiscalDailySummary:
+                       cert_pem: bytes, credentials_environment: str | None = None) -> FiscalDailySummary:
     """
     Construye el XML del resumen desde sus boletas (inmutables) y lo firma.
 
@@ -249,6 +250,9 @@ def sign_daily_summary(summary: FiscalDailySummary, *, key_pem: bytes,
     """
     if summary.signed_xml:
         return summary
+    # G6: only with credentials resolved for THIS summary's environment.
+    from .fiscal_config import refuse_credentials_of_another_environment
+    refuse_credentials_of_another_environment(credentials_environment, summary.environment)
     if summary.status not in (FiscalSummaryStatus.GENERATED,):
         raise FiscalError(
             f'Un resumen en estado «{summary.get_status_display()}» no se firma.')

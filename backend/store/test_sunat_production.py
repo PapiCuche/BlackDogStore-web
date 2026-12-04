@@ -201,6 +201,11 @@ class _Base(TestCase):
         OrderItem.objects.create(order=order, product=product or self.product, quantity=1, price=Decimal('118.00'))
         return order
 
+    def shown(self):
+        """What the «Emitir» screen sends since D1 (C3b): the environment it showed and, in production, the
+        explicit confirmation of a real emission. The environment is the console's choice, as the screen reads it."""
+        return {'expected_environment': fiscal_config.intended_environment(), 'confirm_real_emission': True}
+
     def refused_audits(self):
         return list(AdminAuditLog.objects.filter(action='integration_activation_refused').order_by('pk'))
 
@@ -289,7 +294,7 @@ class WithTheSwitchOffProductionIsRefusedTest(_Base):
             fiscal_config.resolve_series(self.company)
         with self.assertRaises(fiscal_config.FiscalConfigError):
             fiscal_config.resolve_provider(self.company)
-        response = self.cashier.post(f'/api/admin/orders/{self.order().pk}/fiscal-document/')
+        response = self.cashier.post(f'/api/admin/orders/{self.order().pk}/fiscal-document/', self.shown(), format='json')
         self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE, response.data)
         self.beta_series.refresh_from_db()
         self.assertEqual(self.beta_series.next_number, 500, 'se gastó un número de BETA')
@@ -387,7 +392,7 @@ class WithEverythingGoProductionIsUsedTest(_Base):
 
     def test_issuing_uses_production_for_the_series_the_endpoint_and_the_cdr(self):
         self.go_live('production')
-        response = self.cashier.post(f'/api/admin/orders/{self.order().pk}/fiscal-document/')
+        response = self.cashier.post(f'/api/admin/orders/{self.order().pk}/fiscal-document/', self.shown(), format='json')
         self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
         document = FiscalDocument.objects.get(pk=response.data['id'])
         self.assertEqual((document.environment, document.series_ref_id, document.document_id),
@@ -407,7 +412,7 @@ class WithEverythingGoProductionIsUsedTest(_Base):
 
     def test_a_production_cdr_for_another_document_is_not_applied(self):
         self.go_live('production')
-        response = self.cashier.post(f'/api/admin/orders/{self.order().pk}/fiscal-document/')
+        response = self.cashier.post(f'/api/admin/orders/{self.order().pk}/fiscal-document/', self.shown(), format='json')
         document = FiscalDocument.objects.get(pk=response.data['id'])
         with mock.patch('requests.post', return_value=_Http(_send_bill_answer('F001-9'))):
             self.cashier.post(f'/api/admin/fiscal-documents/{document.pk}/submit/')
@@ -438,7 +443,7 @@ class WithEverythingGoProductionIsUsedTest(_Base):
 
     def test_there_is_no_way_back_to_beta_once_production_issued(self):
         self.go_live('production')
-        self.cashier.post(f'/api/admin/orders/{self.order().pk}/fiscal-document/')
+        self.cashier.post(f'/api/admin/orders/{self.order().pk}/fiscal-document/', self.shown(), format='json')
         self.save('beta')
         self.assertEqual(self.run_test()['status'], 'ok')
         response = self.activate('EMITIR')
@@ -450,7 +455,7 @@ class WithEverythingGoProductionIsUsedTest(_Base):
         self.go_live('production')
         # An invoice left unsent for five days: the full preflight says NO-GO for it…
         document = FiscalDocument.objects.get(pk=self.cashier.post(
-            f'/api/admin/orders/{self.order().pk}/fiscal-document/').data['id'])
+            f'/api/admin/orders/{self.order().pk}/fiscal-document/', self.shown(), format='json').data['id'])
         FiscalDocument.objects.filter(pk=document.pk).update(issued_at=timezone.now() - datetime.timedelta(days=5))
         # …but a new certificate is what lets the next ones be signed: it is not held back.
         self.go_live('production', ca_issued_pem(RUC))
@@ -499,7 +504,7 @@ class PausingAndSwitchingBackOnNeverDeadlockTest(_Base):
         super().setUp()
         self.series = self.production_series()
         self.go_live('production')
-        response = self.cashier.post(f'/api/admin/orders/{self.order().pk}/fiscal-document/')
+        response = self.cashier.post(f'/api/admin/orders/{self.order().pk}/fiscal-document/', self.shown(), format='json')
         self.pending = FiscalDocument.objects.get(pk=response.data['id'])
         # Left unsent past its legal three days: the full preflight says NO-GO for it.
         FiscalDocument.objects.filter(pk=self.pending.pk).update(
@@ -512,7 +517,7 @@ class PausingAndSwitchingBackOnNeverDeadlockTest(_Base):
     def test_paused_no_new_document_is_born_and_what_was_issued_is_still_sent(self):
         self.assertEqual(self.console.post(URL + 'pause/', {}, format='json').status_code, 200)
         before = self.numbers()
-        response = self.cashier.post(f'/api/admin/orders/{self.order().pk}/fiscal-document/')
+        response = self.cashier.post(f'/api/admin/orders/{self.order().pk}/fiscal-document/', self.shown(), format='json')
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.data)
         self.assertIn('PAUSA', response.data['detail'])
         self.assertEqual(self.numbers(), before, 'se gastó un número en pausa')
@@ -583,7 +588,7 @@ class TheProductionStateMarkerTest(_Base):
 
         self.production_series()
         self.go_live('production')
-        self.cashier.post(f'/api/admin/orders/{self.order().pk}/fiscal-document/')
+        self.cashier.post(f'/api/admin/orders/{self.order().pk}/fiscal-document/', self.shown(), format='json')
         with CaptureQueriesContext(connection) as queries:
             text = self.state()
         writes = [q['sql'] for q in queries.captured_queries
@@ -616,7 +621,12 @@ class FiscalSecurityReviewTest(_Base):
             currency='PEN', taxable_amount=Decimal('100.00'), tax_amount=Decimal('18.00'),
             total=Decimal('118.00'), tax_rate=Decimal('0.18'), status=FiscalDocumentStatus.GENERATED)
         self.go_live('production')
-        # «Emitir» finds the BETA document of this sale: it is not signed in production.
+        # «Emitir» finds the BETA document of this sale: it is not signed in production. A screen that shows
+        # production is told the document is of another environment (C3b D1, 409, with the environment the server
+        # operates now — review 2 of #476); a bare «Firmar» meets the signing guard (400). Neither signs.
+        response = self.cashier.post(f'/api/admin/orders/{order.pk}/fiscal-document/', self.shown(), format='json')
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT, response.data)
+        self.assertEqual((response.data['code'], response.data['environment']), ('environment_changed', 'production'))
         response = self.cashier.post(f'/api/admin/orders/{order.pk}/fiscal-document/')
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.data)
         self.assertIn('no se firma en otro ambiente', response.data['detail'])
@@ -642,7 +652,7 @@ class FiscalSecurityReviewTest(_Base):
 
     def test_the_ruc_is_not_changed_once_production_issued(self):
         self.go_live('production')
-        self.cashier.post(f'/api/admin/orders/{self.order().pk}/fiscal-document/')
+        self.cashier.post(f'/api/admin/orders/{self.order().pk}/fiscal-document/', self.shown(), format='json')
         self.save('production', ruc=OTHER_RUC)
         self.force_validated()
         response = self.activate(f'PRODUCCION {OTHER_RUC}')

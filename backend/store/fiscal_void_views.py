@@ -264,7 +264,8 @@ class AdminFiscalDocumentVoidView(APIView):
                 request=request, company=void.company)
             try:
                 void = sign_void_communication(
-                    void, key_pem=creds['key_pem'], cert_pem=creds['cert_pem'])
+                    void, key_pem=creds['key_pem'], cert_pem=creds['cert_pem'],
+                    credentials_environment=creds.get('environment'))
             except FiscalConfigError as exc:
                 return Response({'detail': str(exc)},
                                 status=status.HTTP_503_SERVICE_UNAVAILABLE)

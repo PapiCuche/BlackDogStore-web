@@ -111,7 +111,7 @@ class CopyBase(TestCase):
 
         FiscalSeries.objects.get_or_create(
             company=self.company, document_type=FiscalDocumentType.RECEIPT, series='B001')
-        document, _ = get_or_create_fiscal_document(self.order)
+        document, _ = get_or_create_fiscal_document(self.order, expected_environment='beta')
         key, cert = self_signed_pem(ISSUER_RUC)
         document = sign_fiscal_document(document, key_pem=key, cert_pem=cert)
         # The beta switch is off in this suite: a production, accepted receipt is

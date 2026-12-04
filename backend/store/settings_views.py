@@ -423,7 +423,16 @@ class AdminCompanySettingsView(APIView):
                 setattr(company, field, value)
                 changed.append(field)
         if changed:
-            company.save(update_fields=[*changed, 'updated_at'])
+            with transaction.atomic():
+                if 'tax_id' in changed:
+                    # G6 P6: one RUC, one active company — checked under the lock, with the write.
+                    from .fiscal_credentials import claim_ruc_problem
+
+                    problem = claim_ruc_problem(company, tax_id=company.tax_id, is_active=company.is_active)
+                    if problem:
+                        return Response({'detail': problem, 'code': 'ruc_unavailable'},
+                                        status=status.HTTP_409_CONFLICT)
+                company.save(update_fields=[*changed, 'updated_at'])
 
         settings_changed = [
             field for field, value in settings_ser.validated_data.items()

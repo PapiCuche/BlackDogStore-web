@@ -48,6 +48,7 @@ from django.utils import timezone
 from lxml import etree
 
 from . import fiscal_logo
+from .fiscal_config import FiscalConfigError
 from .fiscal import builder, packaging, rules, schema, signing
 from .fiscal.data import (
     ALLOWANCE_GLOBAL_TAXABLE, ALLOWANCE_LINE_TAXABLE, Allowance, InvoiceData, Line,
@@ -56,7 +57,7 @@ from .fiscal.data import (
 from .fiscal.provider import ProviderOutcome, ProviderResult
 from .models import (
     FISCAL_NOTE_TYPES, FISCAL_ORIGINAL_TYPES, DiscountSource,
-    FiscalDocument, FiscalDocumentStatus, FiscalDocumentType, FiscalSeries,
+    FiscalDocument, FiscalDocumentStatus, FiscalDocumentType, FiscalEnvironment, FiscalSeries,
     FiscalSubmissionAttempt, Order,
 )
 
@@ -70,9 +71,12 @@ OUTCOME_TO_STATUS = {
     ProviderOutcome.ACCEPTED_WITH_OBSERVATION:
         FiscalDocumentStatus.ACCEPTED_WITH_OBSERVATION,
     ProviderOutcome.REJECTED: FiscalDocumentStatus.REJECTED,
+    # «No informado»: no llegó a SUNAT y se reintenta el mismo documento.
     ProviderOutcome.TRANSPORT_ERROR: FiscalDocumentStatus.SUBMISSION_ERROR,
-    ProviderOutcome.TRANSPORT_UNKNOWN: FiscalDocumentStatus.SUBMISSION_ERROR,
-    ProviderOutcome.UNKNOWN_RESPONSE: FiscalDocumentStatus.SUBMISSION_ERROR,
+    # G5. Transmitido sin veredicto utilizable: SUNAT pudo registrarlo. Sólo se
+    # reconcilia por su CDR; nunca se reenvía a ciegas.
+    ProviderOutcome.TRANSPORT_UNKNOWN: FiscalDocumentStatus.SUBMISSION_UNKNOWN,
+    ProviderOutcome.UNKNOWN_RESPONSE: FiscalDocumentStatus.SUBMISSION_UNKNOWN,
 }
 
 #: El `result` del intento cuando el adaptador falla fuera del transporte (H-03).
@@ -86,12 +90,15 @@ CDR_MISMATCH_RESULT = 'cdr_mismatch'
 #: Intentos cuyo final NO dice si SUNAT recibió el comprobante (FISCAL-PROD-02,
 #: H-03/H-04). Tras uno de éstos no se transmite otra vez: se pregunta por el CDR.
 #:
-#: PROVISIONAL. FP-4 (`docs/adr-fiscal-prod.md`) da a la incertidumbre su propio
-#: estado del documento (`SUBMISSION_UNKNOWN`), que pide una migración. Mientras
-#: tanto el documento queda `SUBMISSION_ERROR` y lo incierto se lee del ÚLTIMO
-#: intento, que es donde se registró el hecho. Un `transport_error` anterior a
-#: esta fase pudo ser un timeout de lectura (antes se clasificaban juntos): se
-#: deja como estaba, sin reinterpretar el historial.
+#: G5 (0200): el documento lo dice con su propio estado, `SUBMISSION_UNKNOWN`. El
+#: último intento se sigue leyendo para las filas que la versión anterior dejó en
+#: `SUBMISSION_ERROR` y para un intento abandonado (el proceso murió sin escribir
+#: nada): en cuanto alguien pide enviar, el documento pasa a `SUBMISSION_UNKNOWN`,
+#: y `manage.py fiscal_submission_unknown --mark --apply` lo hace con todas a la vez
+#: (la migración 0200 no reescribe filas: la versión anterior no lee ese estado).
+#: Un `transport_error` anterior a FISCAL-PROD-02 pudo ser un timeout de lectura
+#: (antes se clasificaban juntos): se deja como estaba, sin reinterpretar el
+#: historial.
 UNCERTAIN_ATTEMPT_RESULTS = frozenset({
     ProviderOutcome.TRANSPORT_UNKNOWN.value,
     ProviderOutcome.UNKNOWN_RESPONSE.value,
@@ -102,6 +109,89 @@ UNCERTAIN_ATTEMPT_RESULTS = frozenset({
 
 class FiscalError(Exception):
     """Una venta que no puede convertirse en comprobante. Las vistas dan 400."""
+
+
+def environment_word(value) -> str:
+    """A client-supplied environment, as it may be echoed or audited: one of the known names, or «?»."""
+    return value if value in (FiscalEnvironment.BETA, FiscalEnvironment.PRODUCTION) else '?'
+
+
+class FiscalEnvironmentChanged(FiscalError):
+    """
+    C3b: la serie que tocaría es de otro ambiente de SUNAT que el fijado al empezar el cobro (la consola cambió
+    entre medias, en cualquier sentido). No se reserva número ni se crea nada. La caja y la conversión de
+    cotizaciones lo responden 409 `environment_changed`; quien no lo distingue lo trata como `FiscalError` (400).
+    """
+
+    def __init__(self, expected: str, current: str):
+        super().__init__(
+            f'El ambiente de SUNAT cambió («{expected}» → «{current}»): no se emite. Vuelve a cargar la pantalla.')
+        self.expected, self.current = expected, current
+
+
+class FiscalEnvironmentUnavailable(FiscalError, FiscalConfigError):
+    """
+    C3b: the environment cannot be decided any more (production chosen and not usable) while resolving the series,
+    reserving the number or signing. Nothing is issued, never in BETA instead: `environment_unavailable` (400 at the
+    till, 503 in «Emitir»). Also a `FiscalConfigError`, so the callers that answer one with a 503 keep doing so.
+    """
+
+
+class FiscalIssuingStopped(FiscalError):
+    """
+    C3b (re-review of #476): the console was PAUSED (`issuing_paused`) or switched OFF (`issuing_unavailable`), also
+    when it happened after the checks made before the transaction: read again under the environment lock, so a
+    document is never born after an emergency pause or switch-off that committed in between.
+    """
+
+    def __init__(self, message: str, *, code: str):
+        super().__init__(message)
+        self.code = code
+
+
+def issuing_still_running(*, had_console: bool) -> None:
+    """
+    Raises `FiscalIssuingStopped` if the console was switched off or paused. Only the console can change while a
+    request runs: without a console row the server's settings decide, they were checked before and do not move —
+    unless the console was there when the emission started and has DISAPPEARED (revoked) since: then the settings
+    decide again, and issuing off in them stops the emission (its absence is never read as «carry on»).
+    """
+    from . import fiscal_config
+
+    active = fiscal_config._console_row()
+    if active is None:
+        if had_console and not fiscal_config.fiscal_enabled():
+            raise FiscalIssuingStopped('La emisión electrónica no está habilitada en este servidor.',
+                                       code='issuing_unavailable')
+        return
+    if not active.enabled:
+        raise FiscalIssuingStopped('La emisión electrónica no está habilitada en este servidor.',
+                                   code='issuing_unavailable')
+    if active.paused:
+        raise FiscalIssuingStopped(fiscal_config.PAUSED, code='issuing_paused')
+
+
+def _environment_still(company, series: FiscalSeries, expected_environment: str | None) -> None:
+    """
+    C3b: the environment the server operates NOW is still the series' one. Raises `FiscalEnvironmentChanged`
+    (409 for the callers that know it) or, if it cannot be decided any more, `FiscalEnvironmentUnavailable`. Looked
+    up on the module, like `resolve_series`, so the pin and this check are decided by the same resolver.
+    """
+    from . import fiscal_config
+
+    try:
+        now = fiscal_config.resolve_environment(company)
+    except fiscal_config.FiscalConfigError as exc:
+        raise FiscalEnvironmentUnavailable(str(exc)) from None
+    if now != series.environment:
+        shown = environment_word(expected_environment) if expected_environment else series.environment
+        raise FiscalEnvironmentChanged(shown, now)
+
+
+def _same_environment(document: FiscalDocument, expected_environment: str | None) -> None:
+    """C3b: an existing document is handed to a request that confirmed an environment only if it is of that one."""
+    if expected_environment is not None and document.environment != expected_environment:
+        raise FiscalEnvironmentChanged(environment_word(expected_environment), document.environment)
 
 
 def keep_unreadable_zip(model, pk, result) -> bool:
@@ -568,10 +658,15 @@ def _refuse_external_receipt(order: Order) -> None:
             f'Si ese registro es un error, anúlalo con su motivo antes de emitir otro.')
 
 
-def get_or_create_fiscal_document(order: Order, *, expected_environment: str | None = None
-                                  ) -> tuple[FiscalDocument, bool]:
+def get_or_create_fiscal_document(order: Order, *, expected_environment: str | None,
+                                  had_console: bool | None = None) -> tuple[FiscalDocument, bool]:
     """
     El comprobante de esta venta, creándolo si no existe. IDEMPOTENTE.
+
+    `expected_environment` es OBLIGATORIO y con nombre (C3b, decisión del propietario 2026-11-30): el ambiente de
+    SUNAT que se confirmó. Con él, un documento nuevo sale en ése o no sale, y uno que ya existe (o que otra petición
+    crea a la vez) de OTRO ambiente se niega con `FiscalEnvironmentChanged`: nunca se entrega bajo un clic que
+    confirmó otro ambiente. `None` dice «sólo el que ya existe» (firmar o reintentar): sin documento, no se crea.
 
     Dos clics en «Emitir» producen UN documento con UN correlativo. La
     restricción de base de datos es la que lo garantiza de verdad —la
@@ -603,6 +698,7 @@ def get_or_create_fiscal_document(order: Order, *, expected_environment: str | N
 
     existing = original_fiscal_documents(order).order_by('-pk').first()
     if existing is not None and existing.status != FiscalDocumentStatus.REJECTED:
+        _same_environment(existing, expected_environment)
         return existing, False
 
     if existing is not None:
@@ -623,13 +719,18 @@ def get_or_create_fiscal_document(order: Order, *, expected_environment: str | N
             f'correlativo sin resolver la causa del rechazo.'
         )
 
-    # C3: en pausa no nace ningún comprobante NUEVO. Antes de la serie y del número.
-    from .fiscal_config import FiscalConfigError as _PausedError, refuse_new_document_while_paused
+    if expected_environment is None:
+        # C3b: a NEW document is issued only in an environment somebody confirmed.
+        raise FiscalError('No se indicó el ambiente de SUNAT (BETA o PRODUCCIÓN): no se emite un comprobante nuevo.')
 
-    try:
-        refuse_new_document_while_paused()
-    except _PausedError as exc:
-        raise FiscalError(str(exc)) from None
+    # C3: en pausa no nace ningún comprobante NUEVO. Antes de la serie y del número (y otra vez bajo el candado).
+    from . import fiscal_config as _console
+
+    if _console.new_documents_paused():
+        raise FiscalIssuingStopped(_console.PAUSED, code='issuing_paused')
+    if had_console is None:
+        # The caller did not sample it at its own first check (the till and «Emitir» do): sampled here.
+        had_console = _console._console_row() is not None
 
     # LA SERIE LA ELIGE UN RESOLVER, no `order_by('pk').first()`.
     #
@@ -645,14 +746,17 @@ def get_or_create_fiscal_document(order: Order, *, expected_environment: str | N
             document_type=document_type,
         )
     except FiscalConfigError as exc:
+        # C3b: an environment that cannot be decided is not «no series»: it has its own code.
+        try:
+            _console.resolve_environment(order.company)
+        except FiscalConfigError:
+            raise FiscalEnvironmentUnavailable(str(exc)) from None
         raise FiscalError(str(exc)) from None
 
     # C3: el ambiente que se mostró a quien vende. Si el modo cambió entre la
     # comprobación y la serie, no se reserva nada (revisión de #468).
     if expected_environment is not None and series.environment != expected_environment:
-        raise FiscalError(
-            f'El ambiente de SUNAT cambió («{expected_environment}» → «{series.environment}»): no se emite. '
-            f'Vuelve a cargar la pantalla.')
+        raise FiscalEnvironmentChanged(environment_word(expected_environment), series.environment)
 
     # Antes de reservar el número: un cobro de pruebas no es una venta (H-11).
     _refuse_rehearsal_payment(order, series.environment)
@@ -679,7 +783,22 @@ def get_or_create_fiscal_document(order: Order, *, expected_environment: str | N
             # order lock that `external_receipts.register` also takes, and
             # before the number is reserved.
             _refuse_external_receipt(order)
+            # C3b (review 2 of #476): the environment is held still from the read below until this transaction
+            # (or the sale's, at the till) commits; a console change takes the same lock exclusively and waits.
+            from . import fiscal_config as _environment
+
+            _environment.lock_environment(exclusive=False)
+            # C3b (re-review of #476): a pause or a switch-off leaves the environment as it was, so it is checked
+            # again here too: one that committed after the checks above refuses, and the reservation unwinds.
+            issuing_still_running(had_console=had_console)
             number = _reserve(series)
+            # C3b (review of #476): the series' environment was compared OUTSIDE this transaction, before the
+            # logo was copied. A console switched in that window would leave a number reserved, and a document
+            # created, in an environment the server no longer operates. Read again HERE, with the series row
+            # locked, in the transaction that reserves the number: a difference unwinds the reservation (the
+            # number goes back) and is the same 409 `environment_changed`. A switch committed after this read
+            # is ordered after this emission, like any other later switch.
+            _environment_still(order.company, series, expected_environment)
             data = _order_to_invoice_data(order, series, number)
             # Se traduce a `FiscalError` para que quien llame tenga UN tipo de
             # excepción. Dejar escapar `FiscalRuleError` hacía que una vista
@@ -728,6 +847,8 @@ def get_or_create_fiscal_document(order: Order, *, expected_environment: str | N
             .order_by('-pk').first()
         )
         if existing is not None:
+            # C3b (review 2 of #476): the winner of the race may be of another environment than this click's.
+            _same_environment(existing, expected_environment)
             return existing, False
         raise
     return document, True
@@ -741,9 +862,12 @@ def refuse_signing_in_another_environment(document: FiscalDocument) -> None:
     del otro ambiente; firmarlo ahora con el certificado y las reglas del ambiente
     actual mezclaría los dos. Se niega antes de tocar nada.
     """
-    from .fiscal_config import resolve_environment
+    from . import fiscal_config
 
-    current = resolve_environment(document.company)
+    try:
+        current = fiscal_config.resolve_environment(document.company)
+    except fiscal_config.FiscalConfigError as exc:
+        raise FiscalEnvironmentUnavailable(str(exc)) from None      # C3b: never signed in BETA «instead»
     if current != document.environment:
         raise FiscalError(
             f'El comprobante {document.document_id} es del ambiente «{document.environment}» y el servidor '
@@ -751,7 +875,7 @@ def refuse_signing_in_another_environment(document: FiscalDocument) -> None:
 
 
 def sign_fiscal_document(document: FiscalDocument, *, key_pem: bytes,
-                         cert_pem: bytes) -> FiscalDocument:
+                         cert_pem: bytes, credentials_environment: str | None = None) -> FiscalDocument:
     """
     Genera el XML, lo firma y lo guarda. Valida contra el esquema antes de nada.
 
@@ -761,6 +885,9 @@ def sign_fiscal_document(document: FiscalDocument, *, key_pem: bytes,
     if document.signed_xml:
         return document
     refuse_signing_in_another_environment(document)
+    # G6: and only with credentials resolved for THIS document's environment.
+    from .fiscal_config import refuse_credentials_of_another_environment
+    refuse_credentials_of_another_environment(credentials_environment, document.environment)
 
     data = _order_to_invoice_data(document.order, document.series_ref,
                                   document.number)
@@ -837,13 +964,35 @@ ABANDONED_ATTEMPT = 'abandoned'
 
 
 def _uncertainty(document: FiscalDocument, limite) -> str:
+    # Sólo las columnas que deciden: nunca los bytes de un CDR descartado (hasta 256 KiB).
     last = (FiscalSubmissionAttempt.objects.filter(document=document)
+            .only('attempt_number', 'started_at', 'finished_at', 'result')
             .order_by('-attempt_number').first())
     if last is None:
         return ''
     if last.finished_at is None:
         return ABANDONED_ATTEMPT if last.started_at < limite else ''
     return last.result if last.result in UNCERTAIN_ATTEMPT_RESULTS else ''
+
+
+#: El motivo cuando el documento ya está en `SUBMISSION_UNKNOWN` y su último intento
+#: no dice más.
+SUBMISSION_UNKNOWN_REASON = FiscalDocumentStatus.SUBMISSION_UNKNOWN.value
+
+#: Cada motivo de duda, dicho para quien opera la caja: el código interno no sale.
+_UNCERTAINTY_TEXT = {
+    ProviderOutcome.TRANSPORT_UNKNOWN.value: 'la comunicación se cortó después de enviarlo',
+    ProviderOutcome.UNKNOWN_RESPONSE.value: 'SUNAT respondió algo que no se pudo interpretar',
+    PROVIDER_EXCEPTION_RESULT: 'el sistema falló a mitad del envío',
+    CDR_MISMATCH_RESULT: 'la constancia recibida no correspondía a este comprobante',
+    ABANDONED_ATTEMPT: 'el envío anterior quedó sin terminar',
+    SUBMISSION_UNKNOWN_REASON: 'su envío quedó con resultado incierto',
+}
+
+
+def uncertainty_text(reason: str) -> str:
+    """El motivo de la duda en castellano, para un mensaje al operador."""
+    return _UNCERTAINTY_TEXT.get(reason, 'su envío quedó con resultado incierto')
 
 
 def submission_uncertainty(document: FiscalDocument) -> str:
@@ -859,7 +1008,10 @@ def submission_uncertainty(document: FiscalDocument) -> str:
 
     if document.is_accepted or document.status == FiscalDocumentStatus.REJECTED:
         return ''
-    return _uncertainty(document, timezone.now() - timedelta(minutes=STALE_ATTEMPT_MINUTES))
+    reason = _uncertainty(document, timezone.now() - timedelta(minutes=STALE_ATTEMPT_MINUTES))
+    if document.status == FiscalDocumentStatus.SUBMISSION_UNKNOWN:
+        return reason or SUBMISSION_UNKNOWN_REASON
+    return reason
 
 
 def _claim_attempt(document: FiscalDocument) -> FiscalSubmissionAttempt | None:
@@ -892,7 +1044,7 @@ def _claim_attempt(document: FiscalDocument) -> FiscalSubmissionAttempt | None:
         en_curso = FiscalSubmissionAttempt.objects.select_for_update().filter(
             document=document, finished_at__isnull=True,
             started_at__gte=limite,
-        ).first()
+        ).only('pk', 'attempt_number').first()
         if en_curso is not None:
             raise FiscalSubmissionInProgress(
                 f'Ya hay un envío en curso para {document.document_id} '
@@ -901,23 +1053,30 @@ def _claim_attempt(document: FiscalDocument) -> FiscalSubmissionAttempt | None:
         # FISCAL-PROD-02 (H-03/H-04). Bajo el mismo bloqueo: dos peticiones no
         # pueden ver a la vez «no hay duda».
         duda = _uncertainty(actual, limite)
-        if duda:
-            raise FiscalSubmissionUncertain(
-                f'El último envío de {document.document_id} pudo llegar a SUNAT '
-                f'({duda}). No se vuelve a transmitir: reconcilie el comprobante '
-                f'consultando su CDR.'
+        if actual.status == FiscalDocumentStatus.SUBMISSION_UNKNOWN:
+            duda = duda or SUBMISSION_UNKNOWN_REASON
+        if not duda:
+            siguiente = (
+                FiscalSubmissionAttempt.objects.filter(document=document)
+                .order_by('-attempt_number').values_list('attempt_number', flat=True)
+                .first() or 0
+            ) + 1
+            return FiscalSubmissionAttempt.objects.create(
+                document=document, attempt_number=siguiente,
+                environment=document.environment, started_at=timezone.now(),
+                result='in_progress',
             )
-
-        siguiente = (
-            FiscalSubmissionAttempt.objects.filter(document=document)
-            .order_by('-attempt_number').values_list('attempt_number', flat=True)
-            .first() or 0
-        ) + 1
-        return FiscalSubmissionAttempt.objects.create(
-            document=document, attempt_number=siguiente,
-            environment=document.environment, started_at=timezone.now(),
-            result='in_progress',
-        )
+        if actual.status != FiscalDocumentStatus.SUBMISSION_UNKNOWN:
+            # G5. La duda se vuelve ESTADO: un intento abandonado, o una fila que
+            # la versión anterior dejó en `SUBMISSION_ERROR`. Se escribe bajo el
+            # mismo bloqueo, y esta transacción se confirma antes de levantar.
+            FiscalDocument.objects.filter(pk=actual.pk).update(
+                status=FiscalDocumentStatus.SUBMISSION_UNKNOWN, updated_at=timezone.now())
+    raise FiscalSubmissionUncertain(
+        f'El último envío de {document.document_id} pudo llegar a SUNAT '
+        f'({uncertainty_text(duda)}). No se vuelve a transmitir: consulte su '
+        f'constancia en SUNAT para cerrarlo.'
+    )
 
 
 def refuse_other_environment(record, provider) -> None:
@@ -1027,9 +1186,12 @@ def submit_fiscal_document(document: FiscalDocument, provider) -> FiscalDocument
         why = foreign_cdr_reason(document, result)
         if why:
             # Los bytes del CDR descartado no se guardan en el documento —no son su
-            # constancia— y el intento no tiene columna para ellos (pediría una
-            # migración): queda su huella, para cruzarla con la respuesta.
+            # constancia—: se guardan en el INTENTO (G5, 0200), acotados, para
+            # investigarlo, con su huella. Nunca salen por la API.
             discarded = hashlib.sha256(result.cdr_xml).hexdigest()
+            attempt.discarded_cdr_sha256 = discarded
+            if len(result.cdr_xml) <= FiscalSubmissionAttempt.MAX_DISCARDED_CDR_BYTES:
+                attempt.discarded_cdr = bytes(result.cdr_xml)
             logger.error('El CDR de sendBill no corresponde al comprobante %s: %s (sha256 %s)',
                          document.pk, why, discarded)
             result = ProviderResult(
@@ -1062,9 +1224,14 @@ def submit_fiscal_document(document: FiscalDocument, provider) -> FiscalDocument
         # aceptar: un segundo envío en ese instante lo transmitía otra vez.
         attempt.save(update_fields=[
             'finished_at', 'result', 'response_code', 'safe_message',
-            'request_sha256', 'response_sha256',
+            'request_sha256', 'response_sha256', 'discarded_cdr', 'discarded_cdr_sha256',
         ])
         if locked.is_accepted or locked.status == FiscalDocumentStatus.REJECTED:
+            if is_registered_with_other_data_code(result.response_code):
+                # Ya tenía veredicto y SUNAT dice ahora que el número está registrado
+                # con OTROS datos: no se toca el estado, pero se deja constancia.
+                logger.error('Comprobante %s ya %s y SUNAT respondió 1033 (registrado con otros '
+                             'datos) a un envío: revíselo.', document.pk, locked.status)
             for campo in ('status', 'sunat_response_code', 'sunat_response_message',
                           'cdr_xml', 'cdr_sha256', 'cdr_raw', 'cdr_zip', 'cdr_zip_sha256'):
                 setattr(document, campo, getattr(locked, campo))
@@ -1150,12 +1317,19 @@ class ReconciliationResult:
     #: El código CRUDO de SUNAT que trajo la consulta (§20). Nunca se pierde.
     sunat_code: str = ''
     safe_message: str = ''
+    #: La huella de un CDR de la consulta que NO respondía por este comprobante.
+    #: Una consulta no tiene fila de intento donde guardar sus bytes: queda su
+    #: huella, en la bitácora y en el registro.
+    discarded_cdr_sha256: str = ''
+    #: El `DocumentHash` que traía el CDR no aplicado por un 1033 (vacío si no traía).
+    cdr_document_hash: str = ''
 
 
 #: Desde estos estados reconciliar TIENE sentido: se intentó enviar y el desenlace
 #: quedó incierto o pendiente. Los terminales no se reconcilian: se informan.
 _RECONCILABLE_STATES = (
     FiscalDocumentStatus.SUBMISSION_ERROR,
+    FiscalDocumentStatus.SUBMISSION_UNKNOWN,
     FiscalDocumentStatus.SUBMITTED,
 )
 
@@ -1216,6 +1390,30 @@ def reconcile_fiscal_document(document: FiscalDocument, consult_provider
     return _apply_reconciliation(document, result)
 
 
+#: SUNAT: «El comprobante fue registrado previamente con otros datos».
+REGISTERED_WITH_OTHER_DATA_CODE = 1033
+#: El código se guarda crudo (`Client.01033` → `01033`) y `_classify` lo lee como
+#: número: aquí también, con o sin ceros a la izquierda.
+_REGISTERED_WITH_OTHER_DATA_RE = rf'^0*{REGISTERED_WITH_OTHER_DATA_CODE}$'
+
+
+def is_registered_with_other_data_code(code: str) -> bool:
+    return (code or '').strip().isdigit() and int(code) == REGISTERED_WITH_OTHER_DATA_CODE
+
+
+def registered_with_other_data(document: FiscalDocument) -> bool:
+    """¿Algún envío de este comprobante recibió un 1033? Entonces SUNAT guarda su
+    número con otro contenido, y ningún veredicto se aplica sin revisarlo."""
+    return FiscalSubmissionAttempt.objects.filter(
+        document=document, response_code__regex=_REGISTERED_WITH_OTHER_DATA_RE).exists()
+
+
+def _cdr_proves_content(rep, document: FiscalDocument) -> bool:
+    """El CDR trae el hash del comprobante y es el `DigestValue` de NUESTRA firma."""
+    return bool(rep.document_hash and document.digest_value
+                and rep.document_hash.strip() == document.digest_value.strip())
+
+
 def _apply_reconciliation(document: FiscalDocument, result) -> ReconciliationResult:
     from .fiscal.cdr import CdrParseError, cdr_matches_document, parse_cdr
     from .fiscal.provider import ReconcileOutcome
@@ -1245,8 +1443,12 @@ def _apply_reconciliation(document: FiscalDocument, result) -> ReconciliationRes
             rep, document_id=document.document_id,
             issuer_tax_id=document.issuer_tax_id,
             document_type=document.document_type):
+        discarded = hashlib.sha256(cdr_result.cdr_xml).hexdigest()
+        logger.error('El CDR de getStatusCdr no corresponde al comprobante %s (sha256 %s)',
+                     document.pk, discarded)
         return ReconciliationResult(document, 'cdr_mismatch',
-                                    sunat_code=cdr_result.response_code)
+                                    sunat_code=cdr_result.response_code,
+                                    discarded_cdr_sha256=discarded)
 
     # Defensa en profundidad: el veredicto que se APLICA lo lee el intérprete
     # común (`_read_cdr`, laxo), mientras que el binding lo ancló la ruta ESTRICTA
@@ -1282,6 +1484,24 @@ def _apply_reconciliation(document: FiscalDocument, result) -> ReconciliationRes
                 fresh, 'reconciliation_conflict', new_status=new_status,
                 sunat_code=cdr_result.response_code,
                 safe_message=cdr_result.safe_message)
+
+        # G5 (revisión de #467, N1). Tras un 1033 «registrado previamente con otros
+        # datos», SUNAT guarda ESTE número con OTRO contenido (un correlativo reusado
+        # tras una restauración o una migración). La consulta busca por
+        # RUC/tipo/serie/número y el vínculo sólo mira eso: el CDR del otro contenido
+        # pasaría y su veredicto caería sobre nuestro comprobante. No se aplica nada
+        # salvo que el CDR pruebe el contenido: su `DocumentHash` es el `DigestValue`
+        # de nuestra firma. Se decide BAJO EL BLOQUEO: un envío que termine con 1033
+        # justo antes también cuenta. Sin prueba queda para revisión humana.
+        if registered_with_other_data(fresh) and not _cdr_proves_content(rep, fresh):
+            discarded = hashlib.sha256(cdr_result.cdr_xml).hexdigest()
+            logger.warning('Comprobante %s: SUNAT lo tiene registrado con otros datos (1033); el CDR '
+                           'consultado no prueba el contenido y no se aplica (sha256 %s, DocumentHash %r).',
+                           document.pk, discarded, _shown(rep.document_hash))
+            return ReconciliationResult(
+                fresh, 'content_unverified', new_status=new_status,
+                sunat_code=cdr_result.response_code, safe_message=cdr_result.safe_message,
+                discarded_cdr_sha256=discarded, cdr_document_hash=rep.document_hash[:250])
 
         fresh.status = new_status
         fresh.sunat_response_code = cdr_result.response_code

@@ -14,6 +14,9 @@ from .text_preview_views import (
 )
 from .availability_views import AdminAvailabilityView
 from .fiscal_series_views import FiscalSeriesDetailView, FiscalSeriesListView
+from .fiscal_credential_views import (
+    FiscalCredentialActionView, FiscalCredentialDraftView, FiscalCredentialListView,
+)
 from .checkout_quote_views import CheckoutQuoteView
 from .staff_views import (
     AdminStaffInvitationDetailView, AdminStaffInvitationListView,
@@ -23,7 +26,7 @@ from .fiscal_views import (
     AdminFiscalDocumentCdrView, AdminFiscalDocumentCreditNoteView,
     AdminFiscalDocumentDebitNoteView, AdminFiscalDocumentPdfView,
     AdminFiscalDocumentReconcileView, AdminFiscalDocumentSubmitView,
-    AdminFiscalDocumentXmlView, AdminOrderFiscalDocumentView,
+    AdminFiscalDocumentXmlView, AdminOrderFiscalDocumentView, AdminOrderFiscalIssueContextView,
 )
 from .fiscal_summary_views import (
     AdminFiscalSummaryDetailView, AdminFiscalSummaryListView,
@@ -265,6 +268,11 @@ urlpatterns = [
     # SUNAT-SERIES-PANEL (C3): MASTER only, like the SUNAT console.
     path('admin/fiscal-series/', FiscalSeriesListView.as_view(), name='admin-fiscal-series'),
     path('admin/fiscal-series/<int:pk>/', FiscalSeriesDetailView.as_view(), name='admin-fiscal-series-detail'),
+    path('admin/fiscal-credentials/', FiscalCredentialListView.as_view(), name='admin-fiscal-credentials'),
+    path('admin/fiscal-credentials/<str:environment>/draft/', FiscalCredentialDraftView.as_view(),
+         name='admin-fiscal-credentials-draft'),
+    path('admin/fiscal-credentials/<str:environment>/<str:action>/', FiscalCredentialActionView.as_view(),
+         name='admin-fiscal-credentials-action'),
     path('admin/integrations/', IntegrationListView.as_view(), name='admin-integrations'),
     path('admin/integrations/<slug:provider_id>/', IntegrationDetailView.as_view(), name='admin-integration'),
     path('admin/integrations/<slug:provider_id>/draft/', IntegrationDraftView.as_view(), name='admin-integration-draft'),
@@ -489,6 +497,8 @@ urlpatterns = [
     path('admin/orders/<int:pk>/sales-note/', AdminOrderSalesNoteView.as_view(), name='admin-order-sales-note'),
     # --- C2.2A.1: comprobantes electrónicos. NO es la nota de venta interna ---
     path('admin/orders/<int:pk>/fiscal-document/', AdminOrderFiscalDocumentView.as_view(), name='admin-order-fiscal-document'),
+    path('admin/orders/<int:pk>/fiscal-document/context/', AdminOrderFiscalIssueContextView.as_view(),
+         name='admin-order-fiscal-issue-context'),
     # NOTE-NOT-SUBSTITUTE — the receipt issued OUTSIDE the system, registered to reconcile.
     path('admin/orders/<int:pk>/external-receipt/', AdminOrderExternalReceiptView.as_view(),
          name='admin-order-external-receipt'),
