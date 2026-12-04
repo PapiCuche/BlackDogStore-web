@@ -36,6 +36,7 @@ import {
   type FiscalDocument,
   type FiscalIssueContext,
 } from "../../lib/fiscal";
+import { FiscalAdministrativeReview } from "./FiscalAdministrativeReview";
 
 type Props = {
   orderId: number;
@@ -369,6 +370,13 @@ export function FiscalDocumentPanel({ orderId, isPaid, receiptType, canIssue = f
               </p>
             </div>
           ) : null}
+
+          {/*
+            SUNAT 1033: la revisión administrativa (sólo el MASTER registra). Es constancia,
+            no veredicto: no cambia el estado, no reenvía y no libera el número. Se muestra
+            también con veredicto, para que el historial no desaparezca.
+          */}
+          {document?.registered_with_other_data ? <FiscalAdministrativeReview document={document} /> : null}
 
           {notice ? (
             <div className="mb-4 rounded-lg border border-bd-border bg-surface-2 px-4 py-3">

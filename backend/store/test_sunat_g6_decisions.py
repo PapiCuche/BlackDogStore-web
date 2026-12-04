@@ -1168,10 +1168,13 @@ class TheDiscardedCdrGuardTravelsWithTheChainTest(SimpleTestCase):
                 model.objects.filter.return_value.count.return_value = 0
                 self.assertIsNone(guard(apps, None))
 
-    def test_0201_is_the_one_leaf_and_depends_on_0200(self):
+    def test_0201_is_on_the_one_leafs_chain_and_depends_on_0200(self):
         from django.db.migrations.loader import MigrationLoader
 
         loader = MigrationLoader(None, ignore_no_migrations=True)
-        self.assertEqual([name for app, name in loader.graph.leaf_nodes() if app == 'store'], ['0201_fiscal_credential'])
+        leaves = [key for key in loader.graph.leaf_nodes() if key[0] == 'store']
+        self.assertEqual(len(leaves), 1, leaves)
+        # A later node (0202, the 1033 review) may be the leaf; 0201 stays on its chain.
+        self.assertIn(('store', '0201_fiscal_credential'), loader.graph.forwards_plan(leaves[0]))
         self.assertIn(('store', '0200_fiscal_submission_unknown'),
                       loader.disk_migrations[('store', '0201_fiscal_credential')].dependencies)

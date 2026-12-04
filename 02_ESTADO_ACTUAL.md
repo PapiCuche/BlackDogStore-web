@@ -3,6 +3,23 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-03 — SUNAT 1033: revisión administrativa (PR abierto, fuera de R18, sin fusionar ni desplegar)
+
+- Procedimiento aparte para un comprobante con código 1033 («registrado previamente con otros datos»): el MASTER
+  registra la revisión hecha con el contador (resultado, contador, lo verificado en el portal de SUNAT, notas y
+  evidencias privadas opcionales), con el identificador escrito como confirmación. Append-only; corregir es otra
+  revisión. ADR: `docs/adr-fiscal-1033-review.md`.
+- **No es veredicto fiscal**: no cambia el estado, no reenvía, no libera el número. El preflight de producción
+  sigue en NO-GO y sólo muestra «revisado administrativamente» junto al comprobante.
+- Migración `0202_fiscal_administrative_review` (sobre 0201): necesita su propio release, no entra en R18.
+- Decisiones del propietario P1–P4 (2026-12-03) aplicadas: sin comprobante sustituto (procedimiento futuro
+  descrito), ninguna revisión quita el NO-GO, historial completo sólo del MASTER (los demás, un resumen), evidencias
+  sin borrado y con SHA-256 comprobado en cada descarga (plazo de conservación a validar por el contador).
+- Toca `deploy/Caddyfile` (tope de 16 MiB para la ruta de registro): el release **recrea** el contenedor de Caddy y
+  comprueba `@limit_fiscal_review` en el archivo en uso (trampa del bind mount de R4.5).
+- Revisión independiente: auditoría sólo de plataforma (sin empresa en la fila), archivo ausente = fallo de
+  integridad (409 auditado), trigger append-only en PostgreSQL y `bulk_create` rechazado.
+
 ## 2026-12-03 — R17 `d9500293` DESPLEGADA en prod-02 · sin migraciones · R17POST sin fallos
 
 - GO del propietario: «GO despliegue d950029 prod-02» (2026-12-03). Ejecutor: Claude (sesión principal), bajo el candado (`LOCK_TAKEN`/`LOCK_RELEASED rc=0`).
