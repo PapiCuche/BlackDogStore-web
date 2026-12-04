@@ -71,8 +71,8 @@ class FinishUploadHardeningTest(FinishApiBase):
         self.assertNotIn(b'alert', body)
 
 
-class CatalogPhotoInventoryTest(FinishApiBase):
-    """The report of `FinishShop`'s «Teléfono X»: Negro (128 GB, 256 GB) new, Azul used."""
+class InventoryShop(FinishApiBase):
+    """`FinishShop`'s «Teléfono X» (Negro 128 GB and 256 GB new, Azul used) with photos, and another company."""
 
     def setUp(self):
         super().setUp()
@@ -101,6 +101,8 @@ class CatalogPhotoInventoryTest(FinishApiBase):
     def report(self):
         return json.loads(self.run_report('--json')[0])
 
+
+class CatalogPhotoInventoryTest(InventoryShop):
     def test_one_row_per_model_with_its_options_variants_and_finishes(self):
         data = self.report()
         self.assertEqual(data['company'], self.company.slug)
@@ -184,3 +186,50 @@ class CatalogPhotoInventoryTest(FinishApiBase):
             report = inventory(self.company)
         self.assertEqual(len(report['models']), 2)
         self.assertEqual(len(large), len(small))
+
+
+class CatalogPhotoInventorySqlTest(InventoryShop):
+    """`backend/scripts/catalog_photo_inventory.sql` (for a database without the command yet) says what the command says."""
+
+    def rows(self):
+        from pathlib import Path
+
+        from django.conf import settings
+        from django.db import connection
+
+        text = (Path(settings.BASE_DIR) / 'scripts' / 'catalog_photo_inventory.sql').read_text()
+        self.assertIn('BEGIN TRANSACTION READ ONLY;', text)
+        self.assertIn('ROLLBACK;', text)
+        for word in ('INSERT', 'UPDATE', 'DELETE', 'ALTER', 'DROP', 'TRUNCATE', 'GRANT', 'COMMIT'):
+            self.assertNotRegex(text, rf'(?im)^[^-]*\b{word}\b', word)
+        query = '\n'.join(line for line in text.splitlines()
+                          if not line.startswith(('--', '\\')) and line.strip() not in ('BEGIN TRANSACTION READ ONLY;',
+                                                                                        'ROLLBACK;'))
+        with connection.cursor() as cursor:
+            cursor.execute(query.replace(":'company'", '%s').rstrip().rstrip(';'), [self.company.slug])
+            names = [column.name for column in cursor.description]
+            return [dict(zip(names, row)) for row in cursor.fetchall()]
+
+    def test_the_sql_agrees_with_the_command(self):
+        self.uploaded(self.blue, SUPPLIER)
+        report = self.report()['models'][0]
+        rows = {row['finish']: row for row in self.rows()}
+        self.assertEqual(set(rows), {row['colour'] for row in report['finishes']})
+        for finish in report['finishes']:
+            row = rows[finish['colour']]
+            self.assertEqual((row['photos'], row['public_photos'], row['unverified'], row['status']),
+                             (finish['photos'], finish['public_photos'], finish['unverified'], finish['status']))
+            self.assertEqual(row['own_photo'], finish['by_source']['own_photo'])
+            self.assertEqual(row['supplier_authorized'], finish['by_source']['supplier_authorized'])
+        any_row = next(iter(rows.values()))
+        self.assertEqual(any_row['capacities'], ', '.join(report['capacities']))
+        self.assertEqual((any_row['variants'], any_row['variants_with_stock']),
+                         (report['variants']['total'], report['variants']['with_stock']))
+        self.assertEqual(any_row['cover'], 'external cdn.fabricante.example')
+
+    def test_it_never_selects_a_person_a_licence_text_or_an_address(self):
+        for row in self.rows():
+            text = ' '.join(str(value) for value in row.values())
+            for secret in (self.staff.username, 'Autorización escrita', 'Distribuidor S.A.', 'distribuidor.example',
+                           '/api/storefront/images/', 'firma=secreta', 'Modelo ajeno'):
+                self.assertNotIn(secret, text)
