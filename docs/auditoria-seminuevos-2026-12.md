@@ -13,7 +13,10 @@ Clasificación: **IMPLEMENTADO** · **PARCIAL** · **PENDIENTE** · **PROPUESTA*
   depende sólo de la interfaz.
 - Hueco de servidor encontrado y **corregido** en #486: los textos que lee el comprador (texto alternativo y
   nota de defecto de una foto, «Detalles para el comprador», «Defectos», «Accesorios») aceptaban el IMEI completo o
-  la serie del equipo, que la tienda publicaba tal cual. Ahora se rechazan con `private_identifier` (§4).
+  la serie del equipo, que la tienda publicaba tal cual. Ahora se rechazan con `private_identifier` (§3): números de
+  14–16 dígitos con forma de IMEI (también con separadores, espacios invisibles o dígitos de ancho completo) y partes
+  del IMEI (7+ dígitos) o de la serie (6+ caracteres) del propio equipo. Los textos anteriores a la regla se listan
+  con `check_unit_public_texts` (sólo lectura, sólo ids).
 - Flujo del personal en el teléfono **mejorado** (§5): cámara (`capture`), varias fotos a la vez, reducción en el
   teléfono de fotos grandes, «Cambiar lado» de una foto equivocada y una guía opcional de fotos recomendadas.
 - E2E nueva en Chromium y WebKit con su propio flujo de CI (§6).
@@ -51,7 +54,7 @@ Clasificación: **IMPLEMENTADO** · **PARCIAL** · **PENDIENTE** · **PROPUESTA*
 | Las fotos de referencia del modelo nunca se mezclan con las del equipo en la página pública | IMPLEMENTADO — la línea seminueva sólo pasa `chosen.photos` a la galería (`source="device"`); la API pública sólo da `unit_media.public_photos` | `frontend/app/components/v4/ModelConfiguratorV4.tsx:523-537`; `device_catalog.py:1425`; `test_unit_photos` («a used variant never shows its catalogue picture») |
 | Sólo fotos confirmadas («Confirmo que esta foto es de este equipo exacto») y verificadas son públicas | IMPLEMENTADO | `unit_media.py:93` (`public_photos_q`), `:500` (`attest`) |
 | El público nunca ve el IMEI completo ni la serie | IMPLEMENTADO — `imei_hint` = últimos 4; la serie no sale | `device_catalog.py:1314`, `:1444`; E2E paso 4 |
-| Textos públicos sin IMEI/serie | **CORREGIDO en #486** (era hueco) | `backend/store/unit_privacy.py`; `stock_unit_services.refuse_private_identifiers`; `unit_media.py:233` |
+| Textos públicos sin IMEI/serie | **CORREGIDO en #486** (era hueco) — número largo de cualquier equipo (14–16 dígitos; agrupado sólo si un grupo tiene 6+ dígitos o pasa Luhn, así las listas de precios, capacidades, fechas y teléfonos pasan) o parte del propio equipo (7 dígitos del IMEI / 6 caracteres de la serie: umbrales por omisión, D-USED-6); al editar sólo se comprueba lo que cambia; `check_unit_public_texts` lista por id los textos ya guardados | `backend/store/unit_privacy.py`; `stock_unit_services.refuse_private_identifiers`; `unit_media._refuse_private`; `management/commands/check_unit_public_texts.py` |
 | EXIF (GPS, cámara, serie de la cámara) eliminado al subir | IMPLEMENTADO — se vuelve a codificar desde los píxeles; se aplica antes la orientación EXIF | `storefront_media.py:128-155`; `test_used_devices_flow.HostileFileTest`; E2E paso 2 |
 | Tipo decidido por el decodificador: sólo PNG/JPEG/WebP de un fotograma; SVG, GIF, HTML rechazados | IMPLEMENTADO | `storefront_media.py:96` |
 | Políglota (JPEG + HTML/ZIP detrás) | IMPLEMENTADO — la carga no llega al archivo guardado | `test_used_devices_flow`; E2E paso 2 |
@@ -153,7 +156,9 @@ Huecos (sin cambiar formatos; el kit `stockreal-preview-r17` depende de ellos):
   «Observaciones» (interno). PROPUESTA con decisión del propietario: campo propio + columna al final.
 - **Inspección y fotos**: no se cargan por archivo, a propósito: todo equipo entra pendiente y sin publicar
   (`test_used_ready.UnitImportTest`).
-- Los textos para el comprador de un archivo ahora también rechazan IMEI completo o la serie (error de fila).
+- Los textos para el comprador de un archivo ahora también rechazan un número con forma de IMEI o parte del IMEI/serie
+  del propio equipo (error de fila). **Aviso para el kit `stockreal-preview-r17`**: el formato no cambia, pero una
+  fila así deja de cargarse.
 
 **No se cambió ninguna plantilla.**
 
@@ -164,4 +169,7 @@ Huecos (sin cambiar formatos; el kit `stockreal-preview-r17` depende de ellos):
 - D-USED-3: campo «Reparaciones / piezas reemplazadas» (público o interno) y su columna.
 - D-USED-4: almacén PRIVADO de evidencia de inspección por equipo.
 - D-USED-5: máximo de fotos por equipo (12 → 15).
+- D-USED-6: umbrales de «parte del propio equipo» (por omisión 7 dígitos del IMEI y 6 caracteres de la serie) y si
+  «S/ 12345678901234» (14 dígitos seguidos) debe seguir rechazándose.
+- Correr en producción, en modo lectura, `python manage.py check_unit_public_texts --json` (sesión principal).
 - Quitar fondos de fotos: sigue esperando la herramienta aprobada (UNIT-PHOTO-02).
