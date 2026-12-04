@@ -55,8 +55,12 @@ clave generada en el servidor (`companies/<empresa>/fiscal/<comprobante>/review/
 clave, el tipo, el tamaño y el SHA-256. No se guarda el nombre original del archivo (lo controla quien sube y puede
 llevar datos personales). Se descargan sólo por la API, como adjunto, sin caché.
 
-**Append-only.** `save` se niega a modificar, `delete` se niega a borrar, y el `QuerySet` por defecto se niega a
-`update()` y `delete()` en bloque. Corregir es registrar otra revisión con `corrects`.
+**Append-only, en dos capas.** En el ORM: `save` se niega a modificar, `delete` se niega a borrar, y el `QuerySet`
+por defecto se niega a `update()`, `delete()` y `bulk_create()` (también con `update_conflicts` o
+`ignore_conflicts`). En PostgreSQL: un trigger de 0202 (`store_fiscal_review_append_only`) rechaza todo UPDATE y
+DELETE de las dos tablas, aunque llegue por `_base_manager`, `_raw_delete` o SQL crudo, con una sola excepción: el
+`SET_NULL` de Django cuando se borra el usuario revisor (sólo `reviewed_by_id` pasa a NULL; `reviewed_by_name`
+conserva la autoría). Corregir es registrar otra revisión con `corrects`.
 
 ### 3.2 Quién
 
@@ -97,7 +101,11 @@ revisión es **informativa**: con o sin ella la línea sigue en NO-GO.
 
 ### 3.6 Auditoría
 
-`AdminAuditLog` con la empresa del comprobante:
+`AdminAuditLog`, **sin empresa en la fila** y con `company_id` en los metadatos (revisión independiente I1, por
+P3). Las filas con empresa las lee cualquier miembro con `memberships.view` en `/api/admin/audit-logs/`, y éstas
+nombran al revisor, el número de revisión y las huellas de las evidencias; sin empresa, esa vista sólo las muestra a
+los administradores de la plataforma. Es una excepción deliberada a «auditar con empresa» (AGENTS.md §3): la empresa
+no se pierde, va en los metadatos.
 
 - `fiscal_1033_review_recorded`: identificador, número de revisión, resultado, `corrects`, cantidad y SHA-256 de
   las evidencias. Sin el texto libre (puede llevar datos personales; vive en la fila).
@@ -105,8 +113,9 @@ revisión es **informativa**: con o sin ella la línea sigue en NO-GO.
   `has_verdict`, `invalid`, `evidence_not_master`, `storage_unavailable`) y los campos con error. Nunca los valores
   enviados.
 - `fiscal_1033_review_evidence_downloaded`: qué evidencia y de qué revisión.
-- `fiscal_1033_review_evidence_integrity_failed`: el archivo guardado ya no tiene el SHA-256 registrado (§3.8); no se
-  entrega (409).
+- `fiscal_1033_review_evidence_integrity_failed`: el archivo guardado ya no tiene el SHA-256 registrado, o ya no está
+  en el almacenamiento (`missing: true`, `found_sha256: null`) (§3.8); no se entrega (409).
+- `fiscal_1033_review_evidence_storage_unavailable`: el almacenamiento no respondió y el archivo sigue ahí (503).
 
 ### 3.7 Interfaz
 
@@ -120,7 +129,8 @@ deshabilitado hasta escribir el identificador exacto.
 - **Sin borrado.** No hay ruta, comando ni tarea que borre una revisión o una evidencia; el modelo y su `QuerySet` se
   niegan, y la reversa de 0202 se niega mientras exista una revisión. Este PR no trae ninguna operación destructiva.
 - **Integridad.** El SHA-256 de cada archivo se guarda al subirlo y se **vuelve a calcular en cada descarga**: si no
-  coincide, no se entrega (409) y queda `fiscal_1033_review_evidence_integrity_failed`. Toda descarga se audita.
+  coincide, o el archivo ya no está, no se entrega (409) y queda `fiscal_1033_review_evidence_integrity_failed`. Toda
+  descarga se audita.
 - **Copias protegidas.** El almacenamiento privado de evidencias entra en los respaldos del servidor como el resto
   de las evidencias; el SHA-256 de la fila permite comprobar una restauración.
 - **Plazo (política futura, a validar por el contador y por el responsable de protección de datos).** Se conserva
@@ -178,7 +188,7 @@ entre empresas; aplicado en el backend. Capacidad futura de concesión explícit
 ## 6. Despliegue y vuelta atrás
 
 - Migración `0202_fiscal_administrative_review` (depende de `0201_fiscal_credential`; una sola hoja). Aditiva: dos
-  tablas nuevas, ningún dato.
+  tablas nuevas, su trigger append-only (sólo PostgreSQL) y ningún dato. La reversa borra los triggers y su función.
 - **Sólo código**: la versión anterior ignora las tablas. Las revisiones quedan guardadas.
 - **También el esquema** (`migrate store 0201_fiscal_credential`): se niega mientras exista alguna revisión (se
   perderían). Antes, como todo nodo de la cadena, pasa las guardas de tickets de cotización (última), de tickets de
@@ -188,4 +198,6 @@ entre empresas; aplicado en el backend. Capacidad futura de concesión explícit
 - Necesita el almacenamiento de evidencias configurado (el mismo de las fotos de servicio). Sin adjuntos no lo usa.
 - **Toca `deploy/Caddyfile`**: la ruta de registro tiene su propio tope de 16 MiB (`request_limits`, tier
   `fiscal_review`: 3 × 5 MB + 1 MiB de multipart). Sin él, Caddy y Django cortarían en 1 MiB cualquier revisión con
-  una evidencia. El release tiene que recargar Caddy con el archivo nuevo (ojo con el bind mount, como en R4.5).
+  una evidencia. El release **recrea** el contenedor de Caddy y comprueba que el archivo en uso tiene
+  `@limit_fiscal_review` (`docs/despliegue-produccion.md`, «Release con cambio de `deploy/Caddyfile`»): un simple
+  `reload` lee el inodo viejo del bind mount de un solo archivo (trampa de R4.5).

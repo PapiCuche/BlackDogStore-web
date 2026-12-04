@@ -15,7 +15,10 @@ documentación real, sin reemplazar su historial.
 - Decisiones del propietario P1–P4 (2026-12-03) aplicadas: sin comprobante sustituto (procedimiento futuro
   descrito), ninguna revisión quita el NO-GO, historial completo sólo del MASTER (los demás, un resumen), evidencias
   sin borrado y con SHA-256 comprobado en cada descarga (plazo de conservación a validar por el contador).
-- Toca `deploy/Caddyfile` (tope de 16 MiB para la ruta de registro): el release tiene que recargar Caddy.
+- Toca `deploy/Caddyfile` (tope de 16 MiB para la ruta de registro): el release **recrea** el contenedor de Caddy y
+  comprueba `@limit_fiscal_review` en el archivo en uso (trampa del bind mount de R4.5).
+- Revisión independiente: auditoría sólo de plataforma (sin empresa en la fila), archivo ausente = fallo de
+  integridad (409 auditado), trigger append-only en PostgreSQL y `bulk_create` rechazado.
 
 ## 2026-12-03 — R17 `d9500293` DESPLEGADA en prod-02 · sin migraciones · R17POST sin fallos
 

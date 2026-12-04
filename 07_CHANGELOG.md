@@ -13,6 +13,9 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
 - Decisiones P1–P4: el historial completo sólo para el MASTER (`sales.fiscal.view` recibe un resumen), SHA-256
   comprobado en cada descarga (`fiscal_1033_review_evidence_integrity_failed`), tope de cuerpo `fiscal_review`
   (16 MiB) en `request_limits` y `deploy/Caddyfile`.
+- Revisión independiente: las filas de auditoría de la revisión son sólo de plataforma (`company` nulo,
+  `company_id` en metadatos); archivo de evidencia ausente → 409 `…_integrity_failed` (`missing`), almacenamiento sin
+  respuesta → 503 `…_storage_unavailable`; trigger PostgreSQL append-only en 0202 y `bulk_create` rechazado.
 
 **Frontend**
 - Panel del comprobante: historial de revisiones y «Registrar revisión administrativa (1033)» para el MASTER; los

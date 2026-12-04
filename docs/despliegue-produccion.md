@@ -103,6 +103,20 @@ falla si dejan de coincidir. **Quien suba un límite por variable de entorno
 (`STOREFRONT_IMAGE_MAX_UPLOAD_BYTES`, `SERVICE_EVIDENCE_MAX_UPLOAD_BYTES`,
 `IMPORT_IMAGES_MAX_TOTAL_BYTES`, `FISCAL_REVIEW_EVIDENCE_MAX_BYTES`) tiene que subirlo también en `deploy/Caddyfile`.**
 
+**Release con cambio de `deploy/Caddyfile`** (por ejemplo, el tope `fiscal_review` de la revisión administrativa
+1033). El archivo entra al contenedor como bind mount de **un solo archivo**: `git` lo reemplaza con un inodo nuevo y
+el contenedor sigue viendo el viejo, así que `caddy reload` (o `docker compose restart caddy`) relee la versión
+anterior sin avisar (trampa de R4.5). El release **recrea** el contenedor y comprueba el archivo que está usando
+(`$C` es el mismo `docker compose …` de §6):
+
+```sh
+$C up -d --no-deps --force-recreate caddy
+$C exec caddy grep -c '@limit_fiscal_review' /etc/caddy/Caddyfile   # tiene que decir 2 (matcher y handle)
+```
+
+Si dice 0, Caddy sigue con el archivo anterior: la ruta de revisión cortaría en 1 MiB. No se da el release por
+terminado hasta que diga 2.
+
 Además Caddy no espera indefinidamente: 15 segundos para las cabeceras, 15
 minutos para el cuerpo (una carga masiva por una conexión lenta) y 2 minutos
 para una conexión sin uso.
