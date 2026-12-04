@@ -108,6 +108,25 @@ describe('la ficha V4 (review of #489): la misma regla que la V3', () => {
     logo = '';
     expect(await v4Images()).toEqual([]);
   });
+
+  it('con ?variante=, la foto de esa variante, como en la V3', async () => {
+    const VARIANT = `/api/storefront/images/${'a'.repeat(32)}`;
+    const model = { ...modelFixture(), slug: 'equipo-x', image_url: COVER };
+    model.variants = model.variants.map((variant) => (variant.product_id === 43
+      ? { ...variant, gallery: [{ url: VARIANT, alt_text: '', is_primary: true, width: 1, height: 1 }] }
+      : variant)) as typeof model.variants;
+    fetchMock.mockImplementation(async (url: string) => {
+      if (String(url).includes('/catalog/models/')) return reply(model);
+      if (String(url).includes('/storefront/config/')) return reply({ branding: { logo_url: logo }, page: { storefront_design: 'v4' } });
+      return reply({}, 404);
+    });
+    const { generateMetadata } = await import('@/app/v4/modelo/[slug]/page');
+    const meta = await generateMetadata({
+      params: Promise.resolve({ slug: 'equipo-x' }), searchParams: Promise.resolve({ variante: 'equipo-x-43' }),
+    } as never);
+    expect(((meta.openGraph?.images ?? []) as { url: string }[]).map((image) => String(image.url)))
+      .toEqual([`https://tienda.example${VARIANT}`]);
+  });
 });
 
 describe('JSON-LD ProductGroup.image', () => {

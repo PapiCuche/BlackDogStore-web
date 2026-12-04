@@ -49,8 +49,11 @@ type Props = {
 const NOINDEX = { index: false, follow: false } as const;
 const INDEX = { index: true, follow: true } as const;
 
-export async function generateMetadata({ params }: Pick<Props, "params">): Promise<Metadata> {
+export async function generateMetadata(
+  { params, searchParams }: Pick<Props, "params"> & Partial<Pick<Props, "searchParams">>,
+): Promise<Metadata> {
   const { slug } = await params;
+  const { variante } = (await searchParams) ?? {};
   const [read, config] = await Promise.all([readCatalogModel(slug), readStorefrontConfig()]);
   if (designOf(config.page) !== "v4") {
     if (read.status === "missing") return { title: "Modelo no encontrado", robots: NOINDEX };
@@ -69,7 +72,8 @@ export async function generateMetadata({ params }: Pick<Props, "params">): Promi
   const alternates = await canonical(v4ModelPath(slug));
   // V4-SEO: a relative photo without `metadataBase` would resolve to localhost — absolute or none. COVER-LICENCE-GATE
   // (review of #489): the same rule as the V3 page (`shareImage`): a verified, non-demo cover, else the shop's logo.
-  const image = shareImage(model, undefined, origin, config.branding.logo_url);
+  // Verification of #489: `?variante=` names the variant whose picture a shared link shows, as on the V3 page.
+  const image = shareImage(model, typeof variante === "string" ? variante : undefined, origin, config.branding.logo_url);
   return {
     title: name,
     description: summary || `Elige la opción de ${name} que prefieras.`,

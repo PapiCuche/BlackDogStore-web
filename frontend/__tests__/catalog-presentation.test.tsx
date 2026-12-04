@@ -637,6 +637,20 @@ describe('Configuración comercial · portada (COVER-LICENCE-GATE)', () => {
     expect(screen.getByText(/Tiene portada para las listas\./)).toBeInTheDocument();
     expect(screen.queryByText(/la tienda no la muestra/)).not.toBeInTheDocument();
   });
+
+  it('con descripción pero la portada oculta, la fila no está «Lista»', () => {
+    const row = (cover_public: boolean) => {
+      const { unmount } = render(<SummaryRows summary={{
+        ...SUMMARY, content: { ...SUMMARY.content, has_description: true, cover_public },
+      }} canSeeCosts={false} />);
+      const item = screen.getByText('Texto comercial y descripción').closest('li')!;
+      const word = within(item).getByText(/^(Listo|Falta|Info)$/).textContent;
+      unmount();
+      return word;
+    };
+    expect(row(false)).toBe('Falta');
+    expect(row(true)).toBe('Listo');
+  });
 });
 
 // Keeps `act` imported for environments where userEvent needs it wrapped.

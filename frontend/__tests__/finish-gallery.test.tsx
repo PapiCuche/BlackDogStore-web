@@ -346,6 +346,26 @@ describe('touch: the swipe never fights a pinch, a cancelled gesture or another 
     expect(thumbs()[0]).toHaveAttribute('aria-pressed', 'true');
   });
 
+  it('with reduced motion the strip jumps instead of gliding', async () => {
+    const original = window.matchMedia;
+    window.matchMedia = jest.fn((query: string) => ({
+      matches: query.includes('prefers-reduced-motion: reduce'), media: query, onchange: null,
+      addListener: jest.fn(), removeListener: jest.fn(), addEventListener: jest.fn(), removeEventListener: jest.fn(),
+      dispatchEvent: jest.fn(),
+    })) as unknown as typeof window.matchMedia;
+    try {
+      const stage = await renderBlue();
+      const strip = screen.getByRole('group', { name: 'Elegir foto' });
+      const scrollTo = jest.fn();
+      Object.assign(strip, { scrollTo, scrollLeft: 0 });
+      fireEvent.touchStart(stage, { touches: [point(4, 300)] });
+      fireEvent.touchEnd(stage, { touches: [], changedTouches: [point(4, 100)] });
+      expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ behavior: 'auto' }));
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+
   it('after a swipe only the thumbnail strip scrolls, centring the chosen one; the page never moves', async () => {
     const intoView = jest.fn();
     const original = Element.prototype.scrollIntoView;
