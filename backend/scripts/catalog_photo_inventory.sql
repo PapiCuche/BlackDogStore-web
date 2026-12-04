@@ -16,10 +16,14 @@
 -- attribution text, a source address or a picture's address.
 --
 -- Rules (the same as the command):
---   * a managed picture: an address containing `/api/storefront/images/<32 lower-case hex>` followed by `/`, `?`, `#`
---     or its end (`storefront_media.managed_public_id`: case-sensitive, anywhere in the address);
+--   * ASCII whitespace at both ends of an address is trimmed (what `urlsplit` drops); whitespace inside is not;
+--   * a managed picture: an address that STARTS with `/api/storefront/images/<32 lower-case hex>` followed by `/`, `?`,
+--     `#` or its end (`catalog_photo_inventory.shop_public_id`, case-sensitive). The same path under another host is
+--     that host's picture (review of #489);
 --   * an external cover's host: what `urllib.parse.urlsplit(address).hostname` reads — after `scheme://` or a bare
---     `//`, without user information or port, lower-cased; an address without one is `other`;
+--     `//`, without user information or port, an IPv6 literal without its brackets, lower-cased; else `other`;
+--   * option labels in a list: by their position, then `lower(label)`, then the label, in code-point order (the
+--     command does the same; `lower()` of a non-ASCII letter follows the database's locale);
 --   * colour dimension (D-PRC-8): the company's attribute with role `color`; with none, its attributes of kind `color`;
 --   * a model's options: its palette plus the options of its ACTIVE variants; a finish: a colour of those, or a colour
 --     that already has finish pictures; the per-finish variant counts are NEW, active variants only;
@@ -46,17 +50,18 @@ WITH company AS (
      WHERE a.kind = 'color'
        AND NOT EXISTS (SELECT 1 FROM store_variantattribute r WHERE r.company_id = c.id AND r.role = 'color')
 ), models AS (
-    SELECT m.id, m.name, m.slug, (m.is_published_online AND m.is_active) AS published,
-           m.reference_key <> '' AS from_reference,
+    SELECT m.id, m.name, m.slug, m.published, m.from_reference,
            CASE
-             WHEN m.image_url = '' THEN 'none'
-             WHEN m.image_url ~ '/api/storefront/images/[0-9a-f]{32}(?:/|$|[?#])' THEN 'managed'
-             WHEN m.image_url ~ '^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//(?:[^/?#]*@)?[^/:?#@]+'
-               THEN 'external ' || lower(substring(m.image_url
-                                                   FROM '^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//(?:[^/?#]*@)?([^/:?#@]+)'))
+             WHEN m.address = '' THEN 'none'
+             WHEN m.address ~ '^/api/storefront/images/[0-9a-f]{32}(?:/|$|[?#])' THEN 'managed'
+             WHEN m.address ~ '^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//(?:[^/?#]*@)?(?:\[[^]/?#]+\]|[^/:?#@[]+)'
+               THEN 'external ' || lower(btrim(substring(m.address
+                      FROM '^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//(?:[^/?#]*@)?(\[[^]/?#]+\]|[^/:?#@[]+)'), '[]'))
              ELSE 'other'
            END AS cover
-      FROM store_productmodel m JOIN company c ON m.company_id = c.id
+      FROM (SELECT p.id, p.name, p.slug, (p.is_published_online AND p.is_active) AS published,
+                   p.reference_key <> '' AS from_reference, btrim(p.image_url, E' \t\n\r\f\v') AS address
+              FROM store_productmodel p JOIN company c ON p.company_id = c.id) m
 ), variants AS (
     SELECT p.id, p.product_model_id AS model_id, p.condition_line, p.is_active, p.is_published_online,
            EXISTS (SELECT 1 FROM store_branchstock s WHERE s.product_id = p.id AND s.quantity > 0) AS with_stock
@@ -91,16 +96,17 @@ WITH company AS (
       JOIN company c ON fi.company_id = c.id
       LEFT JOIN store_storefrontimage si
              ON si.company_id = fi.company_id
-            AND si.public_id = substring(fi.image_url FROM '/api/storefront/images/([0-9a-f]{32})(?:/|$|[?#])')
+            AND si.public_id = substring(btrim(fi.image_url, E' \t\n\r\f\v')
+                                         FROM '^/api/storefront/images/([0-9a-f]{32})(?:/|$|[?#])')
 ), per_model AS (
     SELECT m.id,
-           (SELECT string_agg(label, ', ' ORDER BY sort_order, label) FROM options o
+           (SELECT string_agg(label, ', ' ORDER BY sort_order, lower(label) COLLATE "C", label COLLATE "C") FROM options o
              WHERE o.model_id = m.id AND o.role = 'capacity' AND NOT o.is_colour) AS capacities,
-           (SELECT string_agg(label, ', ' ORDER BY sort_order, label) FROM options o
+           (SELECT string_agg(label, ', ' ORDER BY sort_order, lower(label) COLLATE "C", label COLLATE "C") FROM options o
              WHERE o.model_id = m.id AND o.is_colour) AS colours,
-           (SELECT string_agg(label, ', ' ORDER BY sort_order, label) FROM options o
+           (SELECT string_agg(label, ', ' ORDER BY sort_order, lower(label) COLLATE "C", label COLLATE "C") FROM options o
              WHERE o.model_id = m.id AND o.role = 'sim' AND NOT o.is_colour) AS sims,
-           (SELECT string_agg(label, ', ' ORDER BY sort_order, label) FROM options o
+           (SELECT string_agg(label, ', ' ORDER BY sort_order, lower(label) COLLATE "C", label COLLATE "C") FROM options o
              WHERE o.model_id = m.id AND o.role = 'region' AND NOT o.is_colour) AS regions,
            (SELECT count(*) FROM variants v WHERE v.model_id = m.id) AS variants,
            (SELECT count(*) FROM variants v WHERE v.model_id = m.id AND v.condition_line = 'new') AS new_variants,

@@ -325,7 +325,8 @@ def hostile_catalogue(slug):
     grafito, arena = opt(tone, 'Grafito', 0, '#333333'), opt(tone, 'Arena', 1, '#C8B79E')
     lima, niebla, rosa = opt(tone, 'Lima', 2, '#B5D334'), opt(tone, 'Niebla', 3, '#DDDDDD'), opt(tone, 'Rosa', 4, '#F4A6C0')
     g64, g1t = opt(capacity, '64 GB', 0), opt(capacity, '1 TB', 1)
-    esim, dual = opt(sim, 'eSIM', 0), opt(sim, 'Dual', 1)
+    # Same position, mixed case: both sides order by the lower-cased label, then the label («Dual», then «eSIM»).
+    esim, dual = opt(sim, 'eSIM', 0), opt(sim, 'Dual', 0)
     eu = opt(region, 'Europa', 0)
     alu = opt(material, 'Aluminio', 0)
 
@@ -336,6 +337,8 @@ def hostile_catalogue(slug):
     three = device_catalog.create_model(company=company, name='Hostil Tres', is_published_online=False)
     four = device_catalog.create_model(company=company, name='Hostil Cuatro', is_published_online=True)
     five = device_catalog.create_model(company=company, name='Hostil Cinco', is_published_online=True)
+    extra = {name: device_catalog.create_model(company=company, name=name, is_published_online=True)
+             for name in ('Hostil Seis', 'Hostil Siete', 'Hostil Ocho', 'Hostil Nueve')}
 
     def variant(model, name, options, *, line='new', active=True, published=True, stock=0):
         if model == one and alu not in options:
@@ -382,9 +385,15 @@ def hostile_catalogue(slug):
     covers = {
         one: 'https://user:secret@Evil.Example.COM:8443/x.png?firma=1',
         two: '//cdn.example.org/a.png',
+        # A managed-looking path on ANOTHER host is that host's picture, never one of ours (review of #489).
         three: f'https://cdn.example.net/api/storefront/images/{"a" * 32}?v=1',
         four: f'/api/storefront/images/{"A" * 32}',
         five: 'javascript:alert(1)',
+        # Whitespace at both ends is trimmed on both sides (urlsplit drops it); then it is the shop's own path.
+        extra['Hostil Seis']: f'  /api/storefront/images/{"b" * 32}\n',
+        extra['Hostil Siete']: 'https://[2001:DB8::1]:8443/x.png',
+        extra['Hostil Ocho']: 'https://cdn.example.org/b.png\n',
+        extra['Hostil Nueve']: f'https://attacker.example/api/storefront/images/{"c" * 32}',
     }
     for model, address in covers.items():
         ProductModel.objects.filter(pk=model.pk).update(image_url=address)
@@ -439,7 +448,11 @@ class CatalogPhotoInventorySqlTest(InventoryShop):
         self.assertEqual(statuses[('hostil-dos', None)], 'no_colour')
         covers = {slug: row['cover'] for (slug, _finish), row in found.items()}
         self.assertEqual(covers, {'hostil-uno': 'external evil.example.com', 'hostil-dos': 'external cdn.example.org',
-                                  'hostil-tres': 'managed', 'hostil-cuatro': 'other', 'hostil-cinco': 'other'})
+                                  'hostil-tres': 'external cdn.example.net', 'hostil-cuatro': 'other',
+                                  'hostil-cinco': 'other', 'hostil-seis': 'managed',
+                                  'hostil-siete': 'external 2001:db8::1', 'hostil-ocho': 'external cdn.example.org',
+                                  'hostil-nueve': 'external attacker.example'})
+        self.assertEqual(found[('hostil-uno', 'Grafito')]['sims'], 'Dual, eSIM')
 
     def test_it_never_selects_a_person_a_licence_text_or_an_address(self):
         company = hostile_catalogue('pc-hostil-pii')
@@ -460,6 +473,9 @@ class CatalogPhotoInventoryReadOnlyTest(TransactionTestCase):
 
     def psql(self, slug):
         if not shutil.which('psql'):
+            # In CI the runner has psql: a missing one is a broken runner, never a silent skip.
+            if os.environ.get('CI'):
+                self.fail('psql is not installed on this CI runner')
             self.skipTest('psql is not installed')
         db = connection.settings_dict
         env = {**os.environ, 'PGHOST': db.get('HOST') or 'localhost', 'PGPORT': str(db.get('PORT') or 5432),

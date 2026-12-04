@@ -18,6 +18,8 @@ options, variants and publication around them, so the owner sees what to photogr
 """
 from __future__ import annotations
 
+import re
+
 from urllib.parse import urlsplit
 
 from .finish_media import colour_attribute_ids
@@ -25,7 +27,6 @@ from .models import (
     BranchStock, ModelFinishImage, ModelOption, Product, ProductModel, ProductVariantOption, StorefrontImage,
     VariantAttribute,
 )
-from .storefront_media import managed_public_id
 
 #: The provenance a finish photo carries (on its `StorefrontImage`). Reported as presence counts, never as text.
 PROVENANCE_FIELDS = ('source_kind', 'license', 'attribution', 'source_url', 'license_verified_at')
@@ -39,11 +40,27 @@ _ROLE_KEYS = {
 }
 
 
+#: What the shop itself serves (review of #489): an address that STARTS with the shop's own image path. The same
+#: path under another host (`https://elsewhere/api/storefront/images/<id>`) is that host's picture, never ours. The
+#: SQL script uses the same pattern.
+_SHOP_ADDRESS = re.compile(r'^/api/storefront/images/([0-9a-f]{32})(?:/|$|[?#])')
+#: The ASCII whitespace `urlsplit` drops at both ends; the SQL trims exactly these characters. (Whitespace INSIDE an
+#: address is not normalised on either side: the panel strips what it saves.)
+_TRIM = ' \t\n\r\f\v'
+
+
+def shop_public_id(address) -> str | None:
+    """The public id of an address the shop itself serves, or None (anchored, unlike the sweep's `managed_public_id`)."""
+    match = _SHOP_ADDRESS.match(str(address or '').strip(_TRIM))
+    return match.group(1) if match else None
+
+
 def _cover(address: str) -> dict:
     """Where the cover lives: nothing, an upload of the shop, or an external host (its name only, never the path)."""
+    address = str(address or '').strip(_TRIM)
     if not address:
         return {'kind': 'none', 'host': ''}
-    if managed_public_id(address):
+    if shop_public_id(address):
         return {'kind': 'managed', 'host': ''}
     try:
         host = (urlsplit(address).hostname or '').lower()
@@ -53,7 +70,8 @@ def _cover(address: str) -> dict:
 
 
 def _labels(options: dict[int, tuple[str, int]]) -> list[str]:
-    return [label for label, _sort in sorted(options.values(), key=lambda item: (item[1], item[0].casefold()))]
+    # lower(), then the label itself: what the SQL's `ORDER BY sort_order, lower(label), label` (code-point order) does.
+    return [label for label, _sort in sorted(options.values(), key=lambda item: (item[1], item[0].lower(), item[0]))]
 
 
 def inventory(company) -> dict:
@@ -103,13 +121,13 @@ def inventory(company) -> dict:
     images = list(ModelFinishImage.objects.filter(company=company).values_list(
         'model_id', 'color_option_id', 'color_option__label', 'color_option__sort_order', 'image_url', 'is_primary',
         'view'))
-    ids = {managed_public_id(url) for *_rest, url, _primary, _view in images} - {None}
+    ids = {shop_public_id(url) for *_rest, url, _primary, _view in images} - {None}
     stored = ({row[0]: row[1:] for row in StorefrontImage.objects.filter(company=company, public_id__in=ids).values_list(
         'public_id', 'source_kind', 'license', 'attribution', 'source_url', 'license_verified_at')} if ids else {})
     pictures: dict[tuple[int, int], list] = {}
     for model_id, option_id, label, sort, url, primary, view in images:
         labels.setdefault(option_id, (label, sort))
-        pictures.setdefault((model_id, option_id), []).append((stored.get(managed_public_id(url)), primary, view))
+        pictures.setdefault((model_id, option_id), []).append((stored.get(shop_public_id(url)), primary, view))
 
     rows = []
     summary = {'models': 0, 'published_models': 0, 'finishes': 0, 'finishes_with_public_photo': 0,
@@ -120,7 +138,7 @@ def inventory(company) -> dict:
         colours = set(options.get(model_id, {}).get('colours', {})) | {
             option_id for (owner, option_id) in pictures if owner == model_id}
         finishes = []
-        for option_id in sorted(colours, key=lambda pk: (labels[pk][1], labels[pk][0].casefold(), pk)):
+        for option_id in sorted(colours, key=lambda pk: (labels[pk][1], labels[pk][0].lower(), labels[pk][0], pk)):
             found = pictures.get((model_id, option_id), [])
             by_source = dict.fromkeys(SOURCE_KINDS, 0)
             public = demo_public = with_license = with_attribution = with_source_url = 0
