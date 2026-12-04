@@ -525,6 +525,7 @@ test("F · portada del modelo: sólo verificada en lista, tarjetas, vista previa
   const card = (name: string) => page.getByRole("link", { name: new RegExp(name) }).first();
   await expect(card(MODEL_NAME)).toBeVisible();
   await expect.poll(async () => (await card(MODEL_NAME).locator("img").first().getAttribute("src")) ?? "").toContain(ids.negro1);
+  await expect(card(EMPTY_MODEL_NAME), "la tarjeta del modelo agotado está, sólo sin portada").toBeVisible();
   await expect(card(EMPTY_MODEL_NAME).locator("img")).toHaveCount(0);
   expect(await page.content()).not.toContain("cdn.fabricante.invalid");
 
@@ -547,6 +548,13 @@ test("F · portada del modelo: sólo verificada en lista, tarjetas, vista previa
   expect(empty.og.some((url) => url.includes("cdn.fabricante.invalid"))).toBe(false);
   expect(empty.image).toEqual([]);
   expect(empty.html).not.toContain("cdn.fabricante.invalid");
+
+  // Review of #489: our own path under another host is that host's picture, even with the id of a verified file.
+  const foreign = `https://attacker.invalid${managed("negro1")}`;
+  expect(await setCover(seed.empty.id, foreign)).toBe(false);
+  list = await cards();
+  expect(list[seed.empty.slug]).toBe("");
+  expect((await head(seed.empty.slug)).html).not.toContain("attacker.invalid");
 
   // An upload nobody verified is not served either; verifying its licence publishes it.
   expect(await setCover(seed.empty.id, managed("verde1"))).toBe(false);
