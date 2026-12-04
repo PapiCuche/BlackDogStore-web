@@ -115,7 +115,7 @@ Límites de este trabajo:
   4. fila de la serie (`_reserve`, `:583-595`);
   5. `_environment_still` (`:174`);
   6. inserción de `FiscalDocument`.
-- **Las notas** se numeran bajo el mismo candado, sin la fila del pedido (`fiscal_note_services.py:186-192`).
+- **Las notas** se numeran bajo el mismo candado, sin la fila del pedido (`fiscal_note_services.py:186-193`).
 - **Lo que no toma el candado.** La generación de RC y RA y el envío (creación del intento, `fiscal_services.py:1041-1044`)
   **no** lo toman. Se protegen con sus propias filas y con la regla de `resolve_provider`.
 
@@ -298,7 +298,7 @@ solo» se detalla en §8.3.
 | T6 | PRODUCCIÓN en pausa → PRODUCCIÓN | `sales.fiscal.production.approve` o MASTER, una persona (Q6) | `PRODUCCION <RUC>` | preflight de producción sin NO-GO, **salvo cola y plazos** (`staying`, como la consola), porque lo pendiente necesita la emisión encendida |
 | T7 | PRODUCCIÓN o en pausa → detenida | `production.approve` o MASTER | `DETENER <RUC>` | se avisa del primer plazo legal pendiente (`fiscal_production_state`) |
 | T8 | detenida → PRODUCCIÓN | aprobación reforzada (§8) | `PRODUCCION <RUC>` | como en T6 |
-| T9 | cualquier estado de PRODUCCIÓN → BETA | aprobación reforzada, **sólo si la empresa no tiene ningún documento, RC ni RA de producción** | `BETA <RUC>` | es para una activación por error (Q11). Con documentos de producción se niega siempre, como la consola hoy |
+| T9 | cualquier estado de PRODUCCIÓN → BETA | aprobación reforzada (o MASTER solo, §8.3), **sólo si la empresa no tiene ningún documento, RC ni RA de producción** | `BETA <RUC>` | es para una activación por error (Q11). Con documentos de producción se niega siempre, como la consola hoy |
 | T10 | cualquier estado de PRODUCCIÓN → Desactivada | **no existe** | — | con producción no se apaga: se pausa o se detiene (restricción de §3.1) |
 | T11 | detenida → PRODUCCIÓN en pausa | `production.approve` o MASTER, una persona | `PAUSA <RUC>` | ninguna más. Sirve para que lo ya emitido vuelva a enviarse antes de su plazo legal sin que nazca nada nuevo |
 
@@ -368,8 +368,8 @@ Con perfiles encendidos, la consola conserva:
 **Punto de partida (`master` `c1f76641`).** La consistencia entre «qué ambiente opera» y «qué se numera» ya la da un
 candado consultivo de transacción, `fiscal_config.lock_environment`:
 - las emisiones lo toman **compartido** y no se esperan entre sí;
-- los cambios de la consola lo toman **exclusivo** con un **intento acotado** (`FISCAL_ENVIRONMENT_LOCK_WAIT_SECONDS`;
-  si no lo consiguen, 409 `emissions_in_flight`, sin cambios).
+- los cambios de la consola lo toman **exclusivo** con un **intento acotado**: lo intentan durante
+  `FISCAL_ENVIRONMENT_LOCK_WAIT_SECONDS` y, si no lo consiguen, responden 409 `emissions_in_flight` sin cambiar nada.
 
 Como el lado exclusivo nunca se pone en cola, no puede formar un ciclo de espera con las emisiones. Los bloqueos de
 fila de `Company` de G6-1 son `FOR NO KEY UPDATE`. La inserción de un documento toma `FOR KEY SHARE` sobre su empresa
@@ -377,42 +377,83 @@ fila de `Company` de G6-1 son `FOR NO KEY UPDATE`. La inserción de un documento
 en la ruta de emisión.
 
 **Cambio que hace G6-2: dos claves.**
-- **Clave de la instalación**: la de hoy. Su exclusivo lo toman sólo los cambios de la consola, que es la capa global.
-- **Clave de la empresa, nueva**: la clave de la instalación combinada con el `pk` de la empresa, con el mismo estilo
-  de huella que `_lock_ruc`. Su exclusivo lo toman las transiciones del perfil de esa empresa (§4) y las acciones de
-  credenciales de producción que ejecuta una aprobación. Siempre con el mismo intento acotado; si no lo consiguen,
-  409 `emissions_in_flight`, sin cambios.
+- **Clave de la instalación**: `_ENVIRONMENT_LOCK`, sin cambios. Su exclusivo lo toman sólo los cambios de la consola,
+  que es la capa global.
+- **Clave de la empresa, nueva**: un único `bigint`,
+  `int.from_bytes(sha256(f'fiscal-environment|{company.pk}'.encode()).digest()[:8], 'big', signed=True)`.
+  - Su prefijo, `fiscal-environment|`, es distinto del de `_lock_ruc` (`fiscal-ruc|`).
+  - **Prohibido** derivarla con aritmética sobre `_ENVIRONMENT_LOCK` (por ejemplo, sumarle el `pk`): podría caer
+    sobre otra clave fija.
+- **Las otras claves del mismo espacio de un solo `bigint`:**
+  - `_CONFIGURATION_LOCK = 0x70617931` de pagos (`integrations/payments.py:204`);
+  - `_ENVIRONMENT_LOCK = 0x73756e31`;
+  - `_LOCK_KEY = 7_340_011` de recordatorios (`finance/reminders.py:49`), que es de **sesión** (`pg_try_advisory_lock`),
+    no de transacción;
+  - las claves por huella SHA-256 (`_lock_ruc`, `pos_device_services`, `registration_views`, `receipt_services`).
+
+  La forma de dos enteros de la caja (`pg_advisory_xact_lock(%s, hashtext(%s))`, `pos_services.py:227`) es **otro**
+  espacio y no choca con éstas. Una colisión de huellas sólo añadiría espera: el lado exclusivo se intenta y responde
+  409. Nunca rompe la corrección.
 - **Las emisiones** toman **las dos claves compartidas**, primero la de la instalación y después la de la empresa, y
-  leen el perfil (una lectura simple, sin bloquear la fila) **después** de tomarlas. Mientras las tienen, nadie puede
-  cambiar el perfil ni la consola.
-- **Qué gana:** pausar o cambiar de ambiente una empresa no espera las ventas de otra, y la limitación documentada en
-  `lock_environment` (una caja muy activa impide el cambio) queda acotada a la propia empresa.
+  leen el perfil (una lectura simple, sin bloquear la fila) **después** de tomarlas.
+  - Si no se puede derivar la clave de la empresa (no hay empresa), la emisión se niega.
+  - Una emisión nunca sigue con una sola de las dos claves: si la de la instalación está tomada en exclusivo, espera
+    o se niega. Falla cerrado.
+
+**Quién toma la clave de la empresa en exclusivo.** Sólo lo que cambia el **ambiente** o la **identidad** con que se
+firma:
+- T4 y T9 (cambio de ambiente);
+- **toda** acción de credenciales de PRODUCCIÓN (activar, revocar, descartar el borrador), con o sin aprobación,
+  también cuando la hace el MASTER solo (§8.3).
+
+**Pausar, detener, reanudar, encender y apagar no la toman** (T1, T2, T3, T5, T6, T7, T8, T11). Les basta el bloqueo
+de la fila del perfil.
+- **Así nunca se quedan sin turno.** Una caja muy activa no puede impedir una pausa ni una detención de emergencia.
+- **Lo que cuesta:**
+  - una emisión que ya leyó «activa» bajo sus claves compartidas **termina** y su documento nace;
+  - las emisiones que lean el perfil después se niegan bajo sus propias claves compartidas.
+
+  Por eso **un 200 de una pausa o de una detención ya no significa «no hay nada en curso»**. Significa «no empieza
+  nada nuevo». Lo que estaba en curso es como mucho una transacción por caja, sin red, y queda en la bitácora con su
+  hora. El panel y el diagnóstico lo dicen.
+
+**Qué se hace bajo la clave exclusiva.**
+1. **Antes de intentarla** se hace todo lo lento: el preflight, los conteos (por ejemplo, documentos de producción para
+   T9), abrir los secretos y comprobar el certificado. Con eso se calcula un **resumen**: `state_version` del perfil,
+   `row_version` de la credencial y versión de la fila de la consola.
+2. **Con la clave tomada** sólo se compara ese resumen con lo que hay y se escribe. Si algo cambió, se suelta todo y
+   la respuesta es 409 `profile_changed` o `target_changed`.
+
+Así el tiempo que una venta puede esperar detrás de una transición es el de una comparación y una escritura.
 
 **Orden por ruta** («→» = se toma después):
 
 | Ruta | Orden |
 |---|---|
 | Emisión de un original (caja, cotización, «Emitir») | fila de `Order` (`_locked_paid_order`) → clave de la instalación compartida → clave de la empresa compartida → lectura del perfil y de la consola (`issuing_still_running`, más el estado del perfil) → fila de `FiscalSeries` (`_reserve`) → `_environment_still` → inserción de `FiscalDocument` |
-| Nota de crédito o débito | (sin fila del pedido) clave de la instalación compartida → clave de la empresa compartida → lecturas → fila de `FiscalSeries` → `_environment_still` → inserción (como hoy en `fiscal_note_services.py:186-192`, con la clave nueva) |
+| Nota de crédito o débito | (sin fila del pedido) clave de la instalación compartida → clave de la empresa compartida → lecturas → fila de `FiscalSeries` → `_environment_still` → inserción (como hoy en `fiscal_note_services.py:186-193`, con la clave nueva) |
 | Generación de RC o RA (**nuevo**: hoy no toman el candado) | clave de la instalación compartida → clave de la empresa compartida → lecturas → filas de `FiscalDailySummary` / `FiscalVoidCommunication` (`fiscal_summary_services.py:178`, `fiscal_void_services.py:405`) → inserción |
-| Envío y creación del intento (**nuevo**: hoy no toma el candado) | fila de `FiscalDocument` (`fiscal_services.py:1041`) → clave de la instalación compartida → clave de la empresa compartida → lectura del perfil (detenida o apagada: se niega) → fila de `FiscalSubmissionAttempt` (`:1044`) → inserción del intento. Para RC y RA, la fila del resumen o de la baja ocupa el lugar del documento |
+| Reserva del turno de envío (**nuevo**: hoy no toma el candado) | dentro de la transacción de `_claim_attempt` (`fiscal_services.py:1017`, transacción `:1034-1064`): fila de `FiscalDocument` → clave de la instalación compartida → clave de la empresa compartida → lectura del perfil (detenida o apagada: no se reserva) → fila de `FiscalSubmissionAttempt` → inserción del intento. **Las claves se sueltan al confirmar**: la llamada a SUNAT ocurre después, fuera de la transacción. Para RC y RA, la fila del resumen o de la baja ocupa el lugar del documento |
 | Cambio de la consola (sin cambios) | clave de la instalación **exclusiva** (intento acotado) → fila de la consola |
-| Transición del perfil (§4) | `Company` `FOR NO KEY UPDATE` → `_lock_ruc` (sólo si se da el RUC: T1 y reactivar) → clave de la empresa **exclusiva** (intento acotado) → perfil `FOR UPDATE` → `FiscalCredential` `FOR UPDATE` (si se toca) → `FiscalApprovalRequest` `FOR UPDATE` (si la hay) |
-| Acciones de credenciales de G6-1 en BETA (sin cambios) | `Company` `FOR NO KEY UPDATE` → `_lock_ruc` → `FiscalCredential` |
+| Acción de credenciales de G6-1 (sin cambios en BETA; docstring de `fiscal_credentials.py` y `_activate`, `:574-604`) | `Company` `FOR NO KEY UPDATE` → sus filas de credencial (borrador `FOR UPDATE`) → `_lock_ruc` → fila activa anterior de la misma empresa → escritura |
+| Acción de credenciales de PRODUCCIÓN (G6-2) | `Company` `FOR NO KEY UPDATE` → borrador `FOR UPDATE` → `_lock_ruc` → **clave de la empresa exclusiva** (intento acotado) → fila activa anterior → `FiscalApprovalRequest` `FOR UPDATE` (si la hay) → comparación del resumen y escritura |
+| Transición del perfil (§4) | `Company` `FOR NO KEY UPDATE` → perfil `FOR UPDATE` → (`_lock_ruc`, sólo si se da el RUC: T1 y reactivar) → (**clave de la empresa exclusiva**, sólo T4 y T9) → `FiscalApprovalRequest` `FOR UPDATE` (si la hay) → comparación del resumen y escritura |
 | Crear, cancelar o hacer caducar una solicitud | `Company` `FOR NO KEY UPDATE` → `FiscalApprovalRequest` `FOR UPDATE` |
 
 **Por qué no hay ciclo.**
-- Las emisiones nunca piden nada que una transición tenga en exclusivo y que a su vez espere a la emisión:
+- Las emisiones nunca piden nada que una transición tenga y que a su vez espere a la emisión:
   - las claves exclusivas se **intentan**, no se esperan;
   - `FOR KEY SHARE` (inserción) y `FOR NO KEY UPDATE` (`Company`) no chocan;
-  - las transiciones no tocan filas de negocio. Para T9 sólo **cuentan** documentos, sin bloquearlos.
-- Si una transición no consigue la clave de la empresa a tiempo, responde 409 `emissions_in_flight` y la persona
-  reintenta.
-- **Pausa y detención de emergencia** (T5, T7): mismo comportamiento que la pausa de la consola. Si hay emisiones en
-  curso más allá del intento, se reintenta de inmediato.
+  - las emisiones no bloquean la fila del perfil;
+  - las transiciones no tocan filas de negocio. Para T9 sólo **cuentan** documentos, antes de la clave y sin
+    bloquearlos.
+- Si una transición o una acción de credenciales no consigue la clave de la empresa a tiempo, responde 409
+  `emissions_in_flight` y la persona reintenta.
 
-**Lo que queda por medir en el ensayo (§14.5).** Cuánto tarda una transición de una empresa con la caja de esa misma
-empresa muy activa (el hambre del lado exclusivo, ahora por empresa), y si el intento de 5 s basta.
+**Lo que queda por medir en el ensayo (§14.5).**
+- Cuánto tarda T4 o una acción de credenciales de producción con la caja de esa misma empresa muy activa: el hambre
+  del lado exclusivo, ahora por empresa.
+- Si el intento de 5 s basta.
 
 ### 6.2 Ambiente explícito y fijado (C3b) dentro de la transacción
 
@@ -460,9 +501,9 @@ Recordatorio del código actual: un documento **sólo** se envía o se consulta 
 | Momento | Pausa (T3/T5) | Cambio de ambiente (T4/T9) | Detención (T7) |
 |---|---|---|---|
 | Pantalla mostrada, sin enviar | al cobrar: negativa por pausa | 409 `environment_changed`; la pantalla vuelve a leer y pide confirmar otra vez | negativa por detención |
-| Transacción de reserva en curso | termina; el documento nace; la pausa vale para lo siguiente | termina en el ambiente fijado; el cambio no consigue la clave de la empresa hasta que termine (o responde 409 `emissions_in_flight`) | termina; el documento nace, pero no se envía mientras siga detenida |
-| Documento creado, sin firmar o sin enviar | se firma y se envía | **queda congelado** si es del ambiente anterior: `resolve_provider` lo niega. En T4 sólo puede ser de BETA (descartado por escrito); en T9 no puede existir | no se envía hasta T11 o T8 (cuidado con los plazos) |
-| Envío en la red | termina y se registra | termina y se registra | termina y se registra; lo incierto queda para conciliar |
+| Transacción de reserva en curso | termina si ya leyó «activa»; su documento nace aunque la pausa ya respondió 200 (§6.1); las que lean después se niegan | termina en el ambiente fijado; el cambio no consigue la clave de la empresa hasta que termine (o responde 409 `emissions_in_flight`) | igual que en la pausa; el documento nace, pero no se le reserva turno de envío mientras siga detenida |
+| Documento creado, sin firmar o sin enviar | se firma y se envía | si es del ambiente anterior y **todavía no tiene turno de envío reservado**, **queda congelado**: `resolve_provider` lo niega. En T4 sólo puede ser de BETA (descartado por escrito); en T9 no puede existir | sin turno reservado: no se le reserva hasta T11 o T8 (cuidado con los plazos) |
+| Turno ya reservado o envío en la red | termina y se registra | termina y se registra: el proveedor se resolvió y el turno se reservó antes del cambio, y la llamada a SUNAT ocurre después de esa transacción (`submit_fiscal_document`, `_claim_attempt`) | termina y se registra; lo incierto queda para conciliar |
 | Incierto (`SUBMISSION_ERROR` / `SUBMISSION_UNKNOWN`) | se concilia | sólo existe en producción, y producción no vuelve a BETA con documentos | se concilia (Q7) |
 | RC y RA | siguen | cada RC o RA es de un ambiente y sólo incluye documentos de ése | no se envían; T11 los libera |
 
@@ -533,7 +574,7 @@ segunda firma.
 |---|---|---|
 | T1, T2, T3, T5 | una | sí |
 | T6 (reanudar desde pausa), T7 (detener), T11 (de detenida a pausa) | una, con texto | sí |
-| T4 (pasar a PRODUCCIÓN), T8 (de detenida a PRODUCCIÓN) | dos, una de ellas el MASTER (D) | **no** (propuesta; Q3 pregunta si basta el MASTER solo con texto) |
+| T4 (pasar a PRODUCCIÓN), T8 (de detenida a PRODUCCIÓN) | dos, y el MASTER es **obligatoriamente** una de ellas (D): o pide alguien con `production.request` y decide el MASTER, o pide el MASTER y decide alguien con `production.approve` | **no** (propuesta; Q3 pregunta si basta el MASTER solo con texto) |
 | T9 (de PRODUCCIÓN a BETA sin documentos) | dos | sí, con texto (Q11) |
 | Activar, revocar o descartar credenciales de PRODUCCIÓN | dos (B) | sí, con texto, como en G6-1 (Q2) |
 | Encendido y pausa global de la consola; interruptores del servidor | — | sólo MASTER u operador, como hoy |
@@ -588,7 +629,7 @@ no lo resuelve el código.
 Se mantienen `sales.fiscal.credentials.view` y `.manage` de G6-1 para las acciones de BETA.
 
 Reglas de acceso (como en `fiscal_credential_views.py`):
-- **La empresa.** Se elige con `?company=` en la query, que `_company_context` (`admin_views.py:138-198`) valida
+- **La empresa.** Se elige con `?company=` en la query, que `_requested_company_id` (`admin_views.py:138`) lee y `_company_context` (`admin_views.py:157`) valida
   contra el acceso de quien llama. Si no hay acceso a la empresa, o falta la capacidad, la respuesta es **403**.
 - **Sin puente heredado.** Se llama con un conjunto de roles heredados vacío (`_NO_LEGACY_BRIDGE`): ningún rol
   anterior a RBAC entra por esa vía.
@@ -768,8 +809,14 @@ Todo corre sin red (`socket.connect` bloqueado), en PostgreSQL, con certificados
 
 - **Transición contra «Emitir» sobre un pedido ya pagado**, en los dos órdenes: sin interbloqueo. La transición
   espera a lo sumo el intento acotado y responde 409 `emissions_in_flight`, o se aplica después de la emisión.
-- **Claves por empresa:** la transición de A no espera las ventas de B, mientras B tiene la caja ocupada sin pausa.
-  Los cambios de la consola (clave de la instalación) siguen esperando a todas.
+- **Claves por empresa:** T4 de A no espera las ventas de B, mientras B tiene la caja ocupada sin pausa. Un cambio
+  de la consola (clave de la instalación) sigue compitiendo con las ventas de todas: lo intenta durante un tiempo
+  acotado y, si no lo consigue, 409.
+- **Espera de una venta detrás de una transición:** se mide cuánto espera una emisión de A mientras T4 o una acción de
+  credenciales de producción de A tiene la clave exclusiva. Debe ser del orden de una comparación y una escritura
+  (§6.1): ni el preflight, ni los conteos, ni la apertura de secretos corren bajo la clave.
+- **Pausa y detención no se quedan sin turno:** con la caja de A ocupada sin pausa, T5 y T7 responden 200 de
+  inmediato. Una emisión que ya había leído «activa» termina; las siguientes se niegan.
 - **Pausa contra emisión, y cambio de ambiente contra emisión**, en los dos órdenes. El resultado es un 409 o un
   documento en el ambiente fijado, nunca una mezcla.
 - **Nota, RC y RA** contra una transición.
@@ -867,8 +914,8 @@ va antes que el interruptor del operador.
 | R1 | Una empresa emite en BETA creyendo emitir en producción, o al revés | ambiente explícito en toda emisión nueva (409 `environment_missing`); nueva comprobación bajo bloqueo; 409 `environment_changed`; nunca BETA en lugar de producción |
 | R2 | Una vuelta atrás deja documentos de producción sin envío | guarda de §5.2; orden de §13 con sus GO; kit con `fiscal_production_state --per-company`; volver a desplegar antes del plazo |
 | R3 | Una sola persona (o una sesión robada) activa producción | dos firmas; capacidades que sólo concede el MASTER; `CHECK` contra la autoaprobación; quien edita no decide; texto escrito; caducidad; bitácora |
-| R4 | Un interbloqueo entre transiciones y emisiones | orden de §6.1; el lado exclusivo de los candados sólo se intenta (nunca se pone en cola); `Company` siempre en `FOR NO KEY UPDATE`; prueba de §14.3 |
-| R5 | Una caja muy activa impide pausar o cambiar su empresa (hambre del lado exclusivo) | la clave por empresa lo limita a la propia empresa; 409 `emissions_in_flight` y reintento; medición en el ensayo |
+| R4 | Un interbloqueo entre transiciones y emisiones | orden de §6.1, con el de G6-1 copiado tal cual (`Company` → credenciales → `_lock_ruc` → fila activa anterior) y la clave de la empresa después de `_lock_ruc` y del borrador; el lado exclusivo sólo se intenta (nunca se pone en cola); las emisiones no bloquean la fila del perfil; `Company` siempre en `FOR NO KEY UPDATE`; prueba de §14.3 |
+| R5 | Una caja muy activa impide cambiar el ambiente de su empresa o sus credenciales de producción (hambre del lado exclusivo) | la clave por empresa lo limita a la propia empresa; pausar y detener no usan la clave, así que nunca se quedan sin turno; 409 `emissions_in_flight` y reintento; medición en el ensayo |
 | R6 | La pausa de una empresa se confunde con la global | el diagnóstico nombra cada capa; textos distintos; el perfil no copia la pausa de la consola (§12) |
 | R7 | Plazos legales vencidos durante una detención | aviso con el primer plazo al detener; T11 para vaciar lo pendiente; vigilancia por empresa |
 | R8 | El POS móvil pierde los comprobantes electrónicos | es consecuencia de la decisión C3b (§6.2); la nota de venta sigue; hace falta una versión de la aplicación que mande el ambiente |
