@@ -62,8 +62,8 @@ Para un resumen con ticket (`Enviado`). El id sale en el plan y en la salida de 
 | 0 | Aceptado (o con observaciones), plan correcto o nada que enviar | Nada. Revisar observaciones si las hay. |
 | 2 | Rechazado por SUNAT | Sus boletas quedan libres. Leer el código, corregir la causa y generar otro resumen con nuevo GO. |
 | 3 | Sigue en proceso (98), aún sin CDR, o un RC de esa fecha sigue esperando su CDR | Repetir más tarde con `--status <id>`. |
-| 4 | **Incierto**, o SUNAT respondió algo que no es un veredicto | Parar. Ver §6. |
-| 1 | Negado o uso incorrecto (sin GO/ack, actor sin permiso, envío incierto pendiente, no transmitido) | Leer el mensaje. «No se transmitió» es seguro repetir. |
+| 4 | **Incierto** (envío incierto o interrumpido, en esta corrida o pendiente de una anterior), o SUNAT respondió algo que no es un veredicto | Parar. Ver §6. |
+| 1 | Negado o uso incorrecto (sin GO/ack, actor sin permiso, envío en curso, no transmitido) | Leer el mensaje. «No se transmitió» es seguro repetir. |
 
 La última línea es siempre, para `grep`:
 `SUMMARY_DONE rc=N company=… date=… summary=RC-… status=… boletas=N`.
@@ -82,11 +82,15 @@ el propietario. No hay nada que reenviar: el envío sí llegó y tiene ticket.
 **Verdaderamente inciertos** (pudo existir en SUNAT algo que no conocemos):
 
 - **Envío incierto** (`Envío con resultado incierto`): se transmitió y no llegó ticket. Mientras exista uno,
-  `--apply` se niega (código 1) para toda la empresa.
+  `--apply` se niega con código 4 para toda la empresa.
 - **Envío interrumpido**: el proceso murió a mitad del envío (el resumen sigue `Firmado` o `Error de envío` con la
-  marca de envío puesta). Pudo salir hacia SUNAT. `--apply` se niega con código 4 aunque hayan pasado los 30 minutos
-  tras los que el servicio lo daría por abandonado: reenviarlo podría duplicar el RC, y el rechazo por duplicado
-  liberaría las boletas para un segundo resumen (doble informe).
+  marca de envío puesta). Pudo salir hacia SUNAT. `--apply` se niega con código 4 por vieja que sea la marca:
+  reenviarlo podría duplicar el RC, y el rechazo por duplicado liberaría las boletas para un segundo resumen
+  (doble informe). El panel y la API tampoco lo reenvían: no ofrecen «Enviar» (`can_submit` falso,
+  `submission_interrupted` verdadero), dentro de los 30 minutos responden «envío en curso, espere» y, pasados, el
+  primer intento de envío lo convierte en `Envío con resultado incierto` (queda en la bitácora como
+  `fiscal_summary_submission_interrupted`) y responde 409 sin transmitir. Las comunicaciones de baja (RA) siguen
+  la misma regla (`fiscal_void_submission_interrupted`).
 - **Error inesperado tras intentar el envío** (`status=error` con código 4): lo mismo que el interrumpido.
 
 En estos tres casos:
