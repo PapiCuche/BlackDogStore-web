@@ -7,6 +7,8 @@ import {
   isNavigable,
   navigableModules,
   seesRoadmap,
+  sidebarHrefs,
+  sidebarSections,
   upcomingByGroup,
   type InternalModule,
   type ModuleAccessContext,
@@ -141,6 +143,45 @@ describe('un módulo sólo para el master', () => {
 
   it('es el único módulo así: nada más deja de estar al alcance de un administrador', () => {
     expect(INTERNAL_MODULES.filter((m) => m.platformAdminOnly).map((m) => m.id)).toEqual(['admin.integrations']);
+  });
+});
+
+/**
+ * SUNAT-UNIFY-01 — una sola entrada de SUNAT para el master.
+ *
+ * El master tiene las credenciales propias de cada empresa dentro de Integraciones › SUNAT: el menú no le
+ * muestra además «Credenciales SUNAT». Quien recibió la concesión explícita (`sales.fiscal.credentials.*`)
+ * sin ser master sí la ve, y la ruta sigue abriéndose para todos los que la abrían.
+ */
+describe('una sola entrada de SUNAT para el master', () => {
+  const credentials = () => mod('admin.fiscal_credentials');
+  const master: ModuleAccessContext = { capabilities: [], legacyRole: null, isPlatformAdmin: true, hasCompanyContext: true };
+
+  it('el master ve «Integraciones» y no una segunda entrada «Credenciales SUNAT»', () => {
+    const ids = navigableModules(master).map((m) => m.id);
+    expect(ids).toContain('admin.integrations');
+    expect(ids).not.toContain('admin.fiscal_credentials');
+    expect(isNavigable(credentials(), master)).toBe(false);
+    const hrefs = sidebarHrefs(sidebarSections(master));
+    expect(hrefs).toContain('/admin/settings/integrations');
+    expect(hrefs).not.toContain('/admin/settings/fiscal-credentials');
+  });
+
+  it('la ruta sigue abriéndose para el master: sólo deja de listarse', () => {
+    expect(credentials().href).toBe('/admin/settings/fiscal-credentials');
+    expect(canAccessModule(credentials(), master)).toBe(true);
+  });
+
+  it('quien tiene la concesión explícita, sin ser master, sí la ve en su menú', () => {
+    for (const capability of ['sales.fiscal.credentials.view', 'sales.fiscal.credentials.manage']) {
+      const ids = navigableModules(member([capability], 'admin')).map((m) => m.id);
+      expect(ids).toContain('admin.fiscal_credentials');
+      expect(ids).not.toContain('admin.integrations');
+    }
+  });
+
+  it('es el único módulo oculto así', () => {
+    expect(INTERNAL_MODULES.filter((m) => m.hiddenForPlatformAdmin).map((m) => m.id)).toEqual(['admin.fiscal_credentials']);
   });
 });
 

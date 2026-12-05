@@ -170,6 +170,19 @@ test('each integration is a card with its state, its last test and where it is c
   expect(within(sunat).getByText('Sin probar')).toBeInTheDocument();
 });
 
+test('SUNAT has a screen of its own: «Configurar» goes there instead of opening the inline editor', async () => {
+  current.sunat = integration({ id: 'sunat', label: 'SUNAT', category: 'fiscal' });
+  render(<IntegrationsConsole />);
+
+  const sunat = await screen.findByRole('article', { name: 'SUNAT' });
+  expect(within(sunat).queryByRole('button', { name: 'Configurar' })).toBeNull();
+  expect(within(sunat).getByRole('link', { name: 'Configurar' })).toHaveAttribute('href', '/admin/settings/integrations/sunat');
+  // The others keep the inline editor.
+  const smtp = screen.getByRole('article', { name: 'Correo SMTP' });
+  expect(within(smtp).getByRole('button', { name: 'Configurar' })).toBeInTheDocument();
+  expect(sent('GET', '/admin/integrations/sunat/')).toHaveLength(0);
+});
+
 test('it says whose these credentials are', async () => {
   render(<IntegrationsConsole />);
   expect(await screen.findByText(

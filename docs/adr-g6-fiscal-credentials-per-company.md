@@ -353,3 +353,45 @@ de su RUC. Hay tres diferencias deliberadas, y ninguna emite con otra identidad:
 2. **P6 se aplica siempre**: tomar un RUC que usa otra empresa activa responde 409 `ruc_unavailable` con el
    interruptor encendido o apagado.
 3. **P1 se aplica siempre**: los códigos de credenciales sólo los concede el MASTER, y ninguna invitación los lleva.
+
+## 14. Una sola integración SUNAT (SUNAT-UNIFY-01, decisión del propietario 2026-12-05)
+
+**Por qué había dos pantallas.** La consola de integraciones (Configuración › Integraciones › SUNAT, proveedor
+`sunat`, sólo MASTER) nació antes de G6 y guarda las credenciales **de la instalación**: ambiente, prueba, activación y
+pausa. G6 añadió las versiones **propias de cada empresa** en otra pantalla (Configuración › Credenciales SUNAT), con su
+propio permiso, porque la emisión multiempresa no puede leer las credenciales de otro. Las dos capas son correctas;
+lo que sobraba era pedir al propietario que escribiera dos veces las mismas credenciales y verlas en dos sitios.
+
+**Decisión.**
+
+1. **Una entrada**: Configuración › Integraciones › SUNAT (`/admin/settings/integrations/sunat`, MASTER) reúne, en este
+   orden: estado, identidad fiscal, credenciales y certificado, series, ambiente, pruebas de conexión, activación y
+   pausa, diagnóstico. Reutiliza el editor de la consola, el panel de credenciales G6 y el de series: no hay una
+   tercera integración ni proveedor nuevo. La ruta `/admin/settings/fiscal-credentials` sigue sirviendo a quien tiene la
+   concesión explícita `sales.fiscal.credentials.*` (no MASTER); al MASTER el menú sólo le muestra «Integraciones».
+2. **Las credenciales se escriben una vez.** `fiscal_credentials.import_from_installation` copia las de la consola a un
+   **borrador** de la empresa dueña de su RUC, en BETA o en PRODUCCIÓN, y lo comprueba en local (sin red). Sólo el
+   MASTER, con la palabra `MIGRAR <RUC>` (BETA) o `MIGRAR PRODUCCION <RUC>` (PRODUCCIÓN): una confirmación de BETA nunca
+   abre producción. Antes de escribir exige: empresa activa y única dueña del RUC, RUC de la consola = RUC de la
+   empresa, usuario y Clave SOL presentes, certificado que abre y vigente; para PRODUCCIÓN, además, certificado **no
+   autofirmado** y **con el RUC de la empresa**. **Idempotente**: si un borrador o la versión activa ya tienen
+   exactamente esas credenciales (comparadas en memoria, en tiempo constante) no escribe nada; nunca sustituye un
+   borrador distinto ni una versión activa distinta. Nunca activa. Audita `fiscal_credential_imported` y
+   `fiscal_credential_import_refused` (sin valores). API: `POST /api/admin/fiscal-credentials/<ambiente>/import/`;
+   comando: `fiscal_credentials_from_installation --environment beta|production` (por defecto, el de la consola, como
+   antes).
+3. **Estado real, sin secretos**: `GET /api/admin/fiscal-overview/?company=<id>` (MASTER, sólo lectura) devuelve la
+   consola (ambiente, habilitada, pausa, última prueba), los tres interruptores del servidor, el ambiente que usaría la
+   emisión (`resolve_environment`, o su negativa: nunca «BETA» por defecto), y por ambiente: versión propia activa y
+   borrador (nunca un borrador como activo), estado de la migración (`pending`, `prepared`, `active`, `blocked`,
+   `not_owner`, `other_draft`, `other_active`, `unavailable`), de quién leería la emisión las credenciales
+   (`company`, `installation`, `none`), series y preflight.
+4. **Fuente definitiva**: con `FISCAL_COMPANY_CREDENTIALS_ENABLED` encendido, la versión **propia y activa** de la
+   empresa. La consola sigue guardando las credenciales de la instalación como **origen de la migración** y respaldo
+   sólo para la dueña de su RUC (§4); no se borran en esta fase: retirarlas tendrá su propio procedimiento y GO.
+5. **Sin esquema nuevo**: todo usa `FiscalCredential` (0201) e `IntegrationConfig`. Una vuelta atrás de código a R18.1
+   conserva las versiones y los borradores creados (las filas son las mismas).
+
+**Producción hoy (R18.1, sin este cambio desplegado).** El kit `backups/sunat-g6-import-r181/` hace la misma migración
+con el código de R18.1 (BETA con el comando oficial, PRODUCCIÓN con `save_draft` + `verify`), con su ensayo sobre copia
+aislada. Cada paso sigue con su propio GO (§7 y `docs/sunat-series-g6-pausa-r18.md`).

@@ -178,10 +178,18 @@ function SeriesRow({ row, onChanged }: { row: FiscalSeriesRow; onChanged: () => 
   );
 }
 
-export function FiscalSeriesPanel() {
-  const [companyId, setCompanyId] = useState<number | null>(null);
+/**
+ * `company`: a company fixed by the host screen (Integraciones › SUNAT shows one company): the panel lists only
+ * that one and offers no company selector. Without it the master picks the company here. `onChanged`: told after
+ * every change this panel made, so the host can refresh what it shows about the same series.
+ */
+export function FiscalSeriesPanel({
+  company = null, onChanged,
+}: { company?: number | null; onChanged?: () => void } = {}) {
+  const [companyId, setCompanyId] = useState<number | null>(company);
   const [listing, setListing] = useState<FiscalSeriesListing | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const fixed = company !== null;
 
   const load = useCallback(() => {
     let cancelled = false;
@@ -194,6 +202,11 @@ export function FiscalSeriesPanel() {
 
   useEffect(() => load(), [load]);
 
+  const changed = useCallback(() => {
+    load();
+    onChanged?.();
+  }, [load, onChanged]);
+
   return (
     <div className="space-y-5">
       <p role="note" className="rounded-xl border border-bd-border bg-background px-4 py-3 text-sm text-muted">
@@ -201,7 +214,7 @@ export function FiscalSeriesPanel() {
         sucursal (o empresa). Una serie con comprobantes emitidos no se borra ni cambia su correlativo: se desactiva.
       </p>
       {error ? <p role="alert" className="text-sm text-danger">{error}</p> : null}
-      {listing ? (
+      {listing && fixed ? null : listing ? (
         <label className="block max-w-md text-xs text-muted">Empresa
           <select
             className={internalInputClass} value={listing.company?.id ?? companyId ?? ""}
@@ -229,13 +242,13 @@ export function FiscalSeriesPanel() {
                 {listing.series.length === 0 ? (
                   <tr><td colSpan={7} className="py-3 text-muted">Esta empresa no tiene series.</td></tr>
                 ) : listing.series.map((row) => (
-                  <SeriesRow key={`${row.id}-${row.next_number}-${row.is_active}`} row={row} onChanged={load} />
+                  <SeriesRow key={`${row.id}-${row.next_number}-${row.is_active}`} row={row} onChanged={changed} />
                 ))}
               </tbody>
             </table>
           </div>
           <h2 className="font-display text-base font-semibold text-foreground">Nueva serie</h2>
-          <NewSeriesForm key={listing.company.id} listing={listing} onCreated={load} />
+          <NewSeriesForm key={listing.company.id} listing={listing} onCreated={changed} />
         </>
       ) : null}
     </div>

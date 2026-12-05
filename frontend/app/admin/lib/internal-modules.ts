@@ -91,6 +91,14 @@ export type InternalModule = {
    * the installation, not about a company. Checked before anything else.
    */
   platformAdminOnly?: boolean;
+  /**
+   * Not a menu entry for the platform master, who reaches the same thing through
+   * another module (SUNAT-UNIFY-01: «Credenciales SUNAT» lives inside
+   * Integraciones › SUNAT for the master). It still OPENS for them
+   * (`canAccessModule` is unchanged: the route keeps working); it is only not
+   * listed, so the master never sees two entries for one integration.
+   */
+  hiddenForPlatformAdmin?: boolean;
   status: ModuleStatus;
   /** Surfaced as a large card on the dashboard. */
   quickAction?: boolean;
@@ -921,6 +929,9 @@ export const INTERNAL_MODULES: InternalModule[] = [
     // G6. Concesión explícita (`sales.fiscal.credentials.*`): ningún rol la trae por defecto,
     // así que al inicio sólo la ve el master. El servidor decide cada petición.
     anyCapabilities: ["sales.fiscal.credentials.view", "sales.fiscal.credentials.manage"],
+    // SUNAT-UNIFY-01: el master la tiene dentro de Integraciones › SUNAT; el menú no le
+    // muestra una segunda entrada. Quien tenga la concesión explícita sí la ve aquí.
+    hiddenForPlatformAdmin: true,
     status: "implemented",
   },
 ];
@@ -978,11 +989,13 @@ export function canAccessModule(
 
 /**
  * Whether a module is a link for this caller: it exists (implemented, or
- * partial with a page of its own), it has an `href` and the caller reaches it.
+ * partial with a page of its own), it has an `href`, the caller reaches it, and
+ * it is not one the master reaches through another entry (`hiddenForPlatformAdmin`).
  */
 export function isNavigable(module: InternalModule, ctx: ModuleAccessContext): boolean {
   return (module.status === "implemented" || module.status === "partial")
     && Boolean(module.href)
+    && !(module.hiddenForPlatformAdmin && ctx.isPlatformAdmin)
     && canAccessModule(module, ctx);
 }
 

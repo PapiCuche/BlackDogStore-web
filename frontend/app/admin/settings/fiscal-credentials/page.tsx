@@ -29,6 +29,15 @@ export default function FiscalCredentialsPage() {
               description="La Clave SOL y el certificado con que esta empresa firma y envía sus comprobantes, en BETA y en PRODUCCIÓN. Las claves se escriben y no se vuelven a mostrar."
             />
             <Link href="/admin/settings" className="text-sm text-muted underline">Volver a Configuración</Link>
+            {access.isPlatformAdmin ? (
+              <p role="note" className="rounded-lg border border-bd-border px-3 py-2 text-sm text-muted">
+                Como MASTER tienes todo SUNAT en un solo lugar —credenciales, series, ambiente, pruebas y activación—:{" "}
+                <Link href="/admin/settings/integrations/sunat" className="font-medium text-foreground underline">
+                  Integración SUNAT
+                </Link>
+                .
+              </p>
+            ) : null}
             <FiscalCredentialsPanel />
           </div>
         </AdminShell>

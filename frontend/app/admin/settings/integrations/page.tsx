@@ -29,15 +29,11 @@ function IntegrationsContent({ ctx }: { ctx: InternalContext }) {
         {isMaster ? (
           <>
             <p className="text-sm text-muted">
-              Las series con que cada empresa emite (BETA y PRODUCCIÓN) se gestionan en{" "}
-              <Link href="/admin/settings/fiscal-series" className="font-medium text-foreground underline">
-                Series fiscales
+              Todo lo de SUNAT —credenciales, series, ambiente, pruebas y activación— está en{" "}
+              <Link href="/admin/settings/integrations/sunat" className="font-medium text-foreground underline">
+                Integración SUNAT
               </Link>
-              ; la Clave SOL y el certificado propios de cada empresa, en{" "}
-              <Link href="/admin/settings/fiscal-credentials" className="font-medium text-foreground underline">
-                Credenciales SUNAT
-              </Link>
-              {" "}(la empresa elegida en el panel).
+              .
             </p>
             <IntegrationsConsole />
           </>

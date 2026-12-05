@@ -4,7 +4,7 @@
  * Configuración › Integraciones — la consola del MASTER.
  *
  * Una tarjeta por servicio externo, con su estado y su última prueba; «Configurar»
- * abre el editor. La pantalla no conoce a ningún proveedor: los nombres, los
+ * abre el editor (o, para SUNAT, su pantalla propia: Integraciones › SUNAT). La pantalla no conoce a ningún proveedor: los nombres, los
  * campos y lo que se le puede pedir a una prueba los declara el servidor.
  *
  * Quién puede estar aquí lo decide el servidor en cada llamada (403 a quien no
@@ -12,6 +12,7 @@
  * los demás.
  */
 
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
 import {
@@ -42,6 +43,12 @@ type Selection = { id: string; companyId: number | null };
 
 const isPerCompany = (item: IntegrationSummary): item is CompanyIntegrationSummary => item.scope === "company";
 
+/**
+ * Providers with a screen of their own instead of the inline editor. SUNAT (SUNAT-UNIFY-01) gathers there the
+ * console, each company's own credentials, its series and its preflight: one entry, not two.
+ */
+export const OWN_SCREEN: Record<string, string> = { sunat: "/admin/settings/integrations/sunat" };
+
 function Card({ label, description, children }: { label: string; description: string; children: React.ReactNode }) {
   return (
     <article aria-label={label} className="flex flex-col rounded-xl border border-bd-border bg-surface p-5">
@@ -54,6 +61,7 @@ function Card({ label, description, children }: { label: string; description: st
 
 function PlatformCard({ item, onConfigure }: { item: Integration; onConfigure: () => void }) {
   const row = item.active ?? item.draft;
+  const screen = OWN_SCREEN[item.id];
   return (
     <Card label={item.label} description={item.description}>
       <div className="flex flex-wrap items-center gap-2">
@@ -65,7 +73,16 @@ function PlatformCard({ item, onConfigure }: { item: Integration; onConfigure: (
           ? `Última prueba: ${testStatusLabel(row.last_test_status)} · ${dateTime(row.last_tested_at)}`
           : "Sin probar"}
       </p>
-      <div><Button tone="primary" onClick={onConfigure}>Configurar</Button></div>
+      <div>
+        {screen ? (
+          <Link
+            href={screen}
+            className="inline-block rounded-xl border border-primary bg-primary px-3 py-2 text-xs font-semibold text-background transition hover:opacity-90"
+          >
+            Configurar
+          </Link>
+        ) : <Button tone="primary" onClick={onConfigure}>Configurar</Button>}
+      </div>
     </Card>
   );
 }
