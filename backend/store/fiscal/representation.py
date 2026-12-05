@@ -34,6 +34,11 @@ NS = {
 #: cantidad × valor unitario − descuentos `00` = valor de venta de la línea.
 LINE_ALLOWANCE_TAXABLE = '00'
 
+#: Catálogo N.º 53: «Descuentos globales que afectan la base imponible del IGV/IVAP». Es el único
+#: descuento de documento que este sistema declara (cupón y descuento manual, ERP-FISCAL-6): las líneas
+#: salen sin rebajar y la base es Σ valor de venta − descuentos `02` (regla 3277). FISCAL-PDF-01.
+GLOBAL_ALLOWANCE_TAXABLE = '02'
+
 
 @dataclass(frozen=True)
 class RepAllowance:
@@ -48,6 +53,8 @@ class RepAllowance:
     #: si el XML no lo trae (es opcional en el esquema). `cbc:MultiplierFactorNumeric` no se lee: no
     #: se emite hoy y ningún papel lo imprime, así que un valor ilegible no puede impedir imprimir.
     base_amount: Decimal | None = None
+    #: `cbc:Amount/@currencyID`, tal como se firmó; vacío si el XML no lo trae.
+    currency: str = ''
 
 
 @dataclass(frozen=True)
@@ -101,6 +108,22 @@ class SignedInvoiceRepresentation:
     amount_in_words: str = ''
     #: `cac:PaymentTerms` con `cbc:ID = FormaPago`: «Contado» o «Credito».
     payment_form: str = ''
+    #: FISCAL-PDF-01: los `cac:AllowanceCharge` del DOCUMENTO (`/Invoice/cac:AllowanceCharge`), en el
+    #: orden del XML. Vacío sin descuento global. Los de las líneas viven en cada `RepLine`.
+    allowances: tuple[RepAllowance, ...] = ()
+
+    @property
+    def global_discount(self) -> Decimal | None:
+        """
+        La suma de los descuentos globales `02` del documento, o None si no tiene.
+
+        Suma importes del XML, no recalcula nada: con un único descuento global —lo que se emite hoy—
+        es el `cbc:Amount` tal cual. Los cargos (`ChargeIndicator=true`) y los demás códigos se leen
+        pero no cuentan: este sistema no los emite y ningún papel los imprime.
+        """
+        found = [a.amount for a in self.allowances
+                 if not a.charge and a.reason_code == GLOBAL_ALLOWANCE_TAXABLE]
+        return sum(found, Decimal('0')) if found else None
 
 
 def _text(node, path: str, default: str = '') -> str:
@@ -131,15 +154,17 @@ def _payment_form(root) -> str:
     return ''
 
 
-def _allowances(line) -> tuple[RepAllowance, ...]:
+def _allowances(parent) -> tuple[RepAllowance, ...]:
+    """Los `cac:AllowanceCharge` hijos directos de `parent` (una línea o la raíz del documento)."""
     found = []
-    for node in line.findall('cac:AllowanceCharge', NS):
+    for node in parent.findall('cac:AllowanceCharge', NS):
         base = _text(node, 'cbc:BaseAmount').strip()
         found.append(RepAllowance(
             charge=_text(node, 'cbc:ChargeIndicator').strip().lower() == 'true',
             reason_code=_text(node, 'cbc:AllowanceChargeReasonCode').strip(),
             amount=_dec(node, 'cbc:Amount'),
             base_amount=Decimal(base) if base else None,
+            currency=_attr(node, 'cbc:Amount', 'currencyID'),
         ))
     return tuple(found)
 
@@ -216,4 +241,6 @@ def parse_signed_invoice_for_representation(xml) -> SignedInvoiceRepresentation:
         digest_value=_text(root, './/ds:DigestValue'),
         amount_in_words=_amount_in_words(root),
         payment_form=_payment_form(root),
+        # Sólo los hijos DIRECTOS de la raíz: los de las líneas no son descuentos del documento.
+        allowances=_allowances(root),
     )
