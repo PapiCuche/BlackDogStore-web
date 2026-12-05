@@ -213,6 +213,16 @@ describe('an uncertain send', () => {
     expect(screen.queryByRole('button', { name: 'Reintentar el mismo comprobante' })).not.toBeInTheDocument();
   });
 
+  it('says SUNAT refused the SOL credentials when the lookup was not authorised', async () => {
+    jest.mocked(fetchWithAuth)
+      .mockResolvedValueOnce(ok(uncertain))
+      .mockResolvedValueOnce(ok({ ...uncertain, reconcile_action: 'auth_failed' }));
+    render(<FiscalDocumentPanel orderId={1} isPaid receiptType="factura" canIssue />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Consultar constancia en SUNAT' }));
+    expect(await screen.findByText(/rechazó el usuario o la Clave SOL/)).toBeInTheDocument();
+    expect(screen.queryByText(/no se pudo interpretar/)).not.toBeInTheDocument();
+  });
+
   // Re-review of #467, N1/N5: after a 1033 SUNAT holds this number with OTHER data;
   // no verdict is applied by itself and the panel says it needs a person.
   it('warns when SUNAT holds the number with other data, and after a lookup', async () => {

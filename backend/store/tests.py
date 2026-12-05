@@ -57026,6 +57026,13 @@ class FiscalConsultProviderTest(SimpleTestCase):
     def _cdr(self, **kw):
         return _zip_b64(_build_cdr_xml(sign=False, **kw))
 
+    def test_an_http_401_is_an_authentication_failure_not_an_unreadable_answer(self):
+        for status in (401, 403):
+            r = self.p._interpret_cdr(b'Authentication Failed', status, 'h')
+            self.assertEqual(r.outcome, ReconcileOutcome.AUTH_FAILED)
+            self.assertIn('Clave SOL', r.safe_message)
+            self.assertIsNone(r.cdr)
+
     def test_an_accepted_cdr_resolves_to_accepted(self):
         r = self.p._interpret_cdr(_soap_getstatuscdr('0004', self._cdr()), 200, 'h')
         self.assertEqual(r.outcome, ReconcileOutcome.RESOLVED)

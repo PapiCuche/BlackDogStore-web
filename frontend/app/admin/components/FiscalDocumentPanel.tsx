@@ -67,6 +67,8 @@ const RECONCILE_NOTICE: Record<string, string> = {
     "No hubo respuesta de SUNAT al consultar. No se reenvía: vuelva a consultar más tarde.",
   unknown_response:
     "SUNAT respondió algo que no se pudo interpretar. No se reenvía: vuelva a consultar más tarde.",
+  auth_failed:
+    "SUNAT rechazó el usuario o la Clave SOL. No se envió nada: corrija las credenciales en Configuración › Credenciales SUNAT y vuelva a consultar.",
   cdr_unreadable:
     "La constancia que entregó SUNAT no se pudo leer. No se reenvía: vuelva a consultar más tarde.",
   cdr_mismatch:

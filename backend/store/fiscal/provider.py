@@ -151,12 +151,15 @@ class ReconcileOutcome(str, Enum):
     - `TRANSPORT_ERROR`: no hubo respuesta utilizable. No terminal.
     - `UNKNOWN_RESPONSE`: SUNAT contestó algo que no se sabe interpretar. No
       terminal. El código crudo se conserva para mirarlo.
+    - `AUTH_FAILED`: SUNAT rechazó el usuario o la Clave SOL (HTTP 401/403, sin
+      SOAP). No dice nada del comprobante: no terminal, nada se reenvía.
     """
 
     RESOLVED = 'resolved'
     NOT_AVAILABLE = 'not_available'
     TRANSPORT_ERROR = 'transport_error'
     UNKNOWN_RESPONSE = 'unknown_response'
+    AUTH_FAILED = 'auth_failed'
 
 
 @dataclass(frozen=True)
@@ -870,6 +873,14 @@ class SunatConsultProvider(_SunatSoapClient, FiscalConsultProvider):
         """
         response_hash = _sha(body)
         base = {'request_sha256': request_hash, 'response_sha256': response_hash}
+        if status in (401, 403) and not _carries_fault(body):
+            # SUNAT's gateway answers a wrong user or Clave SOL with a bare 401
+            # «Authentication Failed», before any SOAP: it says nothing about the
+            # document, only that the credentials did not open the service.
+            return DocumentCdrResult(
+                outcome=ReconcileOutcome.AUTH_FAILED,
+                safe_message=(f'SUNAT rechazó el usuario o la Clave SOL (HTTP {status}): '
+                              'revisa las credenciales de la empresa. No se envió nada.'), **base)
         if status >= 500 and not _carries_fault(body):
             return DocumentCdrResult(
                 outcome=ReconcileOutcome.TRANSPORT_ERROR,
