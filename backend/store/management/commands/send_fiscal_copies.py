@@ -5,7 +5,8 @@ FISCAL-MAIL-COPY — send the internal copies of settled electronic documents th
 
 Three things, in this order:
 
-  1. CATCH UP. A settled production document of a company with a copy address and NO `copy` row (the
+  1. CATCH UP. A settled production document, or an accepted void communication (RA), of a company with
+     a copy address and NO `copy` row (the
      process died before the row was written, or writing it failed) gets one — only if it was settled
      inside the window: from `--since` (default: the last 3 days, `fiscal_mail_copy.DEFAULT_CATCH_UP_DAYS`)
      and never before the company configured the address (`fiscal_copy_email_set_at`). Configuring an
@@ -14,8 +15,8 @@ Three things, in this order:
   3. RETRY automatic copies that failed (fewer than five attempts). A manual resend that failed is not
      retried: the person saw it fail.
 
-The address is read from the company's settings at the moment of sending: a company that removed it since
-gets a SKIPPED row, never a guess. Safe to run twice at once (each row is claimed while it is sent). It is
+Each row goes to the recipient sealed when it was written (the address configured then); a company that
+cleared the setting since gets a SKIPPED row («correo de copia retirado»), never a guess. Safe to run twice at once (each row is claimed while it is sent). It is
 at least once: see `fiscal_mail_copy`. It never raises for one bad row. No timer is installed for it.
 """
 from datetime import datetime, time
@@ -42,14 +43,16 @@ class Command(BaseCommand):
         since = self._since(options.get('since'))
         limit = max(1, options['limit'])
 
-        missing = fiscal_mail_copy.missing_copies(company=company, since=since)[:limit]
+        found = fiscal_mail_copy.missing_copies(company=company, since=since)
+        missing = {'documents': found['documents'][:limit], 'voids': found['voids'][:limit]}
+        missing_count = len(missing['documents']) + len(missing['voids'])
         if options['dry_run']:
             due = fiscal_mail_copy.due_for_retry(company=company).count()
-            self.stdout.write(f'Copias de comprobantes: {len(missing)} sin copia, {due} por enviar o reintentar '
+            self.stdout.write(f'Copias de comprobantes: {missing_count} sin copia, {due} por enviar o reintentar '
                               f'(simulación: no se creó ni envió nada).')
             return
 
-        created = fiscal_mail_copy.create_missing(missing) if missing else []
+        created = fiscal_mail_copy.create_missing(missing) if missing_count else []
         due = list(fiscal_mail_copy.due_for_retry(company=company).values_list('pk', flat=True)[:limit])
         ids = list(dict.fromkeys(created + due))[:limit]
         sent = failed = skipped = 0
@@ -69,7 +72,7 @@ class Command(BaseCommand):
             else:
                 failed += 1
         self.stdout.write(
-            f'Copias de comprobantes: {len(missing)} sin copia, {len(ids)} por enviar, {sent} enviadas, '
+            f'Copias de comprobantes: {missing_count} sin copia, {len(ids)} por enviar, {sent} enviadas, '
             f'{failed} fallidas, {skipped} omitidas.')
 
     @staticmethod

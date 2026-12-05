@@ -4158,3 +4158,63 @@ export async function posReceiveDevice(
     Array.isArray(payload?.lines) ? payload.lines : [],
   );
 }
+
+// ---------------------------------------------------------------------------
+// FISCAL-MAIL-COPY — «Copias fiscales por correo»
+// ---------------------------------------------------------------------------
+
+export type FiscalCopyRow = {
+  id: number;
+  kind: string;
+  status: string;
+  attempts: number;
+  last_error: string;
+  target_type: "document" | "void";
+  target_id: number;
+  target_label: string;
+  recipient_masked: string;
+  created_at: string;
+  /** Under `API_BASE`: the manual endpoint of this document or void communication. */
+  resend_url: string;
+};
+
+export type FiscalCopyOverview = {
+  /** Masked unless the caller holds `company.manage`. */
+  address: string;
+  address_configured: boolean;
+  can_resend: boolean;
+  counts: { sent_today: number; pending: number; failed: number };
+  last_sent: { sent_at: string; target_label: string; target_type: string } | null;
+  rows: FiscalCopyRow[];
+};
+
+export async function fetchFiscalCopies(companyId?: number | null): Promise<FiscalCopyOverview> {
+  const qs = companyId ? `?company=${encodeURIComponent(String(companyId))}` : "";
+  const res = await fetchWithAuth(`${API_BASE}/admin/fiscal-copies/${qs}`);
+  if (!res.ok) throw new Error(await readDetail(res, "No se pudo cargar el estado de las copias."));
+  const body = (await res.json()) as Partial<FiscalCopyOverview>;
+  return {
+    address: String(body.address ?? ""),
+    address_configured: Boolean(body.address_configured),
+    can_resend: Boolean(body.can_resend),
+    counts: {
+      sent_today: Number(body.counts?.sent_today ?? 0),
+      pending: Number(body.counts?.pending ?? 0),
+      failed: Number(body.counts?.failed ?? 0),
+    },
+    last_sent: body.last_sent ?? null,
+    rows: Array.isArray(body.rows) ? body.rows : [],
+  };
+}
+
+/** Resend one copy through its manual endpoint. Returns the server's sentence; throws with it on refusal. */
+export async function resendFiscalCopy(companyId: number | null | undefined, resendUrl: string): Promise<string> {
+  if (!/^\/admin\/fiscal-(documents|void-communications)\/\d+\/send-copy\/$/.test(resendUrl)) {
+    throw new Error("Dirección de reenvío no válida.");
+  }
+  const qs = companyId ? `?company=${encodeURIComponent(String(companyId))}` : "";
+  const res = await fetchWithAuth(`${API_BASE}${resendUrl}${qs}`, { method: "POST", body: "{}" });
+  const detail = await readDetail(res, res.ok ? "Copia enviada." : "No se pudo reenviar la copia.");
+  if (!res.ok) throw new Error(detail);
+  return detail;
+}

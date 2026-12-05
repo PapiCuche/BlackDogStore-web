@@ -3,12 +3,18 @@ FISCAL-MAIL-COPY — an internal copy of each settled electronic document, to th
 
 WHAT GOES, AND WHEN
 -------------------
-A production document of type 01, 03, 07 or 08 once SUNAT SETTLED it:
+Only what SUNAT SETTLED, in production:
 
   01 / 07 / 08  accepted by its CDR (`ACCEPTED` or `ACCEPTED_WITH_OBSERVATION`), on the send or on a
                 reconciliation — the two places in `fiscal_services` that stamp `cdr_accepted_at`;
   03            included (not superseded, condition «adicionar») in a daily summary SUNAT ACCEPTED —
-                `fiscal_summary_services._apply_summary_cdr`. The boleta's own status does not change.
+                `fiscal_summary_services._apply_summary_cdr`. The boleta's own status does not change;
+  RA            a void communication SUNAT accepted (`fiscal_void_services._apply_void_cdr`): its XML,
+                its CDR and the identifiers of the documents it voided (no PDF).
+
+THERE IS NO «SENT BEFORE THE CDR» CASE. A signed, submitted, uncertain or rejected document, or a boleta whose
+summary is not accepted, produces no row and no copy, by any path (settle, catch-up or a manual resend):
+`settlement` is the one gate, and it asks for the settled state itself.
 
 A BETA document never goes: it has no tax validity. A document of a company that did not configure
 `CompanySettings.fiscal_copy_email` never goes either, and no row is written for it: the address is never
@@ -40,10 +46,15 @@ message and before that write, the row stays claimed (or FAILED, if the write it
 lease expires the command sends it again. A duplicate copy in an internal mailbox is the accepted cost; a
 copy that never arrives is not.
 
-THE ADDRESS. Read from the document's OWN company each time a copy is sent, never stored: the row keeps it
-masked and as a keyed digest (`order_document_copy.mask_email` / `recipient_digest`), like the manual copy
-of a sale. `last_error` keeps the type of failure and the SMTP code, never the server's text (it quotes
-the recipient).
+THE RECIPIENT IS FIXED PER ROW AND SEALED (owner, 2026-12-05). When the row is written — on settle, by the
+catch-up, or by a manual resend — the address configured AT THAT MOMENT is sealed with the secret store
+(`integrations.secret_store`, the same Fernet root key as the integration and SUNAT credentials, bound to
+this row by its `seal_id`). Every attempt of that row goes to the sealed recipient, not to whatever is
+configured later; a company that CLEARED the setting since gets the row SKIPPED («correo de copia retirado»).
+Without a root key the row cannot be sealed: it is written FAILED, never sent, and says why. The row keeps
+the address masked and as a keyed digest (`order_document_copy.mask_email` / `recipient_digest`) for screens
+and audits. `last_error` keeps the type of failure and the SMTP code, never the server's text (it quotes the
+recipient). Each change of `fiscal_copy_email` is audited (`fiscal_copy_email_changed`, both masked).
 
 WHAT IS ATTACHED. The signed XML (`RUC-TT-SERIE-N.XML`), the A4 PDF (`RUC-TT-SERIE-N.pdf`; when it cannot
 be drawn the copy goes without it and says so), and SUNAT's CDR (`R-RUC-TT-SERIE-N.XML`, the exact bytes
@@ -87,8 +98,13 @@ _FULL_NAMES = {
 
 NO_ADDRESS = ('Esta empresa no tiene configurado el correo de copia de comprobantes electrónicos '
               '(Configuración › Notificaciones).')
+ADDRESS_REMOVED = 'Sin enviar: correo de copia retirado de la configuración de la empresa.'
 NOT_SETTLED = ('El comprobante no está aceptado por SUNAT en producción (ni informado en un resumen diario '
                'aceptado): no se envía copia.')
+VOID_NOT_SETTLED = 'La comunicación de baja no está aceptada por SUNAT en producción: no se envía copia.'
+NO_ROOT_KEY = ('No se pudo cifrar el destinatario: falta la clave raíz del servidor (APP_CONFIG_ENCRYPTION_KEY). '
+               'Esta copia no se envía; reenvíala cuando esté configurada.')
+UNSEALABLE = 'No se pudo abrir el destinatario cifrado con la clave raíz de este servidor.'
 PDF_MISSING = ('No se pudo generar la representación impresa (PDF) de este comprobante; '
                'esta copia va sin ella.')
 
@@ -129,6 +145,13 @@ def settlement(document):
     return Settlement(summary=line.summary) if line is not None else None
 
 
+def void_settled(void) -> bool:
+    """A void communication SUNAT accepted, in production."""
+    from .models import FiscalEnvironment
+
+    return void.environment == FiscalEnvironment.PRODUCTION and void.is_accepted
+
+
 def copy_address(company) -> str:
     """The copy address `company` configured, as one plain address; '' when there is none (or it is unusable)."""
     from .company_settings import get_company_settings
@@ -144,6 +167,56 @@ def copy_address(company) -> str:
         logger.error('Company %s: the fiscal copy address is not one plain address; no copy is sent',
                      getattr(company, 'pk', None))
         return ''
+
+
+# ---------------------------------------------------------------------------
+# The sealed recipient
+# ---------------------------------------------------------------------------
+
+def _seal_context(delivery) -> str:
+    """Company and row: a sealed recipient pasted into another row opens, authenticates — and is refused."""
+    return f'fiscal_mail_copy|{delivery.company_id}|{delivery.seal_id}'
+
+
+def _new_row(*, company_id, address, **fields):
+    """An unsaved row with `address` sealed for it, or FAILED with the reason when it cannot be sealed."""
+    from .integrations import secret_store
+    from .models import FiscalDocumentMailDelivery as Delivery
+
+    row = Delivery(company_id=company_id, recipient_masked=mask_email(address),
+                   recipient_digest=recipient_digest(address), **fields)
+    try:
+        row.sealed_recipient = secret_store.seal(_seal_context(row), {'recipient': address})
+    except secret_store.SecretStoreError:
+        logger.error('Company %s: the fiscal copy recipient could not be sealed (no usable root key)', company_id)
+        row.status, row.attempts, row.last_error = Delivery.Status.FAILED, MAX_ATTEMPTS, NO_ROOT_KEY[:Delivery.MAX_ERROR]
+    return row
+
+
+def open_recipient(delivery) -> str:
+    """The recipient sealed for `delivery`. `SecretStoreError` when it cannot be opened (or is not this row's)."""
+    from .integrations import secret_store
+
+    if not delivery.sealed_recipient:
+        raise secret_store.SecretStoreError(UNSEALABLE)
+    recipient = secret_store.open_sealed(_seal_context(delivery), delivery.sealed_recipient).get('recipient', '')
+    if not recipient:
+        raise secret_store.SecretStoreError(UNSEALABLE)
+    return recipient
+
+
+def reseal_all() -> int:
+    """After a root-key rotation: seal every stored recipient again with the current key."""
+    from .integrations import secret_store
+    from .models import FiscalDocumentMailDelivery as Delivery
+
+    count = 0
+    with transaction.atomic():
+        for row in Delivery.objects.select_for_update().exclude(sealed_recipient='').order_by('pk'):
+            row.sealed_recipient = secret_store.seal(_seal_context(row), {'recipient': open_recipient(row)})
+            row.save(update_fields=['sealed_recipient', 'updated_at'])
+            count += 1
+    return count
 
 
 # ---------------------------------------------------------------------------
@@ -168,56 +241,83 @@ def _settled_q(*, since=None) -> Q:
     return Q(environment=FiscalEnvironment.PRODUCTION, document_type__in=COPY_TYPES) & (by_cdr | by_summary)
 
 
-def _create_rows(document_ids) -> None:
-    """A PENDING `copy` row for each of these documents that is settled and whose company has an address."""
-    from .models import FiscalDocument, FiscalDocumentMailDelivery as Delivery
+def _void_settled_q(*, since=None) -> Q:
+    from .models import FiscalEnvironment, FiscalVoidStatus
 
-    documents = list(FiscalDocument.objects.filter(_settled_q(), pk__in=list(document_ids))
-                     .distinct().select_related('company').only('pk', 'company'))
-    addresses = {}
+    q = Q(environment=FiscalEnvironment.PRODUCTION,
+          status__in=(FiscalVoidStatus.ACCEPTED, FiscalVoidStatus.ACCEPTED_WITH_OBSERVATION))
+    if since is not None:
+        q &= Q(updated_at__gte=since)       # terminal once accepted: its last change is when it was
+    return q
+
+
+def _rows_for(targets, field: str) -> list:
+    """Sealed `copy` rows for `targets` (documents or voids) whose company has an address."""
+    from .models import FiscalDocumentMailDelivery as Delivery
+
+    addresses: dict[int, str] = {}
     rows = []
-    for document in documents:
-        if document.company_id not in addresses:
-            addresses[document.company_id] = bool(copy_address(document.company))
-        if addresses[document.company_id]:
-            rows.append(Delivery(company_id=document.company_id, document_id=document.pk, kind=Delivery.Kind.COPY))
+    for target in targets:
+        if target.company_id not in addresses:
+            addresses[target.company_id] = copy_address(target.company)
+        address = addresses[target.company_id]
+        if address:
+            rows.append(_new_row(company_id=target.company_id, address=address, kind=Delivery.Kind.COPY,
+                                 **{f'{field}_id': target.pk}))
+    return rows
+
+
+def _create_rows(document_ids=(), void_ids=()) -> None:
+    """A PENDING (sealed) `copy` row for each settled target whose company has an address."""
+    from .models import FiscalDocument, FiscalDocumentMailDelivery as Delivery, FiscalVoidCommunication
+
+    rows = []
+    if document_ids:
+        rows += _rows_for(FiscalDocument.objects.filter(_settled_q(), pk__in=list(document_ids))
+                          .distinct().select_related('company').only('pk', 'company'), 'document')
+    if void_ids:
+        rows += _rows_for(FiscalVoidCommunication.objects.filter(_void_settled_q(), pk__in=list(void_ids))
+                          .select_related('company').only('pk', 'company'), 'void_communication')
     if rows:
-        # The partial UNIQUE (document, kind='copy') turns a second acceptance into nothing.
+        # The partial UNIQUEs (one automatic copy per document / per void) turn a second settle into nothing.
         Delivery.objects.bulk_create(rows, ignore_conflicts=True)
 
 
-def enqueue(document_ids, *, send: bool) -> None:
+def enqueue(document_ids=(), *, send: bool, void_ids=()) -> None:
     """
-    Queue the copy of these documents INSIDE the transaction that settles them. NEVER raises.
+    Queue the copy of these targets INSIDE the transaction that settles them. NEVER raises.
 
     The rows are written in a savepoint of their own: a database error here rolls back the savepoint, never
-    the settling transaction, and is only logged (the catch-up of `send_fiscal_copies` finds the document
+    the settling transaction, and is only logged (the catch-up of `send_fiscal_copies` finds the target
     later). With `send`, ONE attempt per row runs after the commit, outside any transaction; without it (a
     daily summary of up to 500 boletas), nothing is drawn or sent inside the request: the command sends them.
     """
     ids = [pk for pk in document_ids if pk]
-    if not ids:
+    voids = [pk for pk in void_ids if pk]
+    if not ids and not voids:
         return
     try:
         with transaction.atomic():
-            _create_rows(ids)
+            _create_rows(ids, voids)
     except Exception as exc:  # noqa: BLE001 — the copy never breaks the fiscal flow
-        logger.error('The fiscal copy could not be queued for %d document(s) (%s)', len(ids), type(exc).__name__)
+        logger.error('The fiscal copy could not be queued for %d target(s) (%s)', len(ids) + len(voids),
+                     type(exc).__name__)
         return
     if send:
         try:
-            transaction.on_commit(lambda: _send_after_commit(ids), robust=True)
+            transaction.on_commit(lambda: _send_after_commit(ids, voids), robust=True)
         except Exception as exc:  # noqa: BLE001
             logger.error('The fiscal copy could not be scheduled (%s)', type(exc).__name__)
 
 
-def _send_after_commit(document_ids) -> None:
-    """One attempt for each document's PENDING automatic copy. Whatever happens stays here."""
+def _send_after_commit(document_ids, void_ids=()) -> None:
+    """One attempt for each target's PENDING automatic copy. Whatever happens stays here."""
     from .models import FiscalDocumentMailDelivery as Delivery
 
     try:
         pending = list(Delivery.objects.filter(
-            document_id__in=document_ids, kind=Delivery.Kind.COPY, status=Delivery.Status.PENDING,
+            Q(document_id__in=list(document_ids)) | Q(void_communication_id__in=list(void_ids)),
+            kind=Delivery.Kind.COPY, status=Delivery.Status.PENDING,
         ).values_list('pk', flat=True))
     except Exception as exc:  # noqa: BLE001
         logger.error('The fiscal copies could not be read after the commit (%s)', type(exc).__name__)
@@ -229,17 +329,27 @@ def _send_after_commit(document_ids) -> None:
             logger.error('Fiscal copy %s: the attempt after the commit failed (%s)', pk, type(exc).__name__)
 
 
-def send_manual_copy(document, *, actor):
-    """A copy asked for by a person: always a new row, one attempt. `FiscalCopyUnavailable` when it cannot go."""
+def send_manual_copy(*, actor, document=None, void=None):
+    """
+    A copy asked for by a person: a new row (recipient sealed now, from the current setting), one attempt.
+    `FiscalCopyUnavailable` when it cannot go.
+    """
     from .models import FiscalDocumentMailDelivery as Delivery
 
-    if settlement(document) is None:
+    target = document if document is not None else void
+    if document is not None and settlement(document) is None:
         raise FiscalCopyUnavailable(NOT_SETTLED)
-    if not copy_address(document.company):
+    if void is not None and not void_settled(void):
+        raise FiscalCopyUnavailable(VOID_NOT_SETTLED)
+    address = copy_address(target.company)
+    if not address:
         raise FiscalCopyUnavailable(NO_ADDRESS)
-    delivery = Delivery.objects.create(
-        company=document.company, document=document, kind=Delivery.Kind.COPY_MANUAL, requested_by=actor)
-    return attempt(delivery.pk)
+    row = _new_row(company_id=target.company_id, address=address, kind=Delivery.Kind.COPY_MANUAL,
+                   requested_by=actor, document=document, void_communication=void)
+    if not row.sealed_recipient:
+        raise FiscalCopyUnavailable(NO_ROOT_KEY)
+    row.save()
+    return attempt(row.pk)
 
 
 def _claim_is_free(now) -> Q:
@@ -264,7 +374,7 @@ def due_for_retry(*, company=None):
 
 def catch_up_since(settings_row, since=None):
     """
-    From when the catch-up looks for settled documents without a copy, for one company.
+    From when the catch-up looks for settled targets without a copy, for one company.
 
     The later of: `since` (default: `DEFAULT_CATCH_UP_DAYS` days ago) and the moment the address was set in
     the settings screen (`fiscal_copy_email_set_at`). Configuring an address today never mails the years
@@ -275,31 +385,41 @@ def catch_up_since(settings_row, since=None):
     return max(floor, set_at) if set_at is not None else floor
 
 
-def missing_copies(*, company=None, since=None) -> list[int]:
-    """Settled documents (inside each company's catch-up window) of companies with an address, and no `copy` row."""
-    from .models import CompanySettings, FiscalDocument, FiscalDocumentMailDelivery as Delivery
+def missing_copies(*, company=None, since=None) -> dict:
+    """
+    `{'documents': [...], 'voids': [...]}`: settled targets inside each company's catch-up window, of
+    companies with an address, that have no `copy` row at all.
+    """
+    from .models import CompanySettings, FiscalDocument, FiscalDocumentMailDelivery as Delivery, FiscalVoidCommunication
 
     rows = CompanySettings.objects.exclude(fiscal_copy_email='').select_related('company')
     if company is not None:
         rows = rows.filter(company=company)
-    found: list[int] = []
+    found = {'documents': [], 'voids': []}
     for row in rows:
         if not copy_address(row.company):
             continue
-        has_copy = Delivery.objects.filter(document_id=OuterRef('pk'), kind=Delivery.Kind.COPY)
-        found += list(
-            FiscalDocument.objects.filter(_settled_q(since=catch_up_since(row, since)), company=row.company)
-            .exclude(Exists(has_copy)).distinct().order_by('pk').values_list('pk', flat=True))
+        start = catch_up_since(row, since)
+        copied = Delivery.objects.filter(document_id=OuterRef('pk'), kind=Delivery.Kind.COPY)
+        found['documents'] += list(
+            FiscalDocument.objects.filter(_settled_q(since=start), company=row.company)
+            .exclude(Exists(copied)).distinct().order_by('pk').values_list('pk', flat=True))
+        voided = Delivery.objects.filter(void_communication_id=OuterRef('pk'), kind=Delivery.Kind.COPY)
+        found['voids'] += list(
+            FiscalVoidCommunication.objects.filter(_void_settled_q(since=start), company=row.company)
+            .exclude(Exists(voided)).order_by('pk').values_list('pk', flat=True))
     return found
 
 
-def create_missing(document_ids) -> list[int]:
-    """The `copy` rows of these documents (created if missing), as ids of rows still to send."""
+def create_missing(missing: dict) -> list[int]:
+    """The `copy` rows of these targets (created if missing), as ids of rows still to send."""
     from .models import FiscalDocumentMailDelivery as Delivery
 
-    _create_rows(document_ids)
+    documents, voids = list(missing.get('documents') or []), list(missing.get('voids') or [])
+    _create_rows(documents, voids)
     return list(Delivery.objects.filter(
-        document_id__in=list(document_ids), kind=Delivery.Kind.COPY, status=Delivery.Status.PENDING,
+        Q(document_id__in=documents) | Q(void_communication_id__in=voids),
+        kind=Delivery.Kind.COPY, status=Delivery.Status.PENDING,
     ).order_by('pk').values_list('pk', flat=True))
 
 
@@ -326,6 +446,7 @@ def attempt(delivery_pk):
     written by another UPDATE, which releases the claim. Returns the row as it was left, or None when another
     process holds it (or it is already sent or skipped).
     """
+    from .integrations import secret_store
     from .models import FiscalDocumentMailDelivery as Delivery
 
     now = timezone.now()
@@ -335,25 +456,41 @@ def attempt(delivery_pk):
     if not claimed:
         return None
 
-    delivery = Delivery.objects.select_related('document', 'document__company').get(pk=delivery_pk)
-    document = delivery.document
+    delivery = Delivery.objects.select_related(
+        'company', 'document', 'document__company', 'void_communication', 'void_communication__company',
+    ).get(pk=delivery_pk)
+    target = delivery.document or delivery.void_communication
     result = {'claimed_at': None}
-    # The address is ALWAYS the document's own company's: the row's company is the same by construction.
-    settled = settlement(document) if delivery.company_id == document.company_id else None
-    address = copy_address(document.company) if settled is not None else ''
-    if settled is None or not address:
-        result.update(status=Delivery.Status.SKIPPED,
-                      last_error=(NOT_SETTLED if settled is None else NO_ADDRESS)[:Delivery.MAX_ERROR])
+    # The target's OWN company: the row's company is the same by construction, and checked.
+    if target.company_id != delivery.company_id:
+        skip = NOT_SETTLED
+    elif delivery.document is not None:
+        settled = settlement(delivery.document)
+        skip = '' if settled is not None else NOT_SETTLED
     else:
-        result.update(recipient_masked=mask_email(address), recipient_digest=recipient_digest(address),
-                      attempts=F('attempts') + 1)
+        settled = None
+        skip = '' if void_settled(delivery.void_communication) else VOID_NOT_SETTLED
+    if not skip and not copy_address(target.company):
+        skip = ADDRESS_REMOVED
+    if skip:
+        result.update(status=Delivery.Status.SKIPPED, last_error=skip[:Delivery.MAX_ERROR])
+    else:
+        result['attempts'] = F('attempts') + 1
         try:
-            result['attachments'] = _send(document, settled, address)
-        except Exception as exc:  # noqa: BLE001 — a copy that did not go is a FAILED row, not an error page
-            logger.error('Fiscal document %s: the copy was not sent (%s)', document.pk, _failure(exc))
-            result.update(status=Delivery.Status.FAILED, last_error=_failure(exc))
+            recipient = open_recipient(delivery)
+        except secret_store.SecretStoreError:
+            result.update(status=Delivery.Status.FAILED, last_error=UNSEALABLE[:Delivery.MAX_ERROR])
         else:
-            result.update(status=Delivery.Status.SENT, sent_at=timezone.now(), last_error='')
+            try:
+                if delivery.document is not None:
+                    result['attachments'] = _send_document(delivery.document, settled, recipient)
+                else:
+                    result['attachments'] = _send_void(delivery.void_communication, recipient)
+            except Exception as exc:  # noqa: BLE001 — a copy that did not go is a FAILED row, not an error page
+                logger.error('Fiscal copy %s: not sent (%s)', delivery.pk, _failure(exc))
+                result.update(status=Delivery.Status.FAILED, last_error=_failure(exc))
+            else:
+                result.update(status=Delivery.Status.SENT, sent_at=timezone.now(), last_error='')
     Delivery.objects.filter(pk=delivery_pk).update(**result, updated_at=timezone.now())
     return Delivery.objects.get(pk=delivery_pk)
 
@@ -368,6 +505,10 @@ def _safe_name(name: str) -> str:
 
 def _base_name(document) -> str:
     return f'{document.issuer_tax_id}-{document.document_type}-{document.series}-{document.number}'
+
+
+def _cdr_bytes(owner) -> bytes:
+    return bytes(owner.cdr_raw) if owner.cdr_raw is not None else (owner.cdr_xml or '').encode('utf-8')
 
 
 def _attachments(document, settled) -> tuple[list[tuple[str, bytes, str]], bool]:
@@ -389,7 +530,7 @@ def _attachments(document, settled) -> tuple[list[tuple[str, bytes, str]], bool]
         owner, name = settled.summary, f'R-{document.issuer_tax_id}-{settled.summary.identifier}.XML'
     else:
         owner, name = document, f'R-{base}.XML'
-    cdr = bytes(owner.cdr_raw) if owner.cdr_raw is not None else (owner.cdr_xml or '').encode('utf-8')
+    cdr = _cdr_bytes(owner)
     if cdr:
         files.append((_safe_name(name), cdr, 'application/xml'))
     return files, pdf_missing
@@ -403,12 +544,11 @@ def _money(total, currency: str) -> str:
     return f'{currency} {total:,.2f}'
 
 
-def _company_name(document) -> str:
+def _company_name(company, *fallbacks) -> str:
     from .company_settings import company_identity
 
-    name = (company_identity(document.company).name or document.issuer_trade_name
-            or document.issuer_legal_name or '')
-    return ' '.join(name.split())
+    name = company_identity(company).name or next((f for f in fallbacks if f), '')
+    return ' '.join((name or '').split())
 
 
 def _status_phrase(document, settled) -> str:
@@ -423,11 +563,16 @@ def _status_phrase(document, settled) -> str:
     return 'aceptada por SUNAT'
 
 
+def _reason(store: str) -> str:
+    return (f'Recibes este correo porque {store or "la empresa"} configuró esta dirección como correo de '
+            f'copia de sus comprobantes electrónicos.')
+
+
 def _content(document, settled, attachments, pdf_missing) -> dict:
     """Everything the message says, once, for the template and the plain bodies alike."""
     from .mail import format as fmt
 
-    store = _company_name(document)
+    store = _company_name(document.company, document.issuer_trade_name, document.issuer_legal_name)
     phrase = _status_phrase(document, settled)
     short = _SHORT_NAMES[document.document_type]
     full = _FULL_NAMES[document.document_type]
@@ -450,10 +595,48 @@ def _content(document, settled, attachments, pdf_missing) -> dict:
         'files': 'Adjuntos: ' + ', '.join(name for name, _, _ in attachments) + '.',
         'fields': [(k, v) for k, v in fields if v],
         'notice': PDF_MISSING if pdf_missing else '',
-        'reason': (f'Recibes este correo porque {store or "la empresa"} configuró esta dirección como correo de '
-                   f'copia de sus comprobantes electrónicos.'),
+        'reason': _reason(store),
         'preheader': f'Copia interna de la {short.lower()} {document.document_id}. Los archivos van adjuntos.',
     }
+
+
+def _void_message(void) -> tuple[list[tuple[str, bytes, str]], dict]:
+    """The RA's XML and CDR, and what the message says: the voided documents by identifier only."""
+    from .mail import format as fmt
+    from .models import FiscalVoidStatus
+
+    lines = list(void.lines.filter(superseded=False).select_related('document').order_by('line_id'))
+    first = lines[0].document if lines else None
+    ruc = first.issuer_tax_id if first is not None else (void.company.tax_id or '')
+    files = [(_safe_name(f'{ruc}-{void.identifier}.XML'), (void.signed_xml or '').encode('utf-8'), 'application/xml')]
+    cdr = _cdr_bytes(void)
+    if cdr:
+        files.append((_safe_name(f'R-{ruc}-{void.identifier}.XML'), cdr, 'application/xml'))
+    phrase = 'aceptada por SUNAT' + (
+        ' con observaciones' if void.status == FiscalVoidStatus.ACCEPTED_WITH_OBSERVATION else '')
+    store = _company_name(void.company, *(
+        (first.issuer_trade_name, first.issuer_legal_name) if first is not None else ()))
+    voided = ', '.join(line.document.document_id for line in lines)
+    fields = [
+        ('Tipo', 'Comunicación de baja'),
+        ('Identificador', void.identifier),
+        ('Fecha de los comprobantes', fmt.date(void.reference_date)),
+        ('Fecha de generación', fmt.date(void.issue_date)),
+        ('Comprobantes dados de baja', voided),
+        ('Estado', phrase[:1].upper() + phrase[1:]),
+    ]
+    content = {
+        'store': store,
+        'subject': (f'[{store}] ' if store else '') + f'Comunicación de baja {void.identifier} {phrase}',
+        'title': f'Comunicación de baja {void.identifier}',
+        'intro': f'Copia interna de la comunicación de baja {void.identifier} {phrase}. Da de baja: {voided}.',
+        'files': 'Adjuntos: ' + ', '.join(name for name, _, _ in files) + '.',
+        'fields': [(k, v) for k, v in fields if v],
+        'notice': '',
+        'reason': _reason(store),
+        'preheader': f'Copia interna de la comunicación de baja {void.identifier}. Los archivos van adjuntos.',
+    }
+    return files, content
 
 
 def _plain_bodies(content: dict) -> tuple[str, str]:
@@ -480,27 +663,23 @@ def _plain_bodies(content: dict) -> tuple[str, str]:
     return '\n'.join(lines), html_body
 
 
-def _bodies(document, content: dict) -> tuple[str, str, str]:
+def _bodies(company, content: dict) -> tuple[str, str, str]:
     """(subject, text, html): the company's template when it has one, else the plain bodies."""
     from . import mail
 
-    company = document.company
     try:
         if mail.available(company):
             rendered = mail.render('fiscal_copy', mail.builders.fiscal_copy(content), company=company)
             return rendered.subject, rendered.text, rendered.html
     except Exception as exc:  # noqa: BLE001
-        logger.error('Fiscal document %s: the e-mail template could not be filled (%s); sending the plain copy',
-                     document.pk, type(exc).__name__)
+        logger.error('Company %s: the e-mail template could not be filled (%s); sending the plain copy',
+                     getattr(company, 'pk', None), type(exc).__name__)
     text, html_body = _plain_bodies(content)
     return content['subject'], text, html_body
 
 
-def _send(document, settled, address: str) -> list[str]:
-    """Build and send one copy. Raises on any failure; returns the attachment names that went."""
-    attachments, pdf_missing = _attachments(document, settled)
-    content = _content(document, settled, attachments, pdf_missing)
-    subject, text_body, html_body = _bodies(document, content)
+def _deliver(company, content: dict, attachments, address: str) -> list[str]:
+    subject, text_body, html_body = _bodies(company, content)
     message = EmailMultiAlternatives(
         subject=' '.join(subject.split()), body=text_body, from_email=settings.DEFAULT_FROM_EMAIL, to=[address])
     message.attach_alternative(html_body, 'text/html')
@@ -509,3 +688,15 @@ def _send(document, settled, address: str) -> list[str]:
     if not message.send(fail_silently=False):
         raise RuntimeError('the mail backend reported nothing sent')
     return [name for name, _, _ in attachments]
+
+
+def _send_document(document, settled, address: str) -> list[str]:
+    """Build and send one document's copy. Raises on any failure; returns the attachment names that went."""
+    attachments, pdf_missing = _attachments(document, settled)
+    return _deliver(document.company, _content(document, settled, attachments, pdf_missing), attachments, address)
+
+
+def _send_void(void, address: str) -> list[str]:
+    """Build and send one void communication's copy (no PDF). Raises on any failure."""
+    attachments, content = _void_message(void)
+    return _deliver(void.company, content, attachments, address)

@@ -655,6 +655,12 @@ def _apply_void_cdr(void: FiscalVoidCommunication, cdr) -> VoidPollResult:
             # para poder intentarlo en otra. NO se da por dado de baja nada, y NO se
             # borra la intención: la fila queda, marcada como superada.
             fresh.lines.update(superseded=True)
+        elif fresh.is_accepted:
+            # FISCAL-MAIL-COPY: la copia interna de la baja aceptada. La fila se escribe aquí (savepoint
+            # propio, nunca rompe esta transacción); el envío, un intento, sale después del commit.
+            from .fiscal_mail_copy import enqueue as enqueue_fiscal_copy
+
+            enqueue_fiscal_copy(send=True, void_ids=[fresh.pk])
 
     return VoidPollResult(fresh, 'reconciled', sunat_code=cdr.response_code,
                           safe_message=cdr.safe_message)

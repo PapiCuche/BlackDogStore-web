@@ -23,7 +23,8 @@ from .staff_views import (
     AdminStaffListView, AdminStaffMembershipView, StaffInvitationAcceptView,
 )
 from .fiscal_views import (
-    AdminFiscalDocumentCdrView, AdminFiscalDocumentCreditNoteView, AdminFiscalDocumentSendCopyView,
+    AdminFiscalCopiesView, AdminFiscalDocumentCdrView, AdminFiscalDocumentCreditNoteView,
+    AdminFiscalDocumentSendCopyView, AdminFiscalVoidSendCopyView,
     AdminFiscalDocumentDebitNoteView, AdminFiscalDocumentPdfView,
     AdminFiscalDocumentReconcileView, AdminFiscalDocumentSubmitView,
     AdminFiscalDocumentXmlView, AdminOrderFiscalDocumentView, AdminOrderFiscalIssueContextView,
@@ -530,6 +531,9 @@ urlpatterns = [
     path('admin/fiscal-documents/<int:pk>/pdf/', AdminFiscalDocumentPdfView.as_view(), name='admin-fiscal-document-pdf'),
     path('admin/fiscal-documents/<int:pk>/send-copy/', AdminFiscalDocumentSendCopyView.as_view(),
          name='admin-fiscal-document-send-copy'),
+    path('admin/fiscal-void-communications/<int:pk>/send-copy/', AdminFiscalVoidSendCopyView.as_view(),
+         name='admin-fiscal-void-send-copy'),
+    path('admin/fiscal-copies/', AdminFiscalCopiesView.as_view(), name='admin-fiscal-copies'),
     path('admin/orders/<int:pk>/sales-note/pdf/', AdminOrderSalesNotePdfView.as_view(), name='admin-order-sales-note-pdf'),
     # SALES-NOTE-CONTROL-01 — issued notes: list, detail, the master's void, internal remarks.
     path('admin/sales-notes/', AdminSalesNoteListView.as_view(), name='admin-sales-notes'),

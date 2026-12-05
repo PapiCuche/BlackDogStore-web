@@ -3,7 +3,8 @@ FISCAL-MAIL-COPY — the internal copy of each settled electronic document, by e
 
 Schema, additive: the columns `store_companysettings.fiscal_copy_email` (empty by default, with a database default so
 the previous release can still insert settings rows) and `fiscal_copy_email_set_at` (nullable), and the table `store_fiscaldocumentmaildelivery` (the outbox of
-copies: masked recipient and keyed digest, never the address). No data.
+copies of settled documents and accepted void communications: the recipient sealed with the secret store, its mask
+and keyed digest — never the address in clear). No data.
 
 DEPENDS ON 0202 (`0202_fiscal_administrative_review`), so the store graph keeps ONE leaf: this node.
 
@@ -17,6 +18,8 @@ tickets (second to last), 0201's SUNAT credentials, 0200's discarded CDRs, 0202'
 node's own copies; only then is anything undone. In production, run with
 `PGOPTIONS='-c lock_timeout=5s -c statement_timeout=30s'`.
 """
+
+import uuid
 
 import django.db.models.deletion
 from django.conf import settings
@@ -118,6 +121,8 @@ class Migration(migrations.Migration):
                 ('status', models.CharField(choices=[('pending', 'Pendiente'), ('sent', 'Enviada'), ('failed', 'Fallida'), ('skipped', 'Omitida')], db_index=True, default='pending', max_length=16)),
                 ('recipient_masked', models.CharField(blank=True, max_length=254)),
                 ('recipient_digest', models.CharField(blank=True, max_length=64)),
+                ('sealed_recipient', models.TextField(blank=True, editable=False)),
+                ('seal_id', models.UUIDField(default=uuid.uuid4, editable=False)),
                 ('attachments', models.JSONField(blank=True, default=list)),
                 ('attempts', models.PositiveSmallIntegerField(default=0)),
                 ('claimed_at', models.DateTimeField(blank=True, null=True)),
@@ -126,7 +131,8 @@ class Migration(migrations.Migration):
                 ('created_at', models.DateTimeField(auto_now_add=True)),
                 ('updated_at', models.DateTimeField(auto_now=True)),
                 ('company', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='+', to='store.company')),
-                ('document', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='mail_deliveries', to='store.fiscaldocument')),
+                ('document', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.CASCADE, related_name='mail_deliveries', to='store.fiscaldocument')),
+                ('void_communication', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.CASCADE, related_name='mail_deliveries', to='store.fiscalvoidcommunication')),
                 ('requested_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL)),
             ],
             options={
@@ -134,7 +140,7 @@ class Migration(migrations.Migration):
                 'verbose_name_plural': 'Copias de comprobantes por correo',
                 'ordering': ['-pk'],
                 'indexes': [models.Index(fields=['company', 'status'], name='store_fisca_company_ac7cc2_idx')],
-                'constraints': [models.UniqueConstraint(condition=models.Q(('kind', 'copy')), fields=('document',), name='fiscal_mail_one_automatic_copy_per_document')],
+                'constraints': [models.UniqueConstraint(condition=models.Q(('kind', 'copy')), fields=('document',), name='fiscal_mail_one_automatic_copy_per_document'), models.UniqueConstraint(condition=models.Q(('kind', 'copy')), fields=('void_communication',), name='fiscal_mail_one_automatic_copy_per_void'), models.CheckConstraint(condition=models.Q(models.Q(('document__isnull', False), ('void_communication__isnull', True)), models.Q(('document__isnull', True), ('void_communication__isnull', False)), _connector='OR'), name='fiscal_mail_one_target')],
             },
         ),
         # On reverse these run first, bottom to top: quote tickets, trade-in tickets, 0201's credentials, 0200's

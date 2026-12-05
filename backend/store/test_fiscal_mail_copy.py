@@ -16,11 +16,14 @@ What is pinned here:
   · the settings API validates the address and the public config never shows it.
 """
 import smtplib
+from pathlib import Path
 from datetime import timedelta
 from decimal import Decimal
 from io import StringIO
 from unittest.mock import patch
 
+from cryptography.fernet import Fernet
+from django.conf import settings
 from django.core import mail
 from django.core.cache import cache
 from django.core.management import call_command
@@ -44,9 +47,13 @@ COPY_A = 'archivo.comprobantes@empresa-a.test'
 COPY_B = 'contabilidad@empresa-b.test'
 CUSTOMER_RUC = '20000000001'
 
+#: The secret store seals the recipient of each copy (owner, 2026-12-05). A key of the test run's own.
+TEST_ROOT_KEY = Fernet.generate_key().decode()
+
 _MAIL = override_settings(
     EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend',
     DEFAULT_FROM_EMAIL='noreply@tienda.test',
+    APP_CONFIG_ENCRYPTION_KEY=TEST_ROOT_KEY,
 )
 
 
@@ -403,7 +410,9 @@ class RetryCommandTest(Base):
         _set_copy(self.company, '')
         call_command('send_fiscal_copies', stdout=StringIO())
         self.assertEqual(mail.outbox, [])
-        self.assertEqual(FiscalDocumentMailDelivery.objects.get().status, 'skipped')
+        delivery = FiscalDocumentMailDelivery.objects.get()
+        self.assertEqual(delivery.status, 'skipped')
+        self.assertIn('correo de copia retirado', delivery.last_error)
 
 
 class QueuedInsideTheSettlingTransactionTest(Base):
@@ -718,3 +727,298 @@ class AfterTheCommitTest(TransactionTestCase):
         self.assertEqual((delivery.status, delivery.attempts), ('failed', 1))
         self.assertIsNone(delivery.claimed_at)
 
+
+
+# ---------------------------------------------------------------------------
+# Owner, 2026-12-05: recipient sealed per document, voids, CDR-later, panel, worker prepared
+# ---------------------------------------------------------------------------
+
+class SealedRecipientTest(Base):
+    def test_the_recipient_is_sealed_on_settle_and_never_in_clear(self):
+        from store import fiscal_mail_copy
+
+        submit_fiscal_document(self.signed(), _FakeProvider(_accepted()))
+        delivery = FiscalDocumentMailDelivery.objects.get()
+        self.assertTrue(delivery.sealed_recipient)
+        self.assertNotIn(COPY_A, delivery.sealed_recipient)
+        self.assertEqual(fiscal_mail_copy.open_recipient(delivery), COPY_A)
+        self.assertEqual(delivery.recipient_masked, 'ar***@empresa-a.test')
+
+    def test_a_sealed_recipient_does_not_open_on_another_row(self):
+        from store import fiscal_mail_copy
+        from store.integrations.secret_store import SecretStoreError
+
+        first = submit_fiscal_document(self.signed(), _FakeProvider(_accepted()))
+        second = submit_fiscal_document(self.signed(), _FakeProvider(_accepted()))
+        a = FiscalDocumentMailDelivery.objects.get(document=first)
+        b = FiscalDocumentMailDelivery.objects.get(document=second)
+        b.sealed_recipient = a.sealed_recipient
+        with self.assertRaises(SecretStoreError):
+            fiscal_mail_copy.open_recipient(b)
+
+    def test_a_retry_goes_to_the_recipient_of_the_settle_not_to_the_current_setting(self):
+        with patch('django.core.mail.backends.locmem.EmailBackend.send_messages',
+                   side_effect=smtplib.SMTPServerDisconnected('down')):
+            self.accept(self.signed())
+        _set_copy(self.company, 'otra.direccion@empresa-a.test')
+        call_command('send_fiscal_copies', stdout=StringIO())
+        self.assertEqual([m.recipients() for m in mail.outbox], [[COPY_A]])
+
+    def test_without_a_root_key_the_row_says_so_and_the_fiscal_flow_goes_on(self):
+        with override_settings(APP_CONFIG_ENCRYPTION_KEY='', DEBUG=False):
+            document = self.accept(self.signed())
+        self.assertEqual(document.status, FiscalDocumentStatus.ACCEPTED)
+        delivery = FiscalDocumentMailDelivery.objects.get()
+        self.assertEqual(delivery.status, 'failed')
+        self.assertIn('clave raíz', delivery.last_error)
+        self.assertEqual(mail.outbox, [])
+        call_command('send_fiscal_copies', stdout=StringIO())
+        self.assertEqual(mail.outbox, [])
+
+
+class SettingChangeAuditTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.manager, _ = _p2d_member(self.company, 'audit_manager', ('company.view', 'company.manage'))
+
+    def test_every_change_is_audited_with_both_addresses_masked(self):
+        from store.order_document_copy import recipient_digest
+
+        api = APIClient()
+        api.force_authenticate(self.manager)
+        api.patch('/api/admin/company-settings/', {'fiscal_copy_email': 'nuevo@empresa-a.test'}, format='json')
+        api.patch('/api/admin/company-settings/', {'fiscal_copy_email': ''}, format='json')
+        api.patch('/api/admin/company-settings/', {'phone': '+51 999'}, format='json')
+
+        logs = list(AdminAuditLog.objects.filter(action='fiscal_copy_email_changed').order_by('pk'))
+        self.assertEqual(len(logs), 2)
+        first, second = logs
+        self.assertEqual(first.actor, self.manager)
+        self.assertEqual(first.company, self.company)
+        self.assertEqual(first.metadata['old_masked'], 'ar***@empresa-a.test')
+        self.assertEqual(first.metadata['old_digest'], recipient_digest(COPY_A))
+        self.assertEqual(first.metadata['new_masked'], 'nu***@empresa-a.test')
+        self.assertEqual(first.metadata['new_digest'], recipient_digest('nuevo@empresa-a.test'))
+        self.assertEqual((second.metadata['new_masked'], second.metadata['new_digest']), ('', ''))
+        for log in logs:
+            self.assertNotIn(COPY_A, str(log.metadata))
+            self.assertNotIn('nuevo@empresa-a.test', str(log.metadata))
+
+
+class VoidCommunicationTest(Base):
+    def void(self, *documents, environment=FiscalEnvironment.PRODUCTION):
+        from store.models import FiscalVoidCommunication, FiscalVoidCommunicationDocument
+
+        today = timezone.localdate()
+        void = FiscalVoidCommunication.objects.create(
+            company=self.company, identifier=f'RA-{today:%Y%m%d}-1', correlativo=1, reference_date=today,
+            issue_date=today, environment=environment, status='submitted', signed_xml='<VoidedDocuments/>',
+            ticket='1700000000009')
+        for line_id, document in enumerate(documents, 1):
+            FiscalVoidCommunicationDocument.objects.create(
+                void_communication=void, document=document, line_id=line_id, void_reason='Error en el RUC')
+        return void
+
+    def accept_void(self, void, *, outcome=ProviderOutcome.ACCEPTED, code='0'):
+        from store.fiscal_void_services import poll_void_communication
+
+        cdr = _build_cdr_xml(reference_id=void.identifier, receiver_ruc=RUC_A, doc_type='', response_code=code,
+                             sign=False)
+
+        class Provider:
+            def get_ticket_status(self, *, ticket):
+                return TicketStatusResult(status=TicketStatus.COMPLETED, status_code='0', cdr=ProviderResult(
+                    outcome=outcome, response_code=code, safe_message='La Comunicacion de baja ha sido aceptada',
+                    cdr_xml=cdr))
+
+        with self.captureOnCommitCallbacks(execute=True):
+            return poll_void_communication(void, Provider())
+
+    def test_an_accepted_void_goes_once_with_its_xml_and_cdr(self):
+        invoice = self.accept(self.signed())
+        mail.outbox = []
+        void = self.void(invoice)
+        self.accept_void(void)
+
+        self.assertEqual(len(mail.outbox), 1)
+        message = mail.outbox[0]
+        self.assertEqual(message.recipients(), [COPY_A])
+        self.assertEqual(message.subject,
+                         f'[Tienda Fiscal A] Comunicación de baja {void.identifier} aceptada por SUNAT')
+        self.assertIn(f'comunicación de baja {void.identifier} aceptada por SUNAT', message.body)
+        self.assertIn(invoice.document_id, message.body)
+        self.assertEqual(self.names(message), [f'{RUC_A}-{void.identifier}.XML', f'R-{RUC_A}-{void.identifier}.XML'])
+        self.assertNotIn(CUSTOMER_RUC, message.body)
+        delivery = FiscalDocumentMailDelivery.objects.get(void_communication=void)
+        self.assertEqual((delivery.kind, delivery.status, delivery.document_id), ('copy', 'sent', None))
+
+        self.accept_void(void)
+        call_command('send_fiscal_copies', stdout=StringIO())
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_a_rejected_or_beta_void_sends_nothing(self):
+        invoice = self.accept(self.signed())
+        mail.outbox = []
+        self.accept_void(self.void(invoice), outcome=ProviderOutcome.REJECTED, code='2324')
+        self.assertEqual(mail.outbox, [])
+        self.assertFalse(FiscalDocumentMailDelivery.objects.filter(void_communication__isnull=False).exists())
+
+    def test_a_failed_void_copy_is_listed_and_resent_by_hand(self):
+        manager, _ = _p2d_member(self.company, 'void_manager', ('company.view', 'company.manage'))
+        invoice = self.accept(self.signed())
+        void = self.void(invoice)
+        with patch('django.core.mail.backends.locmem.EmailBackend.send_messages',
+                   side_effect=smtplib.SMTPServerDisconnected('down')):
+            self.accept_void(void)
+        mail.outbox = []
+        api = APIClient()
+        api.force_authenticate(manager)
+        rows = api.get('/api/admin/fiscal-copies/').json()['rows']
+        self.assertEqual([(r['target_type'], r['target_label'], r['status']) for r in rows],
+                         [('void', void.identifier, 'failed')])
+        response = api.post(rows[0]['resend_url'].replace('/admin/', '/api/admin/', 1), {}, format='json')
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(FiscalDocumentMailDelivery.objects.get(kind='copy_manual').void_communication, void)
+        log = AdminAuditLog.objects.get(action='fiscal_document_copy_sent')
+        self.assertEqual(log.metadata['void_communication'], void.identifier)
+        self.assertNotIn(COPY_A, str(log.metadata))
+
+    def test_the_catch_up_finds_an_accepted_void_without_a_row(self):
+        invoice = self.accept(self.signed())
+        void = self.void(invoice)
+        self.accept_void(void)
+        FiscalDocumentMailDelivery.objects.filter(void_communication=void).delete()
+        mail.outbox = []
+        call_command('send_fiscal_copies', stdout=StringIO())
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn(void.identifier, mail.outbox[0].subject)
+
+
+class OnlyAtASettledStateTest(Base):
+    """No copy is ever sent before SUNAT settled the document: there is no «sent before the CDR» case."""
+
+    def test_a_signed_submitted_or_uncertain_document_produces_no_copy(self):
+        from store import fiscal_mail_copy
+
+        for status in (FiscalDocumentStatus.SIGNED, FiscalDocumentStatus.SUBMITTED,
+                       FiscalDocumentStatus.SUBMISSION_UNKNOWN, FiscalDocumentStatus.SUBMISSION_ERROR,
+                       FiscalDocumentStatus.REJECTED):
+            with self.subTest(status=status):
+                document = self.signed()
+                FiscalDocument.objects.filter(pk=document.pk).update(status=status)
+                with self.captureOnCommitCallbacks(execute=True):
+                    fiscal_mail_copy.enqueue([document.pk], send=True)
+        call_command('send_fiscal_copies', stdout=StringIO())
+        self.assertFalse(FiscalDocumentMailDelivery.objects.exists())
+        self.assertEqual(mail.outbox, [])
+
+    def test_a_boleta_in_a_summary_not_yet_accepted_produces_no_copy(self):
+        self.summary(self.signed(receipt='boleta'))
+        call_command('send_fiscal_copies', stdout=StringIO())
+        self.assertFalse(FiscalDocumentMailDelivery.objects.exists())
+
+
+class PanelApiTest(Base):
+    URL = '/api/admin/fiscal-copies/'
+
+    def setUp(self):
+        super().setUp()
+        self.manager, _ = _p2d_member(self.company, 'panel_manager', ('company.view', 'company.manage'))
+        self.reader, _ = _p2d_member(self.company, 'panel_reader', ('company.view',))
+        self.stranger, _ = _p2d_member(self.company, 'panel_stranger', ('sales.orders.view',))
+        self.sent = self.accept(self.signed())
+        with patch('django.core.mail.backends.locmem.EmailBackend.send_messages',
+                   side_effect=smtplib.SMTPServerDisconnected('down')):
+            self.failed = self.accept(self.signed())
+        self.pending = submit_fiscal_document(self.signed(), _FakeProvider(_accepted()))
+        _set_copy(self.other, COPY_B)
+        self.accept(self.signed(self.other))
+
+    def get(self, user):
+        api = APIClient()
+        api.force_authenticate(user)
+        return api.get(self.URL)
+
+    def test_a_manager_sees_the_address_the_counts_and_what_to_resend(self):
+        response = self.get(self.manager)
+        self.assertEqual(response.status_code, 200, response.content)
+        body = response.json()
+        self.assertEqual(body['address'], COPY_A)
+        self.assertTrue(body['can_resend'])
+        self.assertEqual(body['counts'], {'sent_today': 1, 'pending': 1, 'failed': 1})
+        self.assertEqual(body['last_sent']['target_label'], self.sent.document_id)
+        self.assertTrue(body['last_sent']['sent_at'])
+        rows = body['rows']
+        self.assertEqual({row['target_label'] for row in rows}, {self.failed.document_id, self.pending.document_id})
+        for row in rows:
+            self.assertEqual(row['target_type'], 'document')
+            self.assertIn(row['status'], ('failed', 'pending'))
+            self.assertEqual(row['resend_url'], f'/admin/fiscal-documents/{row["target_id"]}/send-copy/')
+            self.assertNotIn('sealed_recipient', row)
+        self.assertNotIn(COPY_B, str(body))
+        self.assertNotIn('sealed', str(body))
+
+    def test_a_reader_sees_the_address_masked_and_no_resend(self):
+        body = self.get(self.reader).json()
+        self.assertEqual(body['address'], 'ar***@empresa-a.test')
+        self.assertFalse(body['can_resend'])
+        self.assertNotIn(COPY_A, str(body))
+
+    def test_without_company_view_it_is_403(self):
+        self.assertEqual(self.get(self.stranger).status_code, 403)
+
+    def test_another_company_sees_only_its_own(self):
+        manager_b, _ = _p2d_member(self.other, 'panel_manager_b', ('company.view', 'company.manage'))
+        body = self.get(manager_b).json()
+        self.assertEqual(body['address'], COPY_B)
+        self.assertEqual(body['counts'], {'sent_today': 1, 'pending': 0, 'failed': 0})
+        self.assertEqual(body['rows'], [])
+
+
+class WorkerPreparedTest(SimpleTestCase):
+    CRONTAB = Path(settings.BASE_DIR).parent / 'deploy' / 'crontab.example'
+
+    def test_the_crontab_line_is_written_commented_and_asks_for_a_go(self):
+        if not self.CRONTAB.exists():
+            self.skipTest('deploy/ is not part of this checkout')
+        text = self.CRONTAB.read_text(encoding='utf-8')
+        lines = [line for line in text.splitlines() if 'send_fiscal_copies' in line]
+        self.assertTrue(lines)
+        self.assertTrue(all(line.startswith('#') for line in lines), 'nothing is installed: the lines stay commented')
+        worker = next(line for line in lines if 'flock' in line)
+        self.assertRegex(worker, r'^# (\*|\d+-59)/5 ', 'every five minutes')
+        self.assertIn('flock -n -E 75', worker)
+        self.assertIn('timeout', worker.split('backend', 1)[1], 'the timeout runs inside the container')
+        self.assertNotIn('%', worker.lstrip('#'), 'cron reads % as a newline')
+        all_lines = text.splitlines()
+        first = next(i for i, line in enumerate(all_lines) if 'send_fiscal_copies' in line)
+        self.assertIn('requiere GO', '\n'.join(all_lines[max(0, first - 15):first + 1]))
+
+
+class OpsStatusTest(Base):
+    def run_status(self):
+        out = StringIO()
+        try:
+            call_command('ops_status', stdout=out)
+        except SystemExit:
+            pass
+        return out.getvalue()
+
+    def test_quiet_when_nothing_is_late(self):
+        submit_fiscal_document(self.signed(), _FakeProvider(_accepted()))
+        self.assertIn('OK    copias fiscales', self.run_status())
+
+    def test_a_copy_waiting_more_than_thirty_minutes_is_a_warning(self):
+        submit_fiscal_document(self.signed(), _FakeProvider(_accepted()))
+        FiscalDocumentMailDelivery.objects.update(created_at=timezone.now() - timedelta(minutes=31))
+        text = self.run_status()
+        self.assertIn('ATENCIÓN copias fiscales', text)
+        self.assertNotIn(COPY_A, text)
+
+    def test_a_failed_copy_older_than_thirty_minutes_is_a_warning(self):
+        with patch('django.core.mail.backends.locmem.EmailBackend.send_messages',
+                   side_effect=smtplib.SMTPServerDisconnected('down')):
+            self.accept(self.signed())
+        FiscalDocumentMailDelivery.objects.update(created_at=timezone.now() - timedelta(minutes=31))
+        self.assertIn('ATENCIÓN copias fiscales', self.run_status())

@@ -11856,9 +11856,15 @@ class FiscalDocumentMailDelivery(models.Model):
     makes a second acceptance, a reconciliation or a retry unable to send a second copy. A
     resend asked for by a person is a row of its own (`copy_manual`) and may repeat.
 
-    THE ADDRESS IS NOT STORED. It is read from the company's settings each time the copy is
-    sent, so a retry goes where the company says TODAY and never to an address it removed.
-    The row keeps only what an audit needs: the address masked and a keyed digest.
+    THE RECIPIENT IS FIXED PER ROW, SEALED (owner, 2026-12-05). The address configured when the
+    row is written (on settle, or on a manual resend) is sealed with the secret store
+    (`integrations.secret_store`, bound to this row by `seal_id`) in `sealed_recipient`; retries
+    go there, not to whatever is configured later. A company that cleared the setting since
+    gets SKIPPED («correo de copia retirado»). `recipient_masked` and `recipient_digest` are
+    what screens and audits show; the address is never stored in clear.
+
+    THE TARGET is a document (01/03/07/08) or a void communication (RA) accepted by SUNAT —
+    exactly one of the two.
 
     `last_error` says what KIND of failure happened (and an SMTP code), never the server's
     message: a refusal quotes the recipient.
@@ -11877,11 +11883,18 @@ class FiscalDocumentMailDelivery(models.Model):
     MAX_ERROR = 300
 
     company = models.ForeignKey(Company, on_delete=models.PROTECT, related_name='+')
-    document = models.ForeignKey(FiscalDocument, on_delete=models.CASCADE, related_name='mail_deliveries')
+    document = models.ForeignKey(
+        FiscalDocument, null=True, blank=True, on_delete=models.CASCADE, related_name='mail_deliveries')
+    void_communication = models.ForeignKey(
+        FiscalVoidCommunication, null=True, blank=True, on_delete=models.CASCADE, related_name='mail_deliveries')
     kind = models.CharField(max_length=16, choices=Kind.choices, default=Kind.COPY)
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING, db_index=True)
     recipient_masked = models.CharField(max_length=254, blank=True)
     recipient_digest = models.CharField(max_length=64, blank=True)
+    #: The recipient, sealed for THIS row (`fiscal_mail_copy.open_recipient`). Empty only on a row whose
+    #: recipient could not be sealed (no root key): that row is FAILED and never sent.
+    sealed_recipient = models.TextField(blank=True, editable=False)
+    seal_id = models.UUIDField(default=uuid.uuid4, editable=False)
     #: The file names that went, in order. Never their content.
     attachments = models.JSONField(default=list, blank=True)
     attempts = models.PositiveSmallIntegerField(default=0)
@@ -11904,11 +11917,20 @@ class FiscalDocumentMailDelivery(models.Model):
                 fields=['document'], condition=models.Q(kind='copy'),
                 name='fiscal_mail_one_automatic_copy_per_document',
             ),
+            models.UniqueConstraint(
+                fields=['void_communication'], condition=models.Q(kind='copy'),
+                name='fiscal_mail_one_automatic_copy_per_void',
+            ),
+            models.CheckConstraint(
+                condition=(models.Q(document__isnull=False, void_communication__isnull=True)
+                           | models.Q(document__isnull=True, void_communication__isnull=False)),
+                name='fiscal_mail_one_target',
+            ),
         ]
         indexes = [models.Index(fields=['company', 'status'])]
 
     def __str__(self) -> str:
-        return f'{self.kind}:{self.document_id}:{self.status}'
+        return f'{self.kind}:{self.document_id or "RA" + str(self.void_communication_id)}:{self.status}'
 
 
 # ---------------------------------------------------------------------------
