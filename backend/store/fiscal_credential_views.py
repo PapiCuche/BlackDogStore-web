@@ -8,6 +8,8 @@ G6 — Configuración › Credenciales SUNAT: a company's own SOL credentials an
     POST   /api/admin/fiscal-credentials/<environment>/verify/?company=…   local check, no network
     POST   /api/admin/fiscal-credentials/<environment>/activate/?company=… activate (rotates), typed word
     POST   /api/admin/fiscal-credentials/<environment>/revoke/?company=…   revoke, typed word
+    POST   /api/admin/fiscal-credentials/<environment>/import/?company=…   MASTER: copy the installation's
+                                                                          credentials into a DRAFT, typed word
 
 THE COMPANY IS RESOLVED ON THE SERVER: `?company=` only selects among the companies the caller
 may reach (`admin_views._company_context`). Authority is `sales.fiscal.credentials.view` /
@@ -25,6 +27,7 @@ from rest_framework.views import APIView
 from . import fiscal_credentials as svc
 from .admin_views import _company_context
 from .integrations import secret_store
+from .permissions import IsPlatformAdmin
 from .tenancy import has_capability, is_platform_admin
 from .throttles import AdminUsersThrottle
 
@@ -151,13 +154,18 @@ class FiscalCredentialActionView(_Base):
 
     def post(self, request, environment, action):
         environment = self.environment(environment)
-        if action not in ('verify', 'activate', 'revoke'):
+        if action not in ('verify', 'activate', 'revoke', 'import'):
             raise svc.NotFound('Esa acción no existe.')
         company, error = self.company(request, write=True)
         if error is not None:
             return error
         data = self.body(request)
         admin = is_platform_admin(request.user)
+        if action == 'import':
+            # The installation's credentials are the platform's: only the MASTER copies them, and only a draft.
+            return Response(svc.import_from_installation(company, environment, actor=request.user,
+                                                         confirm=data.get('confirm'), platform_admin=admin,
+                                                         request=request))
         if action == 'verify':
             return Response(svc.verify(company, environment, actor=request.user, version=self.version(data),
                                        credential_id=self.credential_id(data), request=request))
@@ -170,3 +178,20 @@ class FiscalCredentialActionView(_Base):
                              credential_id=self.credential_id(data), confirm=data.get('confirm'),
                              platform_admin=admin, request=request)
         return Response(svc.describe_row(revoked))
+
+
+class FiscalOverviewView(_Base):
+    """
+    GET /api/admin/fiscal-overview/?company=<id> — Configuración › Integraciones › SUNAT, one state for one
+    company (`fiscal_overview`). PLATFORM MASTER only, like the console it summarises; reads only.
+    """
+    permission_classes = [permissions.IsAuthenticated, IsPlatformAdmin]
+    http_method_names = ['get', 'options']
+
+    def get(self, request):
+        from .fiscal_overview import overview
+
+        company, error = self.company(request, write=False)
+        if error is not None:
+            return error
+        return Response(overview(company))

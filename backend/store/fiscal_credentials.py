@@ -812,5 +812,267 @@ def installation_source():
              'certificate_password': ''})
 
 
-def import_word(company) -> str:
-    return f'MIGRAR {(getattr(company, "tax_id", "") or "").strip()}'
+def import_word(company, environment=FiscalEnvironment.BETA) -> str:
+    """
+    What has to be typed back to copy the installation's credentials into `company`: `MIGRAR <RUC>` for BETA,
+    `MIGRAR PRODUCCION <RUC>` for PRODUCTION, so a BETA confirmation never opens a production draft.
+    """
+    ruc = (getattr(company, "tax_id", "") or "").strip()
+    if environment == FiscalEnvironment.PRODUCTION:
+        return f'MIGRAR {PRODUCTION_WORD} {ruc}'
+    return f'MIGRAR {ruc}'
+
+
+#: Where an import of the installation's credentials stands for one company and environment.
+IMPORT_UNAVAILABLE = 'unavailable'       # the installation has no credentials to copy
+IMPORT_NOT_OWNER = 'not_owner'           # they are another company's: never copied here
+IMPORT_BLOCKED = 'blocked'               # they exist but cannot serve this environment (see `problems`)
+IMPORT_PENDING = 'pending'               # ready to copy: nothing of this company's holds them yet
+IMPORT_PREPARED = 'prepared'             # a DRAFT of this company already holds exactly them
+IMPORT_ACTIVE = 'active'                 # this company's ACTIVE version already holds exactly them
+IMPORT_OTHER_DRAFT = 'other_draft'       # a different draft is open: discard it first
+IMPORT_OTHER_ACTIVE = 'other_active'     # a different active version: an import never replaces it
+
+IMPORT_LABELS = {
+    IMPORT_UNAVAILABLE: 'La instalación no tiene credenciales SUNAT que copiar.',
+    IMPORT_NOT_OWNER: 'Las credenciales de la instalación son de otro RUC: no se copian a esta empresa.',
+    IMPORT_BLOCKED: 'Las credenciales de la instalación no sirven para este ambiente.',
+    IMPORT_PENDING: 'Pendiente: se pueden copiar a un borrador de esta empresa sin volver a escribirlas.',
+    IMPORT_PREPARED: 'Preparada: un borrador de esta empresa ya tiene exactamente esas credenciales.',
+    IMPORT_ACTIVE: 'Activa: la versión propia activa de esta empresa ya tiene exactamente esas credenciales.',
+    IMPORT_OTHER_DRAFT: 'Hay otro borrador abierto con credenciales distintas: descártalo antes de copiar.',
+    IMPORT_OTHER_ACTIVE: ('La empresa ya tiene una versión propia activa distinta: copiar desde la instalación '
+                          'no la reemplaza. Para cambiarla, prepara un borrador nuevo y actívalo.'),
+}
+
+
+def _normalized(name, value) -> str:
+    value = '' if value is None else str(value)
+    return ''.join(value.split()) if name == 'certificate_p12' else value
+
+
+def _content(secrets: dict):
+    """
+    What a set of credentials MEANS, comparable across encodings: the SOL password, the certificate (DER) and
+    its private key (PKCS#8 DER). A PKCS#12 written twice from the same pair differs byte for byte (its MAC
+    salt is random: the `FISCAL_*` origin packs one on every read), so bytes cannot decide «the same». None
+    when the certificate does not open.
+    """
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+
+    from .fiscal.certificate import signing_material_from_pkcs12
+
+    try:
+        material = signing_material_from_pkcs12(_certificate_bytes(secrets), _certificate_password(secrets))
+        cert = x509.load_pem_x509_certificate(material.cert_pem).public_bytes(serialization.Encoding.DER)
+        key = serialization.load_pem_private_key(material.key_pem, password=None).private_bytes(
+            serialization.Encoding.DER, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    except Exception:  # noqa: BLE001 — unreadable: holds nothing; never the parser's message
+        return None
+    return (hashlib.sha256(str(secrets.get('sol_password') or '').encode()).digest()
+            + hashlib.sha256(cert).digest() + hashlib.sha256(key).digest())
+
+
+def _holds(credential: FiscalCredential | None, sol_user: str, content) -> bool:
+    """Whether `credential` holds exactly `sol_user` and the credentials whose `_content` is `content`."""
+    import hmac
+    from .integrations import secret_store
+
+    if content is None or credential is None or not credential.sealed_secrets or credential.sol_user != sol_user:
+        return False
+    try:
+        mine = _content(_open(credential))
+    except secret_store.SecretStoreError:
+        return False
+    return mine is not None and hmac.compare_digest(mine, content)
+
+
+def _source_problems(company, environment, public: dict, secrets: dict, *, now=None) -> tuple[list[str], dict | None]:
+    """
+    Everything that stops the installation's credentials from serving `company` in `environment`, judged on
+    the credentials themselves before anything is written; and the certificate's public facts (or None).
+    """
+    from cryptography import x509
+
+    from .fiscal.certificate import (
+        CertificateError, is_self_signed_pem, metadata_from_certificate, signing_material_from_pkcs12,
+        subject_values,
+    )
+    from .fiscal_config import _RUC_IN_TEXT
+
+    problems = []
+    ruc = _company_ruc(company)
+    if not ruc:
+        problems.append('La empresa no tiene un RUC válido en su ficha (Configuración › Empresa).')
+    elif (public.get('ruc') or '') != ruc:
+        problems.append('El RUC de las credenciales de la instalación no es el de esta empresa.')
+    if not _SOL_USER.match(public.get('sol_user') or ''):
+        problems.append('Las credenciales de la instalación no tienen un usuario SOL válido.')
+    if not secrets.get('sol_password'):
+        problems.append('Las credenciales de la instalación no tienen la clave SOL.')
+    if not secrets.get('certificate_p12'):
+        problems.append('Las credenciales de la instalación no tienen certificado.')
+        return problems, None
+    try:
+        material = signing_material_from_pkcs12(_certificate_bytes(secrets), _certificate_password(secrets))
+        meta = metadata_from_certificate(x509.load_pem_x509_certificate(material.cert_pem))
+        tokens = {token for value in subject_values(material.cert_pem) for token in re.findall(_RUC_IN_TEXT, value)}
+        self_signed = is_self_signed_pem(material.cert_pem)
+    except CertificateError as exc:
+        problems.append(str(exc))
+        return problems, None
+    except Exception:  # noqa: BLE001 — the parser's own message may quote the input
+        problems.append(UNREADABLE_CERTIFICATE)
+        return problems, None
+    now = now or timezone.now()
+    facts = {'fingerprint': meta.fingerprint_sha256[:16], 'not_before': _iso(meta.not_before),
+             'not_after': _iso(meta.not_after), 'self_signed': self_signed, 'ruc_in_subject': bool(ruc) and ruc in tokens,
+             'valid_now': meta.not_before <= now <= meta.not_after}
+    if not facts['valid_now']:
+        problems.append('El certificado de la instalación no está vigente.')
+    if environment == FiscalEnvironment.PRODUCTION:
+        if self_signed:
+            problems.append('El certificado de la instalación es autofirmado: no sirve para PRODUCCIÓN.')
+        if not facts['ruc_in_subject']:
+            problems.append('El certificado de la instalación no lleva el RUC de la empresa: no sirve para PRODUCCIÓN.')
+    return problems, facts
+
+
+#: What a review says when the installation's credentials cannot be read: never the reader's own message.
+UNREADABLE_INSTALLATION = ('Las credenciales SUNAT de la instalación no se pueden leer. Revísalas en Configuración › '
+                           'Integraciones › SUNAT.')
+
+
+def _load_source():
+    """`(source, problem)`: the installation's credentials as `installation_source` reads them, or why not."""
+    from . import fiscal_config
+
+    try:
+        return installation_source(), ''
+    except fiscal_config.FiscalConfigError as exc:
+        return None, str(exc)
+    except Exception:  # noqa: BLE001 — a malformed FISCAL_* PEM: a fixed sentence, never the parser's message
+        return None, UNREADABLE_INSTALLATION
+
+
+def _review(company, environment, source, source_problem, *, now=None) -> dict:
+    from . import fiscal_config
+
+    review = {'environment': environment, 'found': False, 'origin': '', 'source_environment': '', 'owner': False,
+              'sol_user': '', 'certificate': None, 'problems': [], 'state': IMPORT_UNAVAILABLE,
+              'confirm_word': import_word(company, environment)}
+    owner = fiscal_config.owns_installation_credentials(company)
+    review['owner'] = owner
+    # For a non-owner the credentials are not even opened (`fiscal_overview` passes no reading): that the
+    # installation HAS some is known from their RUC alone.
+    exists = source is not None or bool(source_problem) or (not owner and bool(fiscal_config.installation_credentials_ruc()))
+    if not exists:
+        review['label'] = IMPORT_LABELS[IMPORT_UNAVAILABLE]
+        return review
+    if not owner:
+        # Whose they are is not this company's business: no RUC, no user, no certificate, no reading problem.
+        review['found'] = True
+        review['state'] = IMPORT_NOT_OWNER
+        review['label'] = IMPORT_LABELS[IMPORT_NOT_OWNER]
+        return review
+    if source is None:
+        review.update(found=True, problems=[source_problem], state=IMPORT_BLOCKED, label=IMPORT_LABELS[IMPORT_BLOCKED])
+        return review
+    origin, source_environment, public, secrets = source
+    review.update(found=True, origin=origin, source_environment=source_environment)
+    review['sol_user'] = _mask(public.get('sol_user') or '')
+    problems, facts = _source_problems(company, environment, public, secrets, now=now)
+    review['certificate'] = facts
+    review['problems'] = problems
+    active = active_for(company, environment)
+    draft = FiscalCredential.objects.filter(company=company, environment=environment, status=DRAFT).first()
+    sol_user = public.get('sol_user') or ''
+    content = _content(secrets)
+    if _holds(active, sol_user, content):
+        state = IMPORT_ACTIVE
+    elif _holds(draft, sol_user, content):
+        state = IMPORT_PREPARED
+    elif problems:
+        state = IMPORT_BLOCKED
+    elif draft is not None:
+        state = IMPORT_OTHER_DRAFT
+    elif active is not None:
+        state = IMPORT_OTHER_ACTIVE
+    else:
+        state = IMPORT_PENDING
+    review['state'] = state
+    review['label'] = IMPORT_LABELS[state]
+    review['draft'] = describe_row(draft)
+    review['active'] = describe_row(active)
+    return review
+
+
+def installation_review(company, environment, *, now=None, source=None) -> dict:
+    """
+    READS ONLY. What copying the installation's credentials into `company`'s own `environment` would do,
+    and why not when it would not. Never a secret: yes/no answers, the masked SOL user and the
+    certificate's public facts. A company that does not own them learns only that. `source`: a
+    `_load_source()` result already read in this request (so the credentials are opened once).
+
+    `state` says where the copy stands; `problems` stay listed even when it is `active` or `prepared`
+    (an expired certificate in the active version is a problem, not a reason to call it something else).
+    """
+    _check_environment(environment)
+    loaded, problem = source if source is not None else _load_source()
+    return _review(company, environment, loaded, problem, now=now)
+
+
+def import_from_installation(company, environment, *, actor, confirm, platform_admin: bool, request=None,
+                             now=None) -> dict:
+    """
+    Copy the installation's credentials (the SUNAT console's, else `FISCAL_*`) into a DRAFT of `company` in
+    `environment`, and check it locally. NEVER activates anything; never touches the console.
+
+    Only the MASTER (the installation's credentials are the platform's), only for the one active company
+    with their RUC, only with `import_word(company, environment)` typed back. IDEMPOTENT: when a draft or
+    the active version already holds exactly these credentials nothing is written and the outcome says so
+    (also when a second request wins the race). It never replaces a different draft or a different active
+    version. What is saved is exactly the reading that was judged: the credentials are read once.
+    """
+    _check_environment(environment)
+    try:
+        if not platform_admin:
+            raise Forbidden('Sólo el MASTER copia las credenciales de la instalación a una empresa.')
+        expected = import_word(company, environment)
+        if str(confirm or '').strip() != expected:
+            raise CredentialError({'confirm': f'Escribe exactamente «{expected}» para copiar las credenciales.'})
+        source = _load_source()
+        review = _review(company, environment, *source, now=now)
+        state = review['state']
+        if state == IMPORT_ACTIVE:
+            return {'outcome': 'already_active', 'review': review}
+        if state == IMPORT_PREPARED:
+            return {'outcome': 'already_prepared', 'review': review}
+        if state in (IMPORT_UNAVAILABLE, IMPORT_NOT_OWNER):
+            raise Blocked(review['label'])
+        if state == IMPORT_BLOCKED:
+            raise CredentialError({'installation': '; '.join(review['problems']) or review['label']})
+        if state in (IMPORT_OTHER_DRAFT, IMPORT_OTHER_ACTIVE):
+            raise Conflict(review['label'])
+        origin, _source_environment, public, secrets = source[0]
+        try:
+            draft = save_draft(company, environment, actor=actor, sol_user=public['sol_user'],
+                               secrets={name: value for name, value in secrets.items() if value}, version=None,
+                               request=request)
+        except Conflict:
+            # Another request created the draft meanwhile: the same credentials are an answer, not an error.
+            again = _review(company, environment, *source, now=now)
+            if again['state'] in (IMPORT_PREPARED, IMPORT_ACTIVE):
+                return {'outcome': f'already_{again["state"]}', 'review': again}
+            raise
+    except (Forbidden, CredentialError, Conflict, Blocked) as exc:
+        detail = exc.errors if isinstance(exc, CredentialError) else str(exc)
+        _audit('fiscal_credential_import_refused', company, actor, request, environment=environment,
+               reason=type(exc).__name__, detail=str(detail)[:300])
+        raise
+    _audit('fiscal_credential_imported', company, actor, request, draft, origin=origin,
+           certificate=draft.certificate_fingerprint[:16])
+    checked = verify(company, environment, actor=actor, credential_id=draft.pk, version=draft.row_version,
+                     request=request, now=now)
+    return {'outcome': 'created', 'verified': checked, 'review': _review(company, environment, *source, now=now)}
