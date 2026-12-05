@@ -369,6 +369,12 @@ def _issuer_ruc(summary: FiscalDailySummary) -> str:
     return row.document.issuer_tax_id
 
 
+def _fault_code(raw: str) -> str:
+    """`soap-env:Client.0127` → `0127`, `soap-env:Server` → `Server`: the last segment, within the column."""
+    code = (raw or '').strip().replace(':', '.').rsplit('.', 1)[-1]
+    return code[:FiscalDailySummary._meta.get_field('sunat_response_code').max_length]
+
+
 def poll_daily_summary(summary: FiscalDailySummary, provider) -> SummaryPollResult:
     """
     Consulta el ticket (`getStatus`) y aplica el CDR si el proceso terminó.
@@ -402,7 +408,7 @@ def poll_daily_summary(summary: FiscalDailySummary, provider) -> SummaryPollResu
             if fresh.is_accepted or fresh.status == FiscalSummaryStatus.REJECTED:
                 return SummaryPollResult(fresh, 'already_terminal',
                                          sunat_code=fresh.sunat_response_code)
-            fresh.sunat_response_code = (result.status_code or '')[:8]
+            fresh.sunat_response_code = _fault_code(result.status_code)
             fresh.sunat_response_message = (result.safe_message or '')[:500]
             fresh.save(update_fields=['sunat_response_code', 'sunat_response_message', 'updated_at'])
         return SummaryPollResult(fresh, result.status.value,

@@ -443,3 +443,135 @@ class TicketFaultIsUnknownResponseTest(SimpleTestCase):
                 self.assertEqual(result.status, TicketStatus.UNKNOWN_RESPONSE)
                 self.assertEqual(result.status_code, '0127')
                 self.assertTrue(result.safe_message)
+
+
+# ---------------------------------------------------------------------------
+# Review of #497.
+# ---------------------------------------------------------------------------
+
+class _DiesWhileSending(_FakeSummaryProvider):
+    """The process dies after `sendSummary` may have left: the claim stays, nothing is finalized."""
+
+    def __init__(self, exc=KeyboardInterrupt):
+        super().__init__()
+        self.exc = exc
+
+    def send_summary(self, *, filename, zip_bytes):
+        self.submit_calls += 1
+        raise self.exc()
+
+
+class AnInterruptedSendIsNeverResumedTest(_Base):
+    """1. A SIGNED summary with `submitting_since` set may be at SUNAT: it is uncertain, never resent."""
+
+    def interrupted(self):
+        self.boleta()
+        rc, output = self.apply(_DiesWhileSending())
+        self.assertEqual(rc, 4, output)
+        summary = FiscalDailySummary.objects.get()
+        self.assertEqual(summary.status, FiscalSummaryStatus.SIGNED)
+        self.assertIsNotNone(summary.submitting_since)
+        # Well past the stale window: the service alone would send it again.
+        FiscalDailySummary.objects.filter(pk=summary.pk).update(
+            submitting_since=timezone.now() - timedelta(hours=3))
+        return summary
+
+    def test_apply_refuses_with_rc_4_even_after_the_stale_window(self):
+        summary = self.interrupted()
+        provider = _SequenceProvider(submit=_ticket(), answers=[_processing()])
+        rc, output = self.apply(provider)
+        self.assertEqual(rc, 4, output)
+        self.assertEqual(provider.submit_calls, 0)
+        self.assertIn(str(summary.pk), output)
+        summary.refresh_from_db()
+        self.assertEqual(summary.status, FiscalSummaryStatus.SIGNED)
+        self.assertEqual(summary.ticket, '')
+
+    def test_the_plan_calls_it_interrupted_and_does_not_offer_to_resume_it(self):
+        summary = self.interrupted()
+        rc, output = self.run_command('--company', self.company.slug, '--date', self.day.isoformat())
+        self.assertEqual(rc, 0, output)
+        self.assertIn('envío interrumpido: incierto, conciliar', output)
+        self.assertNotIn(f'--apply enviaría el resumen ya firmado {summary.identifier}', output)
+
+    def test_status_of_an_interrupted_summary_is_rc_4(self):
+        summary = self.interrupted()
+        rc, output = self.run_command('--company', self.company.slug, '--status', str(summary.pk),
+                                      '--actor', self.issuer.username, '--interval', '0')
+        self.assertEqual(rc, 4, output)
+
+    def test_a_signed_summary_never_claimed_is_resumed(self):
+        from store.fiscal_summary_services import generate_and_sign_daily_summaries
+
+        self.boleta()
+        summary = generate_and_sign_daily_summaries(self.company, self.day, FiscalEnvironment.BETA,
+                                                    key_pem=KEY, cert_pem=CERT)[0]
+        provider = _SequenceProvider(submit=_ticket(), answers=[_processing()])
+        rc, output = self.apply(provider, '--poll', '1')
+        self.assertEqual(rc, 3, output)
+        self.assertEqual(provider.submit_calls, 1)
+        summary.refresh_from_db()
+        self.assertEqual(summary.ticket, 'TCK-1')
+
+    def test_a_summary_proven_not_sent_is_resumed(self):
+        self.boleta()
+        rc, _ = self.apply(_SequenceProvider(submit=SummarySubmissionResult(
+            outcome=SummaryOutcome.TRANSPORT_ERROR, safe_message='connect'), answers=[_processing()]))
+        self.assertEqual(rc, 1)
+        self.assertEqual(FiscalDailySummary.objects.get().status, FiscalSummaryStatus.SUBMISSION_ERROR)
+        provider = _SequenceProvider(submit=_ticket(), answers=[_processing()])
+        rc, output = self.apply(provider, '--poll', '1')
+        self.assertEqual(rc, 3, output)
+        self.assertEqual(provider.submit_calls, 1)
+
+
+class ASubmittedSummaryIsStillPendingTest(_Base):
+    """2. Nothing new to send while an RC of the date waits for its CDR is «pending», not «done»."""
+
+    def test_a_second_apply_points_to_status(self):
+        self.boleta()
+        rc, _ = self.apply(_SequenceProvider(submit=_ticket(), answers=[_processing()]), '--poll', '1')
+        self.assertEqual(rc, 3)
+        summary = FiscalDailySummary.objects.get()
+        provider = _SequenceProvider(submit=_ticket(), answers=[_processing()])
+        rc, output = self.apply(provider)
+        self.assertEqual(rc, 3, output)
+        self.assertIn(f'--status {summary.pk}', output)
+        self.assertEqual(provider.submit_calls, 0)
+        self.assertIn('status=submitted', self.done_line(output))
+
+
+class TheFaultCodeIsStoredWholeTest(_Base):
+    """3a. The stored code is the last segment of the faultcode, not `soap-env`."""
+
+    def test_the_last_segment_is_kept(self):
+        self.boleta()
+        self.apply(_SequenceProvider(submit=_ticket(), answers=[_processing()]), '--poll', '1')
+        summary = FiscalDailySummary.objects.get()
+        for raw, stored in (('soap-env:Server', 'Server'), ('soap-env:Client.0127', '0127'), ('0127', '0127'),
+                            ('ns:VeryLongFaultCodeName', 'VeryLong')):
+            with self.subTest(raw=raw):
+                poll_daily_summary(summary, _FakeSummaryProvider(ticket=TicketStatusResult(
+                    status=TicketStatus.UNKNOWN_RESPONSE, status_code=raw, safe_message='x')))
+                summary.refresh_from_db()
+                self.assertEqual(summary.sunat_response_code, stored)
+
+
+class SummaryDoneIsAlwaysPrintedTest(_Base):
+    """4. An unexpected exception still ends with the SUMMARY_DONE line and a non-zero code."""
+
+    def test_an_error_during_the_send_is_rc_4(self):
+        self.boleta()
+        rc, output = self.apply(_DiesWhileSending(RuntimeError))
+        self.assertEqual(rc, 4, output)
+        self.assertIn('rc=4', self.done_line(output))
+        self.assertIn('status=error', self.done_line(output))
+
+    def test_an_error_before_any_send_is_rc_1(self):
+        self.boleta()
+        with mock.patch('store.fiscal_config.resolve_credentials', side_effect=RuntimeError('boom')):
+            rc, output = self.apply(_SequenceProvider(submit=_ticket(), answers=[_processing()]))
+        self.assertEqual(rc, 1, output)
+        self.assertIn('rc=1', self.done_line(output))
+        self.assertIn('status=error', self.done_line(output))
+        self.assertNotIn('boom', output)
