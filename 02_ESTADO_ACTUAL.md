@@ -3,6 +3,12 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-05 — Parte de pago v2 · PR B (rama `feat/tradein-preview`, sin fusionar ni desplegar)
+
+- Vista previa del valor de una evaluación sin escribir nada, etapas del propietario derivadas y clave de idempotencia
+  en el alta de comprobaciones (docs/adr-trade-in-v2-cotizador.md §8, PR B). Sin migración. La parte de pago sigue
+  siendo referencial: las guardas «no compra, no paga, no stock» siguen verdes.
+
 ## 2026-12-04 — SUNAT tras R18: evidencia BETA autorizada y programada · ensayo de activación · series F001=60 / B001=193 · #491 fusionado
 
 - GO «GO evidencia BETA R18 copia aislada»: kit cambiado para no usar nunca el usuario SOL ni el certificado reales
