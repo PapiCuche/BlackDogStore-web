@@ -1,4 +1,6 @@
-# NEXT ACTION — 2026-12-04 (## PRODUCCIÓN (prod-02) — R18.1 `6df349dc` desde 2026-12-04 21:57 (Lima); esquema `0201_fiscal_credential`; sana
+# NEXT ACTION — 2026-12-04 (noche)
+
+## PRODUCCIÓN (prod-02) — R18.1 `6df349dc` desde 2026-12-04 21:57 (Lima); esquema `0201_fiscal_credential`; sana
 R18.1 = R18 `c1f76641` + #493 (tasa del IGV en cada línea del Resumen Diario). Backend `sha256:a5c24316…`, frontend sin
 cambios (`34e0810d…`). GO «GO despliegue 6df349d prod-02». Backup previo `backups/db-20261204-215458.sql.gz`. Sin
 migraciones; Kardex, IMEI, notas, rutas, Caddy, CRM y crontab sin cambios; sonda del Resumen Diario `FIXED` en el backend
@@ -26,9 +28,7 @@ confirmaciones del contador.
 interruptor SUNAT producción prod-02» → «GO activación credenciales SUNAT producción black-dog-store» + «GO interruptor G6
 credenciales» → «GO activación SUNAT producción black-dog-store» → «GO primera emisión real black-dog-store» (propuesto).
 
-noche)
-
-## SUNAT tras R18 (2026-12-04) — evidencia BETA autorizada, ensayo de activación, series, NV-300
+## (histórico, antes de R18.1 y de las series) SUNAT tras R18 (2026-12-04) — evidencia BETA autorizada, ensayo de activación, series, NV-300
 Decisiones del propietario del 2026-12-04 («GO BETA R18 Y DECISIONES DE ACTIVACIÓN SUNAT»), resumidas en
 [docs/sunat-series-g6-pausa-r18.md](sunat-series-g6-pausa-r18.md): series, orden de G6, pausa y primera emisión.
 

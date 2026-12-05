@@ -11,7 +11,7 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
 
 **Ops**
 - «GO despliegue 6df349d prod-02»: R18.1 desplegada 21:54–21:57, `D_DONE fails=0`; R181POST `fails=0`.
-- «GO evidencia BETA R18.1 copia aislada»: los cinco documentos aceptados por SUNAT BETA.
+- «GO evidencia BETA R18.1 copia aislada»: los cinco tipos de documento aceptados por SUNAT BETA.
 - «GO correlativo notas de venta NV-300 prod-02»: contador NV 14 → 300.
 - Series de PRODUCCIÓN F001=60, B001=193, FC01=1, FD01=1 creadas desde la sesión MASTER del propietario.
 - Kit SUNAT: regla de minuto tranquilo corregida; prueba de aislamiento acepta el `sshd` sólo con claves.
