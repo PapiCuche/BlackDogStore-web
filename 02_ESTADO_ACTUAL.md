@@ -3,6 +3,15 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-04 noche — R18.1 `6df349dc` DESPLEGADA · BETA R18.1 completa (Resumen Diario aceptado) · series de producción creadas · NV-300 aplicado
+
+- R18.1 (#493): el Resumen Diario declara la tasa del IGV; SUNAT BETA lo rechazaba con 2992. Desplegada 21:57 con su GO;
+  R181POST sin fallos.
+- Evidencia BETA R18.1: factura, NC, ND, Resumen Diario y Comunicación de Baja aceptados por SUNAT BETA real.
+- Series de PRODUCCIÓN creadas desde la sesión MASTER del propietario: F001=60, B001=193, FC01=1, FD01=1.
+- NV-300 aplicado: próxima nota de venta NV-000300.
+- SUNAT producción sigue apagado; G6 apagado. Faltan los GO de credenciales, interruptores y consola.
+
 ## 2026-12-04 — SUNAT tras R18: evidencia BETA autorizada y programada · ensayo de activación · series F001=60 / B001=193 · #491 fusionado
 
 - GO «GO evidencia BETA R18 copia aislada»: kit cambiado para no usar nunca el usuario SOL ni el certificado reales
