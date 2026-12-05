@@ -18,8 +18,10 @@ What is fixed here:
   * the context exposes the global discount, the line discounts, «valor de venta antes de descuentos»
     (Σ of the lines' values before their own discounts) and the total of discounts, all sums of XML
     amounts, without IGV, as the XML states them;
-  * A4, 80 mm and ESC/POS print «Valor de venta», «Dsctos. por ítem» / «Dscto. global», «Op. gravada»,
-    «IGV» and the total when a discount exists; the rolls also print each line's discount under it;
+  * A4, 80 mm and ESC/POS print «Valor sin dsctos.», «Dsctos. ítems s/IGV» / «Dscto. global s/IGV»,
+    «Op. gravada», «IGV» and the total when a discount exists; the rolls also print, under each line, the
+    discount its V. venta already includes («Incl. dscto. s/IGV»). The totals row is never called «V. venta»
+    or «Valor de venta»: on the lines that name is the value AFTER the line's discount;
   * the printed rows reconcile: valor de venta − descuentos = op. gravada; op. gravada + IGV = total;
   * a document without discounts prints exactly what it printed before (its goldens do not move);
   * a note (07/08) prints only what its own XML contains.
@@ -222,11 +224,11 @@ def _escpos_text(data: bytes) -> str:
 
 
 #: The totals of each paper: label, then the amount. A discount is printed negative («-S/ 134.75»).
-_A4 = {'before': r'Valor de venta: S/ (\S+)', 'items': r'Dsctos\. por ítem: -S/ (\S+)',
-       'global': r'Dscto\. global: -S/ (\S+)', 'taxable': r'Op\. gravada: S/ (\S+)',
+_A4 = {'before': r'Valor sin dsctos\.: S/ (\S+)', 'items': r'Dsctos\. ítems s/IGV: -S/ (\S+)',
+       'global': r'Dscto\. global s/IGV: -S/ (\S+)', 'taxable': r'Op\. gravada: S/ (\S+)',
        'tax': r'IGV \(18%\): S/ (\S+)', 'total': r'IMPORTE TOTAL: S/ (\S+)'}
-_ROLL = {'before': r'Valor de venta\s+S/ (\S+)', 'items': r'Dsctos\. por ítem\s+-S/ (\S+)',
-         'global': r'Dscto\. global\s+-S/ (\S+)', 'taxable': r'Op\. gravada\s+S/ (\S+)',
+_ROLL = {'before': r'Valor sin dsctos\.\s+S/ (\S+)', 'items': r'Dsctos\. ítems s/IGV\s+-S/ (\S+)',
+         'global': r'Dscto\. global s/IGV\s+-S/ (\S+)', 'taxable': r'Op\. gravada\s+S/ (\S+)',
          'tax': r'IGV \(18%\)\s+S/ (\S+)', 'total': r'TOTAL\s+S/ (\S+)'}
 
 
@@ -269,8 +271,8 @@ class PrintedDiscountsTest(DiscountedFiscalFixtures):
         document = self.manual_169_to_10()
         self.assert_reconciles(document, global_discount=Decimal('134.75'), item_discounts=None)
         text = _a4_text(generate_fiscal_pdf(document))
-        self.assertIn('Valor de venta: S/ 143.22', text)
-        self.assertIn('Dscto. global: -S/ 134.75', text)
+        self.assertIn('Valor sin dsctos.: S/ 143.22', text)
+        self.assertIn('Dscto. global s/IGV: -S/ 134.75', text)
         self.assertIn('Op. gravada: S/ 8.47', text)
 
     def test_a_coupon_percent(self):
@@ -283,18 +285,43 @@ class PrintedDiscountsTest(DiscountedFiscalFixtures):
         lines = self.rep(document).lines
         discounts = [line.line_discount for line in lines if line.line_discount]
         self.assert_reconciles(document, global_discount=None, item_discounts=sum(discounts))
-        # Each discounted line shows its discount on the rolls, right under the line.
+        # Each discounted line shows, right under its V. venta, the discount that V. venta ALREADY includes:
+        # labelled as included, so it never reads as a second subtraction.
         ctx = build_fiscal_context(document)
         for paper, text in (('ticket80', _a4_text(generate_fiscal_ticket_pdf(document))),
                             ('escpos', _escpos_text(escpos.fiscal_ticket_from_ctx(ctx)))):
             with self.subTest(paper=paper):
-                printed = [_money(found) for found in re.findall(r'Dscto\. s/IGV\s+-S/ (\S+)', text)]
-                self.assertEqual(printed, discounts)
+                printed = re.findall(r'x S/ \S+\s+S/ (\S+)\s+Incl\. dscto\. s/IGV\s+-S/ (\S+)', text)
+                self.assertEqual([_money(found) for _value, found in printed], discounts)
+                by_value = {line.line_amount: line.line_discount for line in lines if line.line_discount}
+                self.assertEqual({_money(value): _money(found) for value, found in printed}, by_value)
+                self.assertNotRegex(text, r'(?<!Incl\. )dscto\. s/IGV\s+-S/')
+
+    def test_the_totals_never_reuse_the_name_of_the_line_value(self):
+        """«V. venta» on a line is AFTER its discount; the totals row is the value BEFORE: another name."""
+        for document in (self.promoted_invoice(), self.manual_169_to_10()):
+            for paper, (text, _patterns) in self.papers(document).items():
+                with self.subTest(document=document.document_id, paper=paper):
+                    self.assertNotIn('Valor de venta', text)
+                    self.assertIn('Valor sin dsctos.', text)
+
+    def test_the_totals_labels_fit_32_columns_on_one_line(self):
+        """On the narrowest roll each discount row keeps its label and an amount up to 99 999.99 on one line."""
+        ctx = build_fiscal_context(self.promoted_invoice())
+        amount = Decimal('99999.99')
+        ctx.update(global_discount=amount, item_discounts=amount, discounts_total=amount,
+                   value_before_discounts=amount)
+        ctx['lines'] = [dict(line, discount=amount) for line in ctx['lines']]
+        lines = escpos_reader.text(escpos.fiscal_ticket_from_ctx(ctx, dots=384))
+        for label in ('Valor sin dsctos.', 'Dsctos. ítems s/IGV', 'Dscto. global s/IGV', ' Incl. dscto. s/IGV'):
+            with self.subTest(label):
+                self.assertTrue(any(line.startswith(label) and line.endswith('S/ 99999.99') for line in lines),
+                                lines)
 
     def test_without_discounts_nothing_is_added(self):
         for paper, (text, _patterns) in self.papers(self.invoice()).items():
             with self.subTest(paper=paper):
-                for word in ('Valor de venta', 'Dscto', 'Dsctos'):
+                for word in ('Valor sin dsctos.', 'Dscto', 'Dsctos'):
                     self.assertNotIn(word, text)
 
     def test_a_sample_context_without_the_new_keys_still_prints(self):
@@ -302,9 +329,9 @@ class PrintedDiscountsTest(DiscountedFiscalFixtures):
         ctx = build_fiscal_context(self.invoice())
         for key in ('global_discount', 'item_discounts', 'value_before_discounts', 'discounts_total'):
             ctx.pop(key)
-        self.assertNotIn('Valor de venta', _a4_text(render_fiscal_a4(ctx)))
-        self.assertNotIn('Valor de venta', _a4_text(render_fiscal_ticket(ctx)))
-        self.assertNotIn('Valor de venta', _escpos_text(escpos.fiscal_ticket_from_ctx(ctx)))
+        self.assertNotIn('Valor sin dsctos.', _a4_text(render_fiscal_a4(ctx)))
+        self.assertNotIn('Valor sin dsctos.', _a4_text(render_fiscal_ticket(ctx)))
+        self.assertNotIn('Valor sin dsctos.', _escpos_text(escpos.fiscal_ticket_from_ctx(ctx)))
 
 
 class DiscountRollWidthsTest(DiscountedFiscalFixtures):

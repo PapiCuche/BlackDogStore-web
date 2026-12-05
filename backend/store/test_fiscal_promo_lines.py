@@ -23,7 +23,8 @@ What is fixed here, and what is not allowed to move:
     unchanged;
   * the 80 mm roll and the ESC/POS ticket already reconcile (Σ Cant. × P. unit. = TOTAL, Σ V. venta =
     Op. gravada); since FISCAL-PDF-01 (`test_fiscal_print_discounts`) they also print each line's discount
-    under it and, like the A4, «Valor de venta» and «Dsctos. por ítem» before «Op. gravada»;
+    under it, as already included («Incl. dscto. s/IGV»), and, like the A4, «Valor sin dsctos.» and
+    «Dsctos. ítems s/IGV» before «Op. gravada»;
   * the XML, its digest, the QR, the status, the series and number, the amounts, the legend and the BETA
     mark are untouched (a frozen pre-change golden proves every word printed before is still printed).
 """
@@ -345,7 +346,7 @@ class PromotedGoldenTokensTest(PromotedFiscalFixtures):
     `goldens/fiscal_pre_promo_lines.json`): every word printed then is still printed, the same number of
     times, except the header «Importe», now «V. venta»; what is added is the «Dscto. s/IGV» header and, on each
     discounted line, its discount as the XML states it. FISCAL-PDF-01 adds, before «Op. gravada», the rows
-    «Valor de venta» (before discounts) and «Dsctos. por ítem» (their sum, negative): nothing else.
+    «Valor sin dsctos.» (before discounts) and «Dsctos. ítems s/IGV» (their sum, negative): nothing else.
     """
 
     def test_only_the_discount_column_and_its_header_are_added(self):
@@ -360,8 +361,9 @@ class PromotedGoldenTokensTest(PromotedFiscalFixtures):
                 discounts = [line.line_discount for line in self.xml_lines(document) if line.line_discount]
                 self.assertEqual(then - today, Counter({'Importe': pages}))
                 ctx = build_fiscal_context(document)
-                totals = Counter({'Valor': 1, 'de': 1, 'venta:': 1, 'S/': 1, f"{ctx['value_before_discounts']:.2f}": 1,
-                                  'Dsctos.': 1, 'por': 1, 'ítem:': 1, '-S/': 1, f"{ctx['item_discounts']:.2f}": 1})
+                totals = Counter({'Valor': 1, 'sin': 1, 'dsctos.:': 1, 'S/': 1,
+                                  f"{ctx['value_before_discounts']:.2f}": 1, 'Dsctos.': 1, 'ítems': 1,
+                                  's/IGV:': 1, '-S/': 1, f"{ctx['item_discounts']:.2f}": 1})
                 self.assertEqual(today - then, Counter({'Dscto.': pages, 's/IGV': pages, 'V.': pages, 'venta': pages})
                                  + Counter({'S/': len(discounts)}) + Counter(f'{d:.2f}' for d in discounts) + totals)
 

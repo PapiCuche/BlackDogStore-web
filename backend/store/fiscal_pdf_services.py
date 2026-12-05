@@ -170,22 +170,32 @@ def _discount_totals(rep) -> dict:
 def _discount_rows(ctx: dict, cur: str, *, colon: str = '') -> list[tuple[str, str]]:
     """
     The rows the totals print BEFORE «Op. gravada» when the XML declares a discount (FISCAL-PDF-01):
-    «Valor de venta» (before discounts), then «Dsctos. por ítem» and «Dscto. global», each negative.
-    Valor de venta − descuentos = Op. gravada. Without a discount (or from a sample context that
-    carries none of these keys), no row: the block is the one of always.
+    the value before discounts, then the item and the global discounts, each negative and marked as
+    without IGV like the line's «Dscto. s/IGV». Value before discounts − discounts = Op. gravada.
+    Without a discount (or from a sample context that carries none of these keys), no row: the block
+    is the one of always.
+
+    The first row is NOT called «Valor de venta»: on the lines «V. venta» is the value AFTER the line's
+    discount, and the same words with two meanings on one paper is a misreading waiting to happen.
+    Every label fits the 32 columns of a 58 mm roll next to an amount of -S/ 99999.99.
     """
     if not ctx.get('discounts_total'):
         return []
-    rows = [(f'Valor de venta{colon}', f"{cur} {ctx['value_before_discounts']:.2f}")]
+    rows = [(f'{_VALUE_BEFORE_DISCOUNTS}{colon}', f"{cur} {ctx['value_before_discounts']:.2f}")]
     if ctx.get('item_discounts'):
-        rows.append((f'Dsctos. por ítem{colon}', f"-{cur} {ctx['item_discounts']:.2f}"))
+        rows.append((f'{_ITEM_DISCOUNTS}{colon}', f"-{cur} {ctx['item_discounts']:.2f}"))
     if ctx.get('global_discount'):
-        rows.append((f'Dscto. global{colon}', f"-{cur} {ctx['global_discount']:.2f}"))
+        rows.append((f'{_GLOBAL_DISCOUNT}{colon}', f"-{cur} {ctx['global_discount']:.2f}"))
     return rows
 
 
-#: FISCAL-PDF-01: the label of a line's own discount on the rolls, under the line (without IGV, as the XML).
-ROLL_LINE_DISCOUNT_LABEL = '  Dscto. s/IGV'
+#: FISCAL-PDF-01: the labels of the totals rows (see `_discount_rows`).
+_VALUE_BEFORE_DISCOUNTS = 'Valor sin dsctos.'
+_ITEM_DISCOUNTS = 'Dsctos. ítems s/IGV'
+_GLOBAL_DISCOUNT = 'Dscto. global s/IGV'
+#: FISCAL-PDF-01: on the rolls, under a line's V. venta, the `00` discount that V. venta ALREADY includes
+#: (without IGV, as the XML). «Incl.» so it never reads as a second subtraction.
+ROLL_LINE_DISCOUNT_LABEL = ' Incl. dscto. s/IGV'
 
 
 def build_fiscal_context(document: FiscalDocument) -> dict:
@@ -693,7 +703,7 @@ def render_fiscal_a4(ctx: dict, *, watermark=None) -> bytes:
 
     # --- importe en letras a la izquierda, totales a la derecha, el total destacado ---
     porcentaje = (ctx['tax_rate'] * 100).normalize()
-    # FISCAL-PDF-01: con un descuento en el XML, «Valor de venta» y los descuentos van antes de
+    # FISCAL-PDF-01: con un descuento en el XML, el valor sin descuentos y los descuentos van antes de
     # «Op. gravada»; sin ninguno, las tres filas de siempre.
     cifras = Table([
         *[list(row) for row in _discount_rows(ctx, cur, colon=':')],
@@ -889,7 +899,7 @@ def render_fiscal_ticket(ctx: dict, *, watermark=None) -> bytes:
                 f"{cur} {linea['amount']:.2f}", size=7.5,
             )
             if linea.get('discount'):
-                # FISCAL-PDF-01: el descuento `00` de la línea, sin IGV, tal como lo dice el XML.
+                # FISCAL-PDF-01: el descuento `00` que el V. venta de arriba YA incluye, sin IGV, como el XML.
                 cursor.row(ROLL_LINE_DISCOUNT_LABEL, f"-{cur} {linea['discount']:.2f}", size=6.5)
         cursor.rule()
 
