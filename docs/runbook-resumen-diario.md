@@ -21,7 +21,8 @@ Sin `--date`, toma **ayer en Lima**. No escribe nada ni habla con SUNAT. Muestra
 - **¡ATENCIÓN!** las boletas **sin firmar** de esa fecha: quedarían FUERA. Este comando no las firma; firmarlas
   es otra operación. Se pueden informar después en otro resumen de la misma fecha, dentro del plazo;
 - los resúmenes ya existentes de esa fecha, con su estado;
-- cualquier resumen con **envío incierto** de la empresa (bloquea `--apply`);
+- cualquier resumen con **envío incierto** de la empresa, y cualquier **envío interrumpido** (firmado con una marca de
+  envío que nunca se cerró), marcado «envío interrumpido: incierto, conciliar». Ambos bloquean `--apply`;
 - qué haría `--apply`, y en producción el valor exacto de `FISCAL_SUMMARY_ACK`.
 
 ## 2. GO
@@ -39,9 +40,12 @@ python manage.py fiscal_daily_summary --company <slug> --date AAAA-MM-DD --apply
 - `--actor`: usuario **activo** con `sales.fiscal.issue` en la empresa, o administrador de plataforma.
 - En **producción** sin `FISCAL_SUMMARY_ACK` exacto (empresa y fecha) se niega con código 1 y **no escribe nada**.
   En BETA no se exige.
-- Genera y firma **un** resumen (o retoma el ya firmado / no transmitido de esa fecha), lo envía, guarda el ticket
-  y consulta `getStatus` hasta `--poll` veces cada `--interval` segundos. Con más de 500 boletas se niega: usar
-  el panel o la API.
+- Genera y firma **un** resumen, lo envía, guarda el ticket y consulta `getStatus` hasta `--poll` veces cada
+  `--interval` segundos. Sólo retoma un resumen de esa fecha **firmado que nunca se empezó a enviar** o uno con
+  **error de envío demostrado (no transmitido)**. Uno con el envío interrumpido no se retoma nunca, por viejo que
+  sea. Con más de 500 boletas se niega: usar el panel o la API.
+- Si no hay nada nuevo que enviar pero un resumen de esa fecha sigue `Enviado` esperando su CDR, sale con 3 e
+  indica el `--status <id>` que hay que usar.
 
 ## 4. Consultar un resumen ya enviado
 
@@ -57,26 +61,37 @@ Para un resumen con ticket (`Enviado`). El id sale en el plan y en la salida de 
 |---|---|---|
 | 0 | Aceptado (o con observaciones), plan correcto o nada que enviar | Nada. Revisar observaciones si las hay. |
 | 2 | Rechazado por SUNAT | Sus boletas quedan libres. Leer el código, corregir la causa y generar otro resumen con nuevo GO. |
-| 3 | Sigue en proceso (98) o aún sin CDR | Repetir más tarde con `--status <id>`. |
-| 4 | **Incierto** | Parar. Ver §6. |
-| 1 | Negado o uso incorrecto (sin GO/ack, actor sin permiso, incierto pendiente, no transmitido) | Leer el mensaje. «No se transmitió» es seguro repetir. |
+| 3 | Sigue en proceso (98), aún sin CDR, o un RC de esa fecha sigue esperando su CDR | Repetir más tarde con `--status <id>`. |
+| 4 | **Incierto**, o SUNAT respondió algo que no es un veredicto | Parar. Ver §6. |
+| 1 | Negado o uso incorrecto (sin GO/ack, actor sin permiso, envío incierto pendiente, no transmitido) | Leer el mensaje. «No se transmitió» es seguro repetir. |
 
-La última línea siempre es, para `grep`:
+La última línea es siempre, para `grep`:
 `SUMMARY_DONE rc=N company=… date=… summary=RC-… status=… boletas=N`.
+También tras un error inesperado (base de datos caída, Ctrl-C…): `status=error`, con código 4 si en esa corrida
+ya se había intentado el envío (pudo salir: tratarlo como incierto, §6) y 1 si falló antes de enviar nada.
 La salida nunca lleva XML, credenciales ni números de documento de clientes.
 
-## 6. Resumen incierto: parar, conciliar, nunca reenviar a ciegas
+## 6. Código 4: qué es incierto y qué no
 
-Dos casos dan código 4:
+**Respuesta que no es veredicto al consultar** (`--status` o la consulta de `--apply`): p. ej. un fault 0127
+«El ticket no existe», o un CDR ilegible o de otro resumen. El código y el mensaje quedan guardados en el resumen
+(panel y bitácora). El resumen **sigue `Enviado`, con su ticket y sus boletas**; no se marca rechazado por
+deducción. Qué hacer: repetir `--status <id>` más tarde. Si persiste, verificar el ticket en SUNAT y decidir con
+el propietario. No hay nada que reenviar: el envío sí llegó y tiene ticket.
 
-- **Envío incierto** (`Envío con resultado incierto`): se transmitió y no llegó ticket. Puede existir en SUNAT un
-  ticket que no recibimos. Mientras exista uno, `--apply` se niega para toda la empresa.
-- **Respuesta que no es veredicto** al consultar (p. ej. fault 0127 «El ticket no existe», CDR ilegible o de otro
-  resumen). El código y el mensaje quedan guardados en el resumen (panel y bitácora); el resumen sigue `Enviado`,
-  con su ticket y sus boletas. **No se marca rechazado por deducción.**
+**Verdaderamente inciertos** (pudo existir en SUNAT algo que no conocemos):
 
-En ambos casos:
+- **Envío incierto** (`Envío con resultado incierto`): se transmitió y no llegó ticket. Mientras exista uno,
+  `--apply` se niega (código 1) para toda la empresa.
+- **Envío interrumpido**: el proceso murió a mitad del envío (el resumen sigue `Firmado` o `Error de envío` con la
+  marca de envío puesta). Pudo salir hacia SUNAT. `--apply` se niega con código 4 aunque hayan pasado los 30 minutos
+  tras los que el servicio lo daría por abandonado: reenviarlo podría duplicar el RC, y el rechazo por duplicado
+  liberaría las boletas para un segundo resumen (doble informe).
+- **Error inesperado tras intentar el envío** (`status=error` con código 4): lo mismo que el interrumpido.
+
+En estos tres casos:
 
 1. No repetir `--apply` ni reenviar el resumen.
 2. Verificar en SUNAT (SOL / consulta de ticket) si el RC existe y con qué resultado.
-3. Decidir con el propietario la acción explícita y dejar constancia. Nunca un reenvío automático.
+3. Decidir con el propietario la acción explícita y dejar constancia. Nunca un reenvío automático. Hoy no hay un
+   comando que cierre un resumen incierto o interrumpido: queda como decisión pendiente.
