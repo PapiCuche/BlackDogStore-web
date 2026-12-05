@@ -38,10 +38,17 @@ the savepoint, never the fiscal transaction. Then:
 `send_fiscal_copies` retries PENDING/FAILED automatic rows (fewer than `MAX_ATTEMPTS`) and CATCHES UP: a
 settled document of a company with an address and no `copy` row at all (the process died before the
 commit's savepoint, the savepoint failed) gets its row — only if it was settled inside the window of
-`catch_up_since` (the last `DEFAULT_CATCH_UP_DAYS` days, never before the address was configured).
+`catch_up_since`: the last `DEFAULT_CATCH_UP_DAYS` days (or `--since`), and never before
+`CompanySettings.fiscal_copy_email_set_at` — the moment the address was last changed in the settings screen
+(the Django admin shows it read-only, so it cannot change the address without that stamp). A company that
+sets an address today gets no mail of its history; an older document goes by the manual resend.
+
+A MANUAL RESEND THAT WENT CLOSES THE AUTOMATIC ROW of the same target, if it is still PENDING or FAILED and
+no worker holds it (`_close_automatic`, one conditional UPDATE): SKIPPED «reenviada a mano».
 
 AT LEAST ONCE, NOT EXACTLY ONCE. A row is CLAIMED with a lease (`claimed_at`, `CLAIM_LEASE`) before it is
-sent, and released when the result is written. If the process dies after the mail server accepted the
+sent, and released when the result is written — by an UPDATE that matches only while THIS claim holds, so a
+worker whose lease was taken over never overwrites the new holder (it logs that). If the process dies after the mail server accepted the
 message and before that write, the row stays claimed (or FAILED, if the write itself failed); once the
 lease expires the command sends it again. A duplicate copy in an internal mailbox is the accepted cost; a
 copy that never arrives is not.
@@ -104,6 +111,7 @@ NOT_SETTLED = ('El comprobante no está aceptado por SUNAT en producción (ni in
 VOID_NOT_SETTLED = 'La comunicación de baja no está aceptada por SUNAT en producción: no se envía copia.'
 NO_ROOT_KEY = ('No se pudo cifrar el destinatario: falta la clave raíz del servidor (APP_CONFIG_ENCRYPTION_KEY). '
                'Esta copia no se envía; reenvíala cuando esté configurada.')
+RESENT_BY_HAND = 'Sin enviar: reenviada a mano (la copia manual ya llegó).'
 UNSEALABLE = 'No se pudo abrir el destinatario cifrado con la clave raíz de este servidor.'
 PDF_MISSING = ('No se pudo generar la representación impresa (PDF) de este comprobante; '
                'esta copia va sin ella.')
@@ -349,7 +357,26 @@ def send_manual_copy(*, actor, document=None, void=None):
     if not row.sealed_recipient:
         raise FiscalCopyUnavailable(NO_ROOT_KEY)
     row.save()
-    return attempt(row.pk)
+    delivery = attempt(row.pk)
+    if delivery is not None and delivery.status == Delivery.Status.SENT:
+        _close_automatic(document=document, void=void)
+    return delivery
+
+
+def _close_automatic(*, document=None, void=None) -> int:
+    """
+    A manual copy of this target went: its automatic row, if still PENDING or FAILED and not held by a worker,
+    is SKIPPED («reenviada a mano»), so the command does not send the same copy again. One conditional UPDATE:
+    a row a worker is sending right now is left alone (at least once).
+    """
+    from .models import FiscalDocumentMailDelivery as Delivery
+
+    now = timezone.now()
+    target = {'document': document} if document is not None else {'void_communication': void}
+    return Delivery.objects.filter(
+        _claim_is_free(now), kind=Delivery.Kind.COPY,
+        status__in=(Delivery.Status.PENDING, Delivery.Status.FAILED), **target,
+    ).update(status=Delivery.Status.SKIPPED, last_error=RESENT_BY_HAND[:Delivery.MAX_ERROR], updated_at=now)
 
 
 def _claim_is_free(now) -> Q:
@@ -491,7 +518,12 @@ def attempt(delivery_pk):
                 result.update(status=Delivery.Status.FAILED, last_error=_failure(exc))
             else:
                 result.update(status=Delivery.Status.SENT, sent_at=timezone.now(), last_error='')
-    Delivery.objects.filter(pk=delivery_pk).update(**result, updated_at=timezone.now())
+    # Only while THIS claim still holds: a worker whose lease expired and was taken over never overwrites the
+    # new holder's state (its mail may already have gone: at least once).
+    written = Delivery.objects.filter(pk=delivery_pk, claimed_at=now).update(**result, updated_at=timezone.now())
+    if not written:
+        logger.warning('Fiscal copy %s: the claim was taken over by another worker before the result was written; '
+                       'the result of this attempt is not recorded', delivery_pk)
     return Delivery.objects.get(pk=delivery_pk)
 
 

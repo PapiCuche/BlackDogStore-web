@@ -667,7 +667,8 @@ class CompanySettingsAdmin(admin.ModelAdmin):
     list_filter = ('currency',)
     search_fields = ('company__name', 'company__slug', 'contact_email', 'phone')
     list_select_related = ('company',)
-    readonly_fields = ('created_at', 'updated_at')
+    # FISCAL-MAIL-COPY: the copy address is changed only in the panel (validated, audited, `set_at` stamped).
+    readonly_fields = ('created_at', 'updated_at', 'fiscal_copy_email', 'fiscal_copy_email_set_at')
     fieldsets = (
         ('Empresa', {'fields': ('company',)}),
         ('Contacto', {
@@ -690,7 +691,10 @@ class CompanySettingsAdmin(admin.ModelAdmin):
                 'privacy_url',
             ),
         }),
-        ('Notificaciones internas', {'fields': ('order_notification_email', 'fiscal_copy_email')}),
+        ('Notificaciones internas', {
+            'fields': ('order_notification_email', 'fiscal_copy_email', 'fiscal_copy_email_set_at'),
+            'description': 'El correo de copia de comprobantes se cambia en el panel (Configuración › Notificaciones).',
+        }),
         ('Auditoría', {'fields': ('created_at', 'updated_at')}),
     )
 

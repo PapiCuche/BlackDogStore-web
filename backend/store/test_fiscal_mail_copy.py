@@ -1022,3 +1022,94 @@ class OpsStatusTest(Base):
             self.accept(self.signed())
         FiscalDocumentMailDelivery.objects.update(created_at=timezone.now() - timedelta(minutes=31))
         self.assertIn('ATENCIÓN copias fiscales', self.run_status())
+
+
+# ---------------------------------------------------------------------------
+# Re-review of #499
+# ---------------------------------------------------------------------------
+
+class ManualResendClosesTheAutomaticRowTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.manager, _ = _p2d_member(self.company, 'close_manager', ('company.view', 'company.manage'))
+        self.api = APIClient()
+        self.api.force_authenticate(self.manager)
+
+    def resend(self, document):
+        return self.api.post(f'/api/admin/fiscal-documents/{document.pk}/send-copy/', {}, format='json')
+
+    def counts(self):
+        return self.api.get('/api/admin/fiscal-copies/').json()['counts']
+
+    def test_a_failed_automatic_copy_resent_by_hand_is_not_sent_again(self):
+        with patch('django.core.mail.backends.locmem.EmailBackend.send_messages',
+                   side_effect=smtplib.SMTPServerDisconnected('down')):
+            document = self.accept(self.signed())
+        self.assertEqual(self.counts()['failed'], 1)
+
+        self.assertEqual(self.resend(document).status_code, 200)
+        automatic = FiscalDocumentMailDelivery.objects.get(document=document, kind='copy')
+        self.assertEqual(automatic.status, 'skipped')
+        self.assertIn('reenviada a mano', automatic.last_error)
+        call_command('send_fiscal_copies', stdout=StringIO())
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(self.counts()['failed'], 0)
+
+    def test_a_pending_boleta_resent_by_hand_is_not_sent_again(self):
+        boleta = self.signed(receipt='boleta')
+        self.accept_summary(self.summary(boleta))
+        self.assertEqual(self.counts()['pending'], 1)
+
+        self.assertEqual(self.resend(boleta).status_code, 200)
+        self.assertEqual(FiscalDocumentMailDelivery.objects.get(document=boleta, kind='copy').status, 'skipped')
+        call_command('send_fiscal_copies', stdout=StringIO())
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(self.counts()['pending'], 0)
+
+    def test_a_claimed_or_already_sent_automatic_row_is_left_alone(self):
+        document = submit_fiscal_document(self.signed(), _FakeProvider(_accepted()))
+        FiscalDocumentMailDelivery.objects.filter(document=document).update(claimed_at=timezone.now())
+        self.resend(document)
+        self.assertEqual(FiscalDocumentMailDelivery.objects.get(document=document, kind='copy').status, 'pending')
+
+        sent = self.accept(self.signed())
+        self.resend(sent)
+        self.assertEqual(FiscalDocumentMailDelivery.objects.get(document=sent, kind='copy').status, 'sent')
+
+    def test_a_failed_manual_resend_leaves_the_automatic_row_to_be_retried(self):
+        document = submit_fiscal_document(self.signed(), _FakeProvider(_accepted()))
+        with patch('django.core.mail.backends.locmem.EmailBackend.send_messages',
+                   side_effect=smtplib.SMTPServerDisconnected('down')):
+            self.resend(document)
+        self.assertEqual(FiscalDocumentMailDelivery.objects.get(document=document, kind='copy').status, 'pending')
+
+
+class LeaseTakenOverTest(Base):
+    def test_a_worker_whose_lease_was_taken_over_does_not_overwrite_the_new_holder(self):
+        from store import fiscal_mail_copy
+
+        document = submit_fiscal_document(self.signed(), _FakeProvider(_accepted()))
+        delivery = FiscalDocumentMailDelivery.objects.get(document=document)
+        other = timezone.now() + timedelta(minutes=20)
+
+        def taken_over(*args, **kwargs):
+            # While this worker is sending, its lease expired and another worker claimed the row.
+            FiscalDocumentMailDelivery.objects.filter(pk=delivery.pk).update(claimed_at=other)
+            return ['x.XML']
+
+        with patch('store.fiscal_mail_copy._send_document', side_effect=taken_over), \
+                self.assertLogs('store.fiscal_mail_copy', level='WARNING') as logs:
+            fiscal_mail_copy.attempt(delivery.pk)
+
+        row = FiscalDocumentMailDelivery.objects.get(pk=delivery.pk)
+        self.assertEqual((row.status, row.claimed_at, row.attempts), ('pending', other, 0))
+        self.assertTrue(any('claim' in line for line in logs.output))
+
+
+class DjangoAdminTest(TestCase):
+    def test_the_copy_address_is_read_only_in_the_django_admin(self):
+        from django.contrib import admin as django_admin
+
+        model_admin = django_admin.site._registry[CompanySettings]
+        self.assertIn('fiscal_copy_email', model_admin.get_readonly_fields(None, None))
+        self.assertIn('fiscal_copy_email_set_at', model_admin.get_readonly_fields(None, None))

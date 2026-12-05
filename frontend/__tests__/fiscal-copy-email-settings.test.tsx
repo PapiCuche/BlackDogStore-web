@@ -81,6 +81,8 @@ describe('Correo de copia de comprobantes electrónicos', () => {
     expect(input.value).toBe('archivo@taller.test');
     expect(input).toBeEnabled();
     expect(screen.getByText(/copia interna de cada comprobante electrónico/i)).toBeInTheDocument();
+    // Re-review of #499: boletas and retries wait for the scheduled sender, which is not active by default.
+    expect(screen.getByText(/requiere activación del envío programado/)).toBeInTheDocument();
   });
 
   it('is saved with the rest of the settings', async () => {

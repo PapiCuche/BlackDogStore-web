@@ -118,7 +118,7 @@ const NOTIFICATIONS: FieldProps[] = [
   // FISCAL-MAIL-COPY — the server sends here, once, each document SUNAT settled (production only).
   FIELD("Correo de copia de comprobantes electrónicos", "fiscal_copy_email", {
     type: "email",
-    hint: "Recibe una copia interna de cada comprobante electrónico aceptado por SUNAT (factura, boleta y notas): XML firmado, PDF y constancia (CDR). Una sola dirección. Si está vacío no se envía ninguna copia.",
+    hint: "Recibe una copia interna de cada comprobante electrónico aceptado por SUNAT (factura, boleta y notas): XML firmado, PDF y constancia (CDR). Facturas y notas salen al aceptarse; las boletas (cuando SUNAT acepta su resumen diario) y los reintentos esperan al envío periódico del servidor, que requiere activación del envío programado. Una sola dirección. Si está vacío no se envía ninguna copia.",
   }),
 ];
 
