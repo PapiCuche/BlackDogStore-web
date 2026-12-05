@@ -16,6 +16,7 @@ What is pinned here:
   · the settings API validates the address and the public config never shows it.
 """
 import smtplib
+from datetime import timedelta
 from decimal import Decimal
 from io import StringIO
 from unittest.mock import patch
@@ -23,7 +24,7 @@ from unittest.mock import patch
 from django.core import mail
 from django.core.cache import cache
 from django.core.management import call_command
-from django.test import SimpleTestCase, TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -205,7 +206,7 @@ class InvoiceTest(Base):
         from store import fiscal_mail_copy
 
         with self.captureOnCommitCallbacks(execute=True):
-            fiscal_mail_copy.schedule([document.pk])
+            fiscal_mail_copy.enqueue([document.pk], send=True)
         call_command('send_fiscal_copies', stdout=StringIO())
 
         self.assertEqual(len(mail.outbox), 1)
@@ -300,6 +301,10 @@ class BoletaTest(Base):
         self.assertEqual(mail.outbox, [])
 
         self.accept_summary(summary)
+        # The poll request only QUEUES the copy: nothing is drawn or sent inside it.
+        self.assertEqual(mail.outbox, [])
+        self.assertEqual(FiscalDocumentMailDelivery.objects.get(document=boleta).status, 'pending')
+        call_command('send_fiscal_copies', stdout=StringIO())
 
         self.assertEqual(len(mail.outbox), 1)
         message = mail.outbox[0]
@@ -321,9 +326,17 @@ class BoletaTest(Base):
 
     def test_one_copy_per_boleta_of_the_summary(self):
         first, second = self.signed(receipt='boleta'), self.signed(receipt='boleta')
-        self.accept_summary(self.summary(first, second))
+        with patch('store.fiscal_mail_copy.attempt') as attempt, \
+                patch('store.fiscal_pdf_services.generate_fiscal_pdf') as pdf:
+            self.accept_summary(self.summary(first, second))
+        attempt.assert_not_called()
+        pdf.assert_not_called()
+        self.assertEqual(mail.outbox, [])
+        self.assertEqual(FiscalDocumentMailDelivery.objects.filter(status='pending').count(), 2)
+        call_command('send_fiscal_copies', stdout=StringIO())
         self.assertEqual(len(mail.outbox), 2)
-        self.assertEqual(FiscalDocumentMailDelivery.objects.count(), 2)
+        call_command('send_fiscal_copies', stdout=StringIO())
+        self.assertEqual(len(mail.outbox), 2)
 
 
 class FailureTest(Base):
@@ -341,7 +354,7 @@ class FailureTest(Base):
         self.assertNotIn('archivo', delivery.last_error)
 
     def test_any_failure_of_the_copy_never_reaches_the_fiscal_flow(self):
-        with patch('store.fiscal_mail_copy.copy_automatically', side_effect=RuntimeError('bug')):
+        with patch('store.fiscal_mail_copy.attempt', side_effect=RuntimeError('bug')):
             document = self.accept(self.signed())
         self.assertEqual(document.status, FiscalDocumentStatus.ACCEPTED)
 
@@ -391,6 +404,98 @@ class RetryCommandTest(Base):
         call_command('send_fiscal_copies', stdout=StringIO())
         self.assertEqual(mail.outbox, [])
         self.assertEqual(FiscalDocumentMailDelivery.objects.get().status, 'skipped')
+
+
+class QueuedInsideTheSettlingTransactionTest(Base):
+    def test_the_row_exists_even_if_the_after_commit_send_never_runs(self):
+        # No `captureOnCommitCallbacks`: the callback never runs, like a process that died right after the commit.
+        document = submit_fiscal_document(self.signed(), _FakeProvider(_accepted()))
+        delivery = FiscalDocumentMailDelivery.objects.get(document=document)
+        self.assertEqual((delivery.kind, delivery.status, delivery.attempts), ('copy', 'pending', 0))
+        self.assertEqual(mail.outbox, [])
+        call_command('send_fiscal_copies', stdout=StringIO())
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_a_database_error_while_queueing_never_breaks_the_fiscal_transaction(self):
+        from django.db import DatabaseError
+
+        with patch.object(FiscalDocumentMailDelivery.objects, 'bulk_create', side_effect=DatabaseError('boom')):
+            document = self.accept(self.signed())
+        self.assertEqual(FiscalDocument.objects.get(pk=document.pk).status, FiscalDocumentStatus.ACCEPTED)
+        self.assertIsNotNone(FiscalDocument.objects.get(pk=document.pk).cdr_accepted_at)
+        self.assertFalse(FiscalDocumentMailDelivery.objects.exists())
+
+    def test_a_row_another_process_holds_is_not_sent_twice(self):
+        document = submit_fiscal_document(self.signed(), _FakeProvider(_accepted()))
+        FiscalDocumentMailDelivery.objects.filter(document=document).update(claimed_at=timezone.now())
+        call_command('send_fiscal_copies', stdout=StringIO())
+        self.assertEqual(mail.outbox, [])
+        # A claim that outlived its lease (the process died mid-send) is taken again.
+        FiscalDocumentMailDelivery.objects.filter(document=document).update(
+            claimed_at=timezone.now() - timedelta(hours=1))
+        call_command('send_fiscal_copies', stdout=StringIO())
+        self.assertEqual(len(mail.outbox), 1)
+
+
+class BackfillTest(Base):
+    """`send_fiscal_copies` also finds settled documents that never got their row."""
+
+    def settled_without_row(self, *, days_ago=0):
+        document = self.accept(self.signed())
+        FiscalDocumentMailDelivery.objects.all().delete()
+        FiscalDocument.objects.filter(pk=document.pk).update(
+            cdr_accepted_at=timezone.now() - timedelta(days=days_ago))
+        mail.outbox = []
+        return document
+
+    def test_a_recent_document_without_a_row_is_copied(self):
+        document = self.settled_without_row(days_ago=1)
+        call_command('send_fiscal_copies', stdout=StringIO())
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(FiscalDocumentMailDelivery.objects.get(document=document).status, 'sent')
+        call_command('send_fiscal_copies', stdout=StringIO())
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_older_than_three_days_is_left_alone_by_default(self):
+        self.settled_without_row(days_ago=10)
+        call_command('send_fiscal_copies', stdout=StringIO())
+        self.assertEqual(mail.outbox, [])
+        self.assertFalse(FiscalDocumentMailDelivery.objects.exists())
+
+    def test_since_widens_the_window(self):
+        self.settled_without_row(days_ago=10)
+        since = (timezone.localdate() - timedelta(days=15)).isoformat()
+        call_command('send_fiscal_copies', '--since', since, stdout=StringIO())
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_nothing_settled_before_the_address_was_configured(self):
+        self.settled_without_row(days_ago=1)
+        CompanySettings.objects.filter(company=self.company).update(fiscal_copy_email_set_at=timezone.now())
+        since = (timezone.localdate() - timedelta(days=15)).isoformat()
+        call_command('send_fiscal_copies', '--since', since, stdout=StringIO())
+        self.assertEqual(mail.outbox, [])
+
+    def test_a_boleta_of_an_accepted_summary_without_a_row_is_copied(self):
+        boleta = self.signed(receipt='boleta')
+        self.accept_summary(self.summary(boleta))
+        FiscalDocumentMailDelivery.objects.all().delete()
+        call_command('send_fiscal_copies', stdout=StringIO())
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn('informada en el resumen diario', mail.outbox[0].body)
+
+    def test_dry_run_creates_nothing(self):
+        self.settled_without_row(days_ago=1)
+        out = StringIO()
+        call_command('send_fiscal_copies', '--dry-run', stdout=out)
+        self.assertFalse(FiscalDocumentMailDelivery.objects.exists())
+        self.assertEqual(mail.outbox, [])
+        self.assertIn('1 sin copia', out.getvalue())
+
+    def test_a_company_without_an_address_is_never_backfilled(self):
+        _set_copy(self.other, '')
+        self.accept(self.signed(self.other))
+        call_command('send_fiscal_copies', stdout=StringIO())
+        self.assertEqual(mail.outbox, [])
 
 
 class IsolationTest(Base):
@@ -472,6 +577,16 @@ class ManualResendTest(Base):
         self.assertEqual(mail.outbox, [])
         self.assertFalse(FiscalDocumentMailDelivery.objects.exists())
 
+    def test_a_failed_manual_resend_is_not_retried_by_the_command(self):
+        document = self.accept(self.signed())
+        mail.outbox = []
+        with patch('django.core.mail.backends.locmem.EmailBackend.send_messages',
+                   side_effect=smtplib.SMTPServerDisconnected('down')):
+            self.post(self.manager, document)
+        call_command('send_fiscal_copies', stdout=StringIO())
+        self.assertEqual(mail.outbox, [])
+        self.assertEqual(FiscalDocumentMailDelivery.objects.get(kind='copy_manual').status, 'failed')
+
     def test_a_failed_resend_answers_502_and_is_audited(self):
         document = self.accept(self.signed())
         with patch('django.core.mail.backends.locmem.EmailBackend.send_messages',
@@ -503,6 +618,16 @@ class SettingsApiTest(Base):
         log = AdminAuditLog.objects.filter(action='company_settings_updated').latest('pk')
         self.assertIn('fiscal_copy_email', log.metadata['changed_fields'])
         self.assertNotIn('nuevo@empresa-a.test', str(log.metadata))
+
+    def test_changing_it_stamps_when_it_was_configured(self):
+        before = timezone.now()
+        self.api(self.manager).patch(
+            '/api/admin/company-settings/', {'fiscal_copy_email': 'nuevo@empresa-a.test'}, format='json')
+        stamped = CompanySettings.objects.get(company=self.company).fiscal_copy_email_set_at
+        self.assertIsNotNone(stamped)
+        self.assertGreaterEqual(stamped, before)
+        self.api(self.manager).patch('/api/admin/company-settings/', {'phone': '+51 999'}, format='json')
+        self.assertEqual(CompanySettings.objects.get(company=self.company).fiscal_copy_email_set_at, stamped)
 
     def test_it_can_be_emptied(self):
         response = self.api(self.manager).patch('/api/admin/company-settings/', {'fiscal_copy_email': ''},
@@ -558,3 +683,38 @@ class MigrationTest(SimpleTestCase):
         self.assertIn('0203', str(caught.exception))
         model.objects.count.return_value = 0
         self.assertIsNone(module.refuse_reverse_with_copies(apps, None))
+
+
+@_MAIL
+class AfterTheCommitTest(TransactionTestCase):
+    """For real commits: the fiscal status is committed before the mail, and nothing is locked while it is sent."""
+
+    def setUp(self):
+        cache.clear()
+        mail.outbox = []
+        self.base = Base()
+        self.base.company = _p3_company('copia-fiscal-tx', 'Tienda Fiscal TX', tax_id=RUC_A,
+                                        legal_name='TIENDA FISCAL TX SAC')
+        _set_copy(self.base.company, COPY_A)
+
+    def test_the_status_is_committed_even_if_the_mail_raises_and_no_transaction_is_open_while_sending(self):
+        from django.db import connection
+
+        seen = {}
+
+        def refuse(messages):
+            seen['in_atomic_block'] = connection.in_atomic_block
+            seen['status'] = FiscalDocument.objects.get(pk=document.pk).status
+            raise smtplib.SMTPServerDisconnected('down')
+
+        document = self.base.signed()
+        with patch('django.core.mail.backends.locmem.EmailBackend.send_messages', side_effect=refuse):
+            result = submit_fiscal_document(document, _FakeProvider(_accepted()))
+
+        self.assertEqual(result.status, FiscalDocumentStatus.ACCEPTED)
+        self.assertEqual(seen, {'in_atomic_block': False, 'status': FiscalDocumentStatus.ACCEPTED})
+        self.assertEqual(FiscalDocument.objects.get(pk=document.pk).status, FiscalDocumentStatus.ACCEPTED)
+        delivery = FiscalDocumentMailDelivery.objects.get(document=document)
+        self.assertEqual((delivery.status, delivery.attempts), ('failed', 1))
+        self.assertIsNone(delivery.claimed_at)
+

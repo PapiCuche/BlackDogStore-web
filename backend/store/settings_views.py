@@ -452,6 +452,13 @@ class AdminCompanySettingsView(APIView):
                     except DjangoValidationError as exc:
                         return Response(exc.message_dict, status=status.HTTP_400_BAD_REQUEST)
                 settings_ser.save()
+                if 'fiscal_copy_email' in settings_changed:
+                    # FISCAL-MAIL-COPY: the catch-up of `send_fiscal_copies` never mails what was settled
+                    # before the address existed.
+                    from django.utils import timezone
+
+                    CompanySettings.objects.filter(pk=settings_row.pk).update(
+                        fiscal_copy_email_set_at=timezone.now())
                 if 'document_logo_url' in settings_changed:
                     storefront_media.release(
                         [previous_logo], company=company, actor=request.user, request=request)

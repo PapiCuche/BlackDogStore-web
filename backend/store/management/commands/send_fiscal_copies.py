@@ -1,45 +1,57 @@
 """
-FISCAL-MAIL-COPY — retry the internal copies of settled electronic documents that did not go.
+FISCAL-MAIL-COPY — send the internal copies of settled electronic documents that have not gone yet.
 
-    python manage.py send_fiscal_copies [--company <slug|id>] [--dry-run] [--limit 200]
+    python manage.py send_fiscal_copies [--company <slug|id>] [--since AAAA-MM-DD] [--dry-run] [--limit 200]
 
-The first attempt happens right after the transaction that settles the document. This is everything
-else: a copy whose attempt failed (the mail server was down) and one left pending because the process
-died before trying. Pending or failed, fewer than five attempts (`fiscal_mail_copy.MAX_ATTEMPTS`).
+Three things, in this order:
 
-The address is read from the company's settings at the moment of sending: a company that removed it
-since gets a SKIPPED row, never a guess. Safe to run twice at once (each row is locked while it is sent).
-It never sends a copy that already went and never raises for one bad row. No timer is installed for it.
+  1. CATCH UP. A settled production document of a company with a copy address and NO `copy` row (the
+     process died before the row was written, or writing it failed) gets one — only if it was settled
+     inside the window: from `--since` (default: the last 3 days, `fiscal_mail_copy.DEFAULT_CATCH_UP_DAYS`)
+     and never before the company configured the address (`fiscal_copy_email_set_at`). Configuring an
+     address does not mail the years before it; the manual resend is there for an older document.
+  2. SEND what is queued: the boletas of an accepted daily summary are only queued by the summary poll.
+  3. RETRY automatic copies that failed (fewer than five attempts). A manual resend that failed is not
+     retried: the person saw it fail.
+
+The address is read from the company's settings at the moment of sending: a company that removed it since
+gets a SKIPPED row, never a guess. Safe to run twice at once (each row is claimed while it is sent). It is
+at least once: see `fiscal_mail_copy`. It never raises for one bad row. No timer is installed for it.
 """
+from datetime import datetime, time
+
 from django.core.management.base import BaseCommand, CommandError
+from django.utils import timezone
 
 from store import fiscal_mail_copy
 from store.models import Company, FiscalDocumentMailDelivery as Delivery
 
 
 class Command(BaseCommand):
-    help = 'Reintenta las copias internas de comprobantes electrónicos pendientes o fallidas.'
+    help = 'Envía y reintenta las copias internas de comprobantes electrónicos liquidados ante SUNAT.'
 
     def add_arguments(self, parser):
         parser.add_argument('--company', help='Slug o id de la empresa. Sin él, todas.')
-        parser.add_argument('--dry-run', action='store_true', help='Sólo cuenta; no envía nada.')
+        parser.add_argument('--since', help='AAAA-MM-DD: desde cuándo buscar comprobantes sin copia '
+                                            f'(por defecto, los últimos {fiscal_mail_copy.DEFAULT_CATCH_UP_DAYS} días).')
+        parser.add_argument('--dry-run', action='store_true', help='Sólo cuenta; no crea ni envía nada.')
         parser.add_argument('--limit', type=int, default=200)
 
     def handle(self, *args, **options):
-        company = None
-        if options.get('company'):
-            raw = str(options['company']).strip()
-            company = Company.objects.filter(slug=raw).first() or (
-                Company.objects.filter(pk=int(raw)).first() if raw.isdigit() else None)
-            if company is None:
-                raise CommandError(f'No existe la empresa «{raw}».')
+        company = self._company(options.get('company'))
+        since = self._since(options.get('since'))
+        limit = max(1, options['limit'])
 
-        ids = list(fiscal_mail_copy.due_for_retry(company=company).values_list('pk', flat=True)
-                   [: max(1, options['limit'])])
+        missing = fiscal_mail_copy.missing_copies(company=company, since=since)[:limit]
         if options['dry_run']:
-            self.stdout.write(f'Copias de comprobantes: {len(ids)} por enviar (simulación: no se envió nada).')
+            due = fiscal_mail_copy.due_for_retry(company=company).count()
+            self.stdout.write(f'Copias de comprobantes: {len(missing)} sin copia, {due} por enviar o reintentar '
+                              f'(simulación: no se creó ni envió nada).')
             return
 
+        created = fiscal_mail_copy.create_missing(missing) if missing else []
+        due = list(fiscal_mail_copy.due_for_retry(company=company).values_list('pk', flat=True)[:limit])
+        ids = list(dict.fromkeys(created + due))[:limit]
         sent = failed = skipped = 0
         for delivery_id in ids:
             try:
@@ -57,4 +69,26 @@ class Command(BaseCommand):
             else:
                 failed += 1
         self.stdout.write(
-            f'Copias de comprobantes: {len(ids)} por enviar, {sent} enviadas, {failed} fallidas, {skipped} omitidas.')
+            f'Copias de comprobantes: {len(missing)} sin copia, {len(ids)} por enviar, {sent} enviadas, '
+            f'{failed} fallidas, {skipped} omitidas.')
+
+    @staticmethod
+    def _company(raw):
+        if not raw:
+            return None
+        raw = str(raw).strip()
+        company = Company.objects.filter(slug=raw).first() or (
+            Company.objects.filter(pk=int(raw)).first() if raw.isdigit() else None)
+        if company is None:
+            raise CommandError(f'No existe la empresa «{raw}».')
+        return company
+
+    @staticmethod
+    def _since(raw):
+        if not raw:
+            return None
+        try:
+            day = datetime.strptime(str(raw).strip(), '%Y-%m-%d').date()
+        except ValueError:
+            raise CommandError('--since debe ser una fecha AAAA-MM-DD.') from None
+        return timezone.make_aware(datetime.combine(day, time.min))

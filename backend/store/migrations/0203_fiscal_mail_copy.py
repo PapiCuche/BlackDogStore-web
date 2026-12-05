@@ -1,8 +1,8 @@
 """
 FISCAL-MAIL-COPY — the internal copy of each settled electronic document, by e-mail.
 
-Schema, additive: the column `store_companysettings.fiscal_copy_email` (empty by default, with a database default so
-the previous release can still insert settings rows) and the table `store_fiscaldocumentmaildelivery` (the outbox of
+Schema, additive: the columns `store_companysettings.fiscal_copy_email` (empty by default, with a database default so
+the previous release can still insert settings rows) and `fiscal_copy_email_set_at` (nullable), and the table `store_fiscaldocumentmaildelivery` (the outbox of
 copies: masked recipient and keyed digest, never the address). No data.
 
 DEPENDS ON 0202 (`0202_fiscal_administrative_review`), so the store graph keeps ONE leaf: this node.
@@ -105,6 +105,11 @@ class Migration(migrations.Migration):
             name='fiscal_copy_email',
             field=models.EmailField(blank=True, db_default='', default='', max_length=254),
         ),
+        migrations.AddField(
+            model_name='companysettings',
+            name='fiscal_copy_email_set_at',
+            field=models.DateTimeField(blank=True, null=True),
+        ),
         migrations.CreateModel(
             name='FiscalDocumentMailDelivery',
             fields=[
@@ -115,6 +120,7 @@ class Migration(migrations.Migration):
                 ('recipient_digest', models.CharField(blank=True, max_length=64)),
                 ('attachments', models.JSONField(blank=True, default=list)),
                 ('attempts', models.PositiveSmallIntegerField(default=0)),
+                ('claimed_at', models.DateTimeField(blank=True, null=True)),
                 ('last_error', models.CharField(blank=True, max_length=300)),
                 ('sent_at', models.DateTimeField(blank=True, null=True)),
                 ('created_at', models.DateTimeField(auto_now_add=True)),

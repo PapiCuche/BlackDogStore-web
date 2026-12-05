@@ -1255,10 +1255,11 @@ def submit_fiscal_document(document: FiscalDocument, provider) -> FiscalDocument
             campos += record_cdr_evidence(document, result)
         document.save(update_fields=campos)
         if document.is_accepted:
-            # FISCAL-MAIL-COPY: la copia interna sale DESPUÉS del commit y nunca rompe este flujo.
-            from .fiscal_mail_copy import schedule as schedule_fiscal_copy
+            # FISCAL-MAIL-COPY: la fila de la copia se escribe aquí (en su propio savepoint, nunca rompe
+            # esta transacción); el envío, un solo intento, sale DESPUÉS del commit y sin bloqueo.
+            from .fiscal_mail_copy import enqueue as enqueue_fiscal_copy
 
-            schedule_fiscal_copy([document.pk])
+            enqueue_fiscal_copy([document.pk], send=True)
         # Un ZIP que no se pudo abrir se guarda como evidencia, sin inventar CDR (#179).
         keep_unreadable_zip(FiscalDocument, document.pk, result)
     return document
@@ -1530,10 +1531,10 @@ def _apply_reconciliation(document: FiscalDocument, result) -> ReconciliationRes
             campos.append('cdr_accepted_at')
         fresh.save(update_fields=campos)
         if fresh.is_accepted:
-            # FISCAL-MAIL-COPY: la misma copia por el otro camino; una sola por documento.
-            from .fiscal_mail_copy import schedule as schedule_fiscal_copy
+            # FISCAL-MAIL-COPY: la misma copia por el otro camino; una sola fila por documento.
+            from .fiscal_mail_copy import enqueue as enqueue_fiscal_copy
 
-            schedule_fiscal_copy([fresh.pk])
+            enqueue_fiscal_copy([fresh.pk], send=True)
 
     return ReconciliationResult(
         fresh, 'reconciled', new_status=new_status,

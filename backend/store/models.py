@@ -4122,6 +4122,10 @@ class CompanySettings(models.Model):
     # never public (`build_storefront_config_payload` does not carry it).
     # `db_default`: the previous release (code-only rollback) inserts settings rows without this column.
     fiscal_copy_email = models.EmailField(blank=True, default='', db_default='')
+    #: When `fiscal_copy_email` was last changed through the settings screen. The catch-up of
+    #: `send_fiscal_copies` never mails a document settled before it (no years of history on day one).
+    #: NULL (never changed there, or changed in the Django admin): only the last few days are caught up.
+    fiscal_copy_email_set_at = models.DateTimeField(null=True, blank=True)
 
     # M12B — may a device leave the shop with a balance outstanding?
     #
@@ -11881,6 +11885,9 @@ class FiscalDocumentMailDelivery(models.Model):
     #: The file names that went, in order. Never their content.
     attachments = models.JSONField(default=list, blank=True)
     attempts = models.PositiveSmallIntegerField(default=0)
+    #: The lease of the process sending it right now (NULL: nobody). The send runs with no lock and no
+    #: transaction open; a lease older than `fiscal_mail_copy.CLAIM_LEASE` belongs to a process that died.
+    claimed_at = models.DateTimeField(null=True, blank=True)
     last_error = models.CharField(max_length=MAX_ERROR, blank=True)
     requested_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
