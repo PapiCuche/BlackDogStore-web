@@ -210,6 +210,11 @@ def _summary_customer(doc_type: str, doc_number: str) -> dict:
     return {'customer_doc_type': doc_type, 'customer_doc_number': doc_number or '-'}
 
 
+def _line_percent(document) -> Decimal:
+    """La tasa del IGV que firmó la boleta, en porcentaje (`tax_rate` 0.1800 → 18.00). RC-IGV-RATE-01."""
+    return (Decimal(document.tax_rate) * 100).quantize(Decimal('0.01'))
+
+
 def _build_summary_data(summary: FiscalDailySummary) -> SummaryData:
     rows = list(summary.lines.select_related('document').defer(*_DOCUMENT_BLOBS).order_by('line_id'))
     if not rows:
@@ -230,7 +235,8 @@ def _build_summary_data(summary: FiscalDailySummary) -> SummaryData:
             total=row.document.total,
             taxable_amount=row.document.taxable_amount,
             exempt_amount=Decimal('0.00'), unaffected_amount=Decimal('0.00'),
-            tax_amount=row.document.tax_amount)
+            tax_amount=row.document.tax_amount,
+            tax_percent=_line_percent(row.document))
         for row in rows
     )
     return SummaryData(

@@ -59,6 +59,9 @@ class SummaryLine:
     exempt_amount: Decimal      # exoneradas
     unaffected_amount: Decimal  # inafectas
     tax_amount: Decimal         # IGV
+    #: La TASA del IGV de la boleta en porcentaje (18.00). Obligatoria: sin `cbc:Percent` SUNAT rechaza el resumen con
+    #: 2992 «Tasa del tributo faltante para código 1000» (evidencia BETA R18, 2026-12-04; RC-IGV-RATE-01).
+    tax_percent: Decimal
 
 
 @dataclass(frozen=True)
@@ -139,6 +142,8 @@ def _line(parent, line: SummaryLine, currency: str):
     subtotal = _el(tax_total, CAC_NS, 'TaxSubtotal')
     _el(subtotal, CBC_NS, 'TaxAmount', _money(line.tax_amount), currencyID=currency)
     category = _el(subtotal, CAC_NS, 'TaxCategory')
+    # La tasa va ANTES del esquema (orden UBL de cac:TaxCategory).
+    _el(category, CBC_NS, 'Percent', _money(line.tax_percent))
     scheme = _el(category, CAC_NS, 'TaxScheme')
     _el(scheme, CBC_NS, 'ID', '1000')
     _el(scheme, CBC_NS, 'Name', 'IGV')
@@ -226,6 +231,14 @@ def validate_summary_structure(xml: bytes) -> None:
             raise SummaryStructureError(
                 f'Línea {n}: se esperan 3 sac:BillingPayment (gravadas, '
                 f'exoneradas, inafectas).')
+        # RC-IGV-RATE-01: sin la tasa SUNAT rechaza el resumen (2992).
+        # La tasa del bloque del IGV (esquema 1000), no la de cualquier otro tributo.
+        percent = next((
+            category.findtext(_q(CBC_NS, 'Percent'))
+            for category in line.iter(_q(CAC_NS, 'TaxCategory'))
+            if category.findtext(f'{_q(CAC_NS, "TaxScheme")}/{_q(CBC_NS, "ID")}') == '1000'), None)
+        if not percent:
+            raise SummaryStructureError(f'Línea {n}: falta la tasa del IGV (cbc:Percent).')
 
 
 def build_summary_xml(data: SummaryData) -> bytes:
