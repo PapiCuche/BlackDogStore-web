@@ -63,12 +63,21 @@ PENDING_INTEGRATION_OFF = (
     'por SUNAT (SOL u otro medio) al cobrar o entregar. La facturación electrónica del sistema está '
     'desactivada; la nota de venta no reemplaza al comprobante.'
 )
-#: The same warning while the integration is ON: this version operates only
-#: SUNAT's BETA (test) environment, whose documents have no tax validity.
+#: The same warning while the integration is ON in SUNAT's BETA (test)
+#: environment, whose documents have no tax validity.
 PENDING_INTEGRATION_BETA = (
     'Esta venta no tiene un comprobante electrónico aceptado por SUNAT en el sistema: emite la boleta '
     'o factura por SUNAT (SOL u otro medio) al cobrar o entregar. La emisión del sistema opera sólo en el '
     'entorno de pruebas de SUNAT, sin validez tributaria; la nota de venta no reemplaza al comprobante.'
+)
+#: The same warning while the console operates SUNAT PRODUCTION: the system's
+#: receipts are real, so the sale may already have one on its way (signed, sent,
+#: or waiting for its daily summary). Never says «pruebas».
+PENDING_INTEGRATION_PRODUCTION = (
+    'Esta venta todavía no tiene un comprobante electrónico aceptado por SUNAT en el sistema. Si el '
+    'sistema ya lo generó, termínalo en su panel (la factura se firma y se envía; la boleta se informa '
+    'en el resumen diario); si no, emite la boleta o factura por SUNAT (SOL u otro medio) al cobrar o '
+    'entregar. La nota de venta no reemplaza al comprobante.'
 )
 REFUNDED_NOTICE = (
     'Venta cobrada y luego reembolsada (estado antiguo): revisa en el centro contable si le falta su '
@@ -161,9 +170,22 @@ def integration_enabled() -> bool:
         return False
 
 
+def production_operating() -> bool:
+    """Whether the SUNAT console asks for PRODUCTION. Unreadable is «no», never a 500 on a sale screen."""
+    from .fiscal_config import intended_environment
+    from .models import FiscalEnvironment
+
+    try:
+        return intended_environment() == FiscalEnvironment.PRODUCTION
+    except Exception:
+        return False
+
+
 def pending_warning(enabled: bool | None = None) -> str:
     enabled = integration_enabled() if enabled is None else enabled
-    return PENDING_INTEGRATION_BETA if enabled else PENDING_INTEGRATION_OFF
+    if not enabled:
+        return PENDING_INTEGRATION_OFF
+    return PENDING_INTEGRATION_PRODUCTION if production_operating() else PENDING_INTEGRATION_BETA
 
 
 def _state(order) -> str:

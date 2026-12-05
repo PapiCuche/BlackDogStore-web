@@ -116,6 +116,24 @@ class CoverageStateTest(CoverageBase):
         self.assertIn('entorno de pruebas', result['warning'])
 
     @override_settings(**FISCAL_ON)
+    def test_with_the_console_in_production_the_warning_does_not_say_beta(self):
+        from unittest import mock
+
+        with mock.patch.object(receipt_coverage, 'production_operating', return_value=True):
+            result = receipt_coverage.coverage(self.order())
+        self.assertEqual(result['warning'], receipt_coverage.PENDING_INTEGRATION_PRODUCTION)
+        self.assertNotIn('entorno de pruebas', result['warning'])
+        self.assertIn('aceptado por SUNAT', result['warning'])
+        self.assertIn('resumen diario', result['warning'])
+        self.assertIn('la nota de venta no reemplaza al comprobante', result['warning'].lower())
+
+    def test_production_operating_is_false_when_the_console_cannot_be_read(self):
+        from unittest import mock
+
+        with mock.patch('store.fiscal_config.intended_environment', side_effect=RuntimeError('x')):
+            self.assertFalse(receipt_coverage.production_operating())
+
+    @override_settings(**FISCAL_ON)
     def test_an_accepted_beta_receipt_is_not_evidence(self):
         order = self.order(receipt=Order.ReceiptType.FACTURA)
         self.accepted_document(order)
