@@ -29,6 +29,8 @@ KINDS = frozenset({
     'notification', 'smtp_test',
     # SALES-EMAIL-03: one document of a sale, sent on purpose to another address.
     'document_copy',
+    # FISCAL-MAIL-COPY: the internal copy of a settled electronic document.
+    'fiscal_copy',
 })
 # Kinds nobody asked for by doing something: they must say how to stop them.
 MARKETING_KINDS = frozenset()

@@ -840,7 +840,10 @@ class TheMigrationTest(SimpleTestCase):
         from django.db.migrations.loader import MigrationLoader
 
         loader = MigrationLoader(None, ignore_no_migrations=True)
-        self.assertEqual(loader.graph.leaf_nodes('store'), [('store', self.NODE)])
+        # One leaf, and this node under it (later nodes, e.g. 0203, depend on it).
+        leaves = loader.graph.leaf_nodes('store')
+        self.assertEqual(len(leaves), 1)
+        self.assertIn(('store', self.NODE), loader.graph.forwards_plan(leaves[0]))
 
     def test_the_chain_guards_in_order(self):
         operations = self.module().Migration.operations

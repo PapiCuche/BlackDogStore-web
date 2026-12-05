@@ -1,0 +1,45 @@
+{
+  "anio": "2026",
+  "asunto": "[[Nombre de la tienda]] Factura [Serie-Número] aceptada por SUNAT",
+  "preheader": "Copia interna de la factura [Serie-Número]. Los archivos van adjuntos.",
+  "etiqueta": "Comprobante electrónico",
+  "titulo": "Factura electrónica [Serie-Número]",
+  "parrafos": [
+    "Copia interna de la factura [Serie-Número], aceptada por SUNAT.",
+    "Adjuntos: [RUC]-01-[Serie]-[Número].XML, [RUC]-01-[Serie]-[Número].pdf, R-[RUC]-01-[Serie]-[Número].XML."
+  ],
+  "datos": {
+    "titulo": "Datos del comprobante",
+    "campos": [
+      {
+        "nombre": "Tipo",
+        "valor": "Factura electrónica"
+      },
+      {
+        "nombre": "Serie y número",
+        "valor": "[Serie-Número]"
+      },
+      {
+        "nombre": "Fecha de emisión",
+        "valor": "[DD/MM/AAAA]"
+      },
+      {
+        "nombre": "Total",
+        "valor": "S/ [Total]"
+      },
+      {
+        "nombre": "Cliente",
+        "valor": "[Nombre o razón social del cliente]"
+      },
+      {
+        "nombre": "Estado",
+        "valor": "Aceptada por SUNAT"
+      }
+    ]
+  },
+  "aviso": {
+    "etiqueta": "Sin representación impresa",
+    "texto": "No se pudo generar la representación impresa (PDF) de este comprobante; esta copia va sin ella."
+  },
+  "motivo": "Recibes este correo porque [Nombre de la tienda] configuró esta dirección como correo de copia de sus comprobantes electrónicos."
+}

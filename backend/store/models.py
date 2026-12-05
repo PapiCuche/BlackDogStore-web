@@ -4117,6 +4117,11 @@ class CompanySettings(models.Model):
     # Empty means no notification is sent, and that is the safe answer: silence
     # is recoverable, a leak is not.
     order_notification_email = models.EmailField(blank=True)
+    # FISCAL-MAIL-COPY — where an internal copy of each settled electronic document of THIS company
+    # goes (XML, PDF, CDR). Empty: no copy is sent. Never a customer's address, never another company's,
+    # never public (`build_storefront_config_payload` does not carry it).
+    # `db_default`: the previous release (code-only rollback) inserts settings rows without this column.
+    fiscal_copy_email = models.EmailField(blank=True, default='', db_default='')
 
     # M12B — may a device leave the shop with a balance outstanding?
     #
@@ -11833,6 +11838,70 @@ class FiscalVoidCommunicationDocument(models.Model):
 
     def __str__(self) -> str:
         return f'{self.void_communication.identifier} · L{self.line_id}'
+
+
+class FiscalDocumentMailDelivery(models.Model):
+    """
+    FISCAL-MAIL-COPY — the outbox of the internal copy of a settled electronic document.
+
+        ONE SETTLED DOCUMENT IS ONE AUTOMATIC COPY.
+
+    When SUNAT settles a production document (01/07/08 accepted by its CDR, a boleta in an
+    accepted daily summary), a row of kind `copy` is written for it — only when the company
+    configured `CompanySettings.fiscal_copy_email`. The partial UNIQUE on the document is what
+    makes a second acceptance, a reconciliation or a retry unable to send a second copy. A
+    resend asked for by a person is a row of its own (`copy_manual`) and may repeat.
+
+    THE ADDRESS IS NOT STORED. It is read from the company's settings each time the copy is
+    sent, so a retry goes where the company says TODAY and never to an address it removed.
+    The row keeps only what an audit needs: the address masked and a keyed digest.
+
+    `last_error` says what KIND of failure happened (and an SMTP code), never the server's
+    message: a refusal quotes the recipient.
+    """
+
+    class Kind(models.TextChoices):
+        COPY = 'copy', 'Copia automática'
+        COPY_MANUAL = 'copy_manual', 'Copia reenviada a mano'
+
+    class Status(models.TextChoices):
+        PENDING = 'pending', 'Pendiente'
+        SENT = 'sent', 'Enviada'
+        FAILED = 'failed', 'Fallida'
+        SKIPPED = 'skipped', 'Omitida'
+
+    MAX_ERROR = 300
+
+    company = models.ForeignKey(Company, on_delete=models.PROTECT, related_name='+')
+    document = models.ForeignKey(FiscalDocument, on_delete=models.CASCADE, related_name='mail_deliveries')
+    kind = models.CharField(max_length=16, choices=Kind.choices, default=Kind.COPY)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING, db_index=True)
+    recipient_masked = models.CharField(max_length=254, blank=True)
+    recipient_digest = models.CharField(max_length=64, blank=True)
+    #: The file names that went, in order. Never their content.
+    attachments = models.JSONField(default=list, blank=True)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    last_error = models.CharField(max_length=MAX_ERROR, blank=True)
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    sent_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = 'Copia de comprobante por correo'
+        verbose_name_plural = 'Copias de comprobantes por correo'
+        ordering = ['-pk']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['document'], condition=models.Q(kind='copy'),
+                name='fiscal_mail_one_automatic_copy_per_document',
+            ),
+        ]
+        indexes = [models.Index(fields=['company', 'status'])]
+
+    def __str__(self) -> str:
+        return f'{self.kind}:{self.document_id}:{self.status}'
 
 
 # ---------------------------------------------------------------------------

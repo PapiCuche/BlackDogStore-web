@@ -443,6 +443,13 @@ def _apply_summary_cdr(summary: FiscalDailySummary, cdr) -> SummaryPollResult:
             # El rechazo es del RESUMEN entero (§52). Se liberan sus boletas para
             # poder informarlas en un resumen nuevo; NO se anulan las boletas.
             fresh.lines.update(superseded=True)
+        elif fresh.is_accepted:
+            # FISCAL-MAIL-COPY: cada boleta informada («adicionar») queda liquidada ahora;
+            # su copia interna sale después del commit y nunca rompe este flujo.
+            from .fiscal_mail_copy import schedule as schedule_fiscal_copy
+
+            schedule_fiscal_copy(list(fresh.lines.filter(superseded=False, condition_code='1')
+                                      .values_list('document_id', flat=True)))
 
     return SummaryPollResult(
         fresh, 'reconciled', sunat_code=cdr.response_code,

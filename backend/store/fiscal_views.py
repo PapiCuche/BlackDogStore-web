@@ -922,6 +922,74 @@ class AdminFiscalDocumentCdrView(APIView):
         return response
 
 
+class AdminFiscalDocumentSendCopyView(APIView):
+    """
+    POST /api/admin/fiscal-documents/{pk}/send-copy/ — FISCAL-MAIL-COPY: volver a enviar la copia interna.
+
+    A la dirección que la EMPRESA DEL COMPROBANTE configuró (`fiscal_copy_email`), nunca a una que se
+    escriba aquí: el cuerpo de la petición no se lee. `company.manage`, porque esa dirección es parte de
+    la configuración de la empresa. Otra empresa u otra sucursal: 404, como uno que no existe.
+
+    Cada envío es una fila nueva (`copy_manual`) y una entrada de `AdminAuditLog` con la dirección
+    ENMASCARADA y su huella, nunca en claro. La respuesta tampoco la repite.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+    throttle_classes = [FiscalIssueThrottle]
+
+    def post(self, request, pk):
+        from . import fiscal_mail_copy
+        from .models import FiscalDocumentMailDelivery as Delivery
+
+        document, error = _fiscal_document(request, pk, 'company.manage')
+        if error:
+            return error
+        try:
+            delivery = fiscal_mail_copy.send_manual_copy(document, actor=request.user)
+        except fiscal_mail_copy.FiscalCopyUnavailable as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        if delivery is None:
+            return Response({'detail': 'Ya se está enviando esta copia. Inténtalo en un momento.'},
+                            status=status.HTTP_409_CONFLICT)
+
+        sent = delivery.status == Delivery.Status.SENT
+        AdminAuditLog.log(
+            actor=request.user,
+            action='fiscal_document_copy_sent' if sent else 'fiscal_document_copy_failed',
+            target_type='fiscal_document',
+            target_id=document.pk,
+            company=document.company,
+            metadata={
+                'document_id': document.pk,
+                'document': document.document_id,
+                'document_type': document.document_type,
+                'delivery_id': delivery.pk,
+                'recipient_masked': delivery.recipient_masked,
+                'recipient_digest': delivery.recipient_digest,
+                'attachments': delivery.attachments,
+                'result': delivery.status,
+                'error': delivery.last_error,
+            },
+            request=request,
+        )
+        body = {
+            'delivery_id': delivery.pk,
+            'status': delivery.status,
+            'recipient_masked': delivery.recipient_masked,
+            'attachments': delivery.attachments,
+        }
+        if sent:
+            return Response({**body, 'detail': f'Copia enviada a {delivery.recipient_masked}.'})
+        if delivery.status == Delivery.Status.SKIPPED:
+            return Response({**body, 'detail': delivery.last_error}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(
+            {**body, 'code': 'smtp_failed',
+             'detail': 'El servidor de correo no aceptó el envío. Revisa la configuración de correo e '
+                       'inténtalo de nuevo.'},
+            status=status.HTTP_502_BAD_GATEWAY,
+        )
+
+
 #: CUÁNDO SE PUEDE IMPRIMIR, y es conservador a propósito.
 #:
 #: Antes de firmar no hay `DigestValue`, así que no hay QR y no hay

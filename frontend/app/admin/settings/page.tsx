@@ -114,6 +114,11 @@ const NOTIFICATIONS: FieldProps[] = [
     type: "email",
     hint: "A dónde llegan los avisos de venta de ESTA empresa. Si está vacío no se envía ninguno — nunca se usa el correo de otra empresa.",
   }),
+  // FISCAL-MAIL-COPY — the server sends here, once, each document SUNAT settled (production only).
+  FIELD("Correo de copia de comprobantes electrónicos", "fiscal_copy_email", {
+    type: "email",
+    hint: "Recibe una copia interna de cada comprobante electrónico aceptado por SUNAT (factura, boleta y notas): XML firmado, PDF y constancia (CDR). Una sola dirección. Si está vacío no se envía ninguna copia.",
+  }),
 ];
 
 // No se pinta con el formulario genérico: es una imagen que se sube, no un texto.

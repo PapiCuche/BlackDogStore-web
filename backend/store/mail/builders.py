@@ -360,6 +360,32 @@ def document_copy(*, store: str, document: str, order_id, notice: str = '') -> d
     }
 
 
+def fiscal_copy(content: dict) -> dict:
+    """
+    The internal copy of a settled electronic document (FISCAL-MAIL-COPY). 13-copia-comprobante.
+
+    `content` is what `fiscal_mail_copy._content` wrote once for this and for the plain bodies: the
+    subject, the title, the status in SUNAT's words that are true for this document («aceptada por
+    SUNAT», or for a boleta «informada en el resumen diario RC-… aceptado por SUNAT»), the fields and
+    the files. The reader is the company itself: no greeting to a customer, no button. The customer's
+    document number is not in it.
+    """
+    return {
+        'asunto': content['subject'],
+        'preheader': content['preheader'],
+        'etiqueta': 'Comprobante electrónico',
+        'titulo': content['title'],
+        'parrafos': [content['intro'], content['files']],
+        'datos': {
+            'titulo': 'Datos del comprobante',
+            'campos': [{'nombre': name, 'valor': value} for name, value in content['fields']],
+        },
+        'aviso': {'etiqueta': 'Sin representación impresa', 'texto': content['notice']} if content['notice'] else None,
+        'motivo': content['reason'],
+        'anio': fmt.year(),
+    }
+
+
 def smtp_test(*, brand: str) -> dict:
     """What a MASTER sends to see the mail server works. Nothing to press. 11-prueba-de-correo."""
     return {

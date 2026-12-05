@@ -364,6 +364,8 @@ export type CompanySettingsPayload = {
   terms_url: string;
   privacy_url: string;
   order_notification_email: string;
+  /** FISCAL-MAIL-COPY: where an internal copy of each settled electronic document goes. Empty: none. */
+  fiscal_copy_email?: string;
   /**
    * CLIENT-SEC-01: an order of this total or more gets one more reason to be
    * reviewed. Null: the company has not named an amount and the rule is off.
