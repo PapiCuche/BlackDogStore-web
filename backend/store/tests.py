@@ -57124,9 +57124,11 @@ class FiscalTicketStatusTest(SimpleTestCase):
         r = self.p._interpret_ticket(_soap_getstatus_ticket('7'), 200, 'h')
         self.assertEqual(r.status, TicketStatus.UNKNOWN_RESPONSE)
 
-    def test_a_soap_fault_is_a_transport_error(self):
+    def test_a_soap_fault_is_an_unknown_response_not_a_transport_error(self):
+        """FISCAL-SUMMARY-OPS: SUNAT answered; a fault is read by a person, not polled in a loop."""
         r = self.p._interpret_ticket(_soap_fault(), 200, 'h')
-        self.assertEqual(r.status, TicketStatus.TRANSPORT_ERROR)
+        self.assertEqual(r.status, TicketStatus.UNKNOWN_RESPONSE)
+        self.assertEqual(r.status_code, '0100')
 
     def test_a_500_is_a_transport_error(self):
         r = self.p._interpret_ticket(b'<x/>', 500, 'h')
