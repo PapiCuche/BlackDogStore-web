@@ -392,7 +392,23 @@ def poll_daily_summary(summary: FiscalDailySummary, provider) -> SummaryPollResu
 
     if result.status == TicketStatus.PROCESSING:
         return SummaryPollResult(summary, 'processing', sunat_code=result.status_code)
-    if result.status in (TicketStatus.TRANSPORT_ERROR, TicketStatus.UNKNOWN_RESPONSE):
+    if result.status == TicketStatus.UNKNOWN_RESPONSE:
+        # SUNAT contestó algo que no es un veredicto (p. ej. un fault 0127 «El ticket no
+        # existe»). NO es un fallo de red que se reintenta en bucle: se GUARDA para que se
+        # vea en el panel y en la bitácora. Tampoco es un rechazo: el resumen sigue abierto
+        # (SUBMITTED, con su ticket) y sus boletas siguen en él. Lo resuelve una persona.
+        with transaction.atomic():
+            fresh = FiscalDailySummary.objects.select_for_update().get(pk=summary.pk)
+            if fresh.is_accepted or fresh.status == FiscalSummaryStatus.REJECTED:
+                return SummaryPollResult(fresh, 'already_terminal',
+                                         sunat_code=fresh.sunat_response_code)
+            fresh.sunat_response_code = (result.status_code or '')[:8]
+            fresh.sunat_response_message = (result.safe_message or '')[:500]
+            fresh.save(update_fields=['sunat_response_code', 'sunat_response_message', 'updated_at'])
+        return SummaryPollResult(fresh, result.status.value,
+                                 sunat_code=result.status_code,
+                                 safe_message=result.safe_message)
+    if result.status == TicketStatus.TRANSPORT_ERROR:
         # No terminal: el ticket sigue vivo, se reintenta luego. No se pierde.
         return SummaryPollResult(summary, result.status.value,
                                  sunat_code=result.status_code,
