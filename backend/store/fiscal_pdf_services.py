@@ -139,6 +139,55 @@ def _document_lines(rep):
         }
 
 
+def _discount_totals(rep) -> dict:
+    """
+    The discounts of the document as its signed XML declares them (FISCAL-PDF-01), without IGV.
+
+    * `item_discounts`: Σ of the lines' `00` discounts (`cac:InvoiceLine/cac:AllowanceCharge/cbc:Amount`);
+    * `global_discount`: Σ of the document's `02` discounts (`/Invoice/cac:AllowanceCharge/cbc:Amount`);
+    * `value_before_discounts`: Σ of each line's value BEFORE its own discount (`LineExtensionAmount` +
+      its `00` discounts). The global discount is not in the lines: they go out undiscounted;
+    * `discounts_total`: the two discounts together, or None when the XML declares none.
+
+    Only sums of XML amounts, at two decimals: nothing is re-taxed or read from the sale. Without any
+    discount the first two and the total are None, and the papers print what they always printed.
+    """
+    from .fiscal.rounding import money
+
+    item = [line.line_discount for line in rep.lines if line.line_discount is not None]
+    item_discounts = money(sum(item, Decimal('0'))) if item else None
+    global_discount = money(rep.global_discount) if rep.global_discount is not None else None
+    declared = [value for value in (item_discounts, global_discount) if value is not None]
+    return {
+        'item_discounts': item_discounts,
+        'global_discount': global_discount,
+        'value_before_discounts': money(sum(
+            (line.line_amount + (line.line_discount or Decimal('0')) for line in rep.lines), Decimal('0'))),
+        'discounts_total': money(sum(declared, Decimal('0'))) if declared else None,
+    }
+
+
+def _discount_rows(ctx: dict, cur: str, *, colon: str = '') -> list[tuple[str, str]]:
+    """
+    The rows the totals print BEFORE «Op. gravada» when the XML declares a discount (FISCAL-PDF-01):
+    «Valor de venta» (before discounts), then «Dsctos. por ítem» and «Dscto. global», each negative.
+    Valor de venta − descuentos = Op. gravada. Without a discount (or from a sample context that
+    carries none of these keys), no row: the block is the one of always.
+    """
+    if not ctx.get('discounts_total'):
+        return []
+    rows = [(f'Valor de venta{colon}', f"{cur} {ctx['value_before_discounts']:.2f}")]
+    if ctx.get('item_discounts'):
+        rows.append((f'Dsctos. por ítem{colon}', f"-{cur} {ctx['item_discounts']:.2f}"))
+    if ctx.get('global_discount'):
+        rows.append((f'Dscto. global{colon}', f"-{cur} {ctx['global_discount']:.2f}"))
+    return rows
+
+
+#: FISCAL-PDF-01: the label of a line's own discount on the rolls, under the line (without IGV, as the XML).
+ROLL_LINE_DISCOUNT_LABEL = '  Dscto. s/IGV'
+
+
 def build_fiscal_context(document: FiscalDocument) -> dict:
     """Los datos de impresión, DERIVADOS DEL XML FIRMADO (autoridad de
     representación), no de tablas vivas ni del timestamp técnico de la fila."""
@@ -211,6 +260,8 @@ def build_fiscal_context(document: FiscalDocument) -> dict:
         'taxable_amount': rep.taxable_amount,
         'tax_amount': rep.tax_amount,
         'total': rep.payable_amount,
+        # FISCAL-PDF-01: the discounts the XML declares (global `02` and per line `00`), as printed totals.
+        **_discount_totals(rep),
         'status_text': _STATUS_TEXT.get(document.status, document.get_status_display()),
         'is_accepted': document.is_accepted,
         'is_test': document.environment != FiscalEnvironment.PRODUCTION,
@@ -642,7 +693,10 @@ def render_fiscal_a4(ctx: dict, *, watermark=None) -> bytes:
 
     # --- importe en letras a la izquierda, totales a la derecha, el total destacado ---
     porcentaje = (ctx['tax_rate'] * 100).normalize()
+    # FISCAL-PDF-01: con un descuento en el XML, «Valor de venta» y los descuentos van antes de
+    # «Op. gravada»; sin ninguno, las tres filas de siempre.
     cifras = Table([
+        *[list(row) for row in _discount_rows(ctx, cur, colon=':')],
         ['Op. gravada:', f"{cur} {ctx['taxable_amount']:.2f}"],
         [f'IGV ({porcentaje:f}%):', f"{cur} {ctx['tax_amount']:.2f}"],
         ['IMPORTE TOTAL:', f"{cur} {ctx['total']:.2f}"],
@@ -834,9 +888,14 @@ def render_fiscal_ticket(ctx: dict, *, watermark=None) -> bytes:
                 f"{cur} {linea['unit_price_with_tax']:.2f}".replace('  x', ' x'),
                 f"{cur} {linea['amount']:.2f}", size=7.5,
             )
+            if linea.get('discount'):
+                # FISCAL-PDF-01: el descuento `00` de la línea, sin IGV, tal como lo dice el XML.
+                cursor.row(ROLL_LINE_DISCOUNT_LABEL, f"-{cur} {linea['discount']:.2f}", size=6.5)
         cursor.rule()
 
         porcentaje = (ctx['tax_rate'] * 100).normalize()
+        for etiqueta, importe in _discount_rows(ctx, cur):
+            cursor.row(etiqueta, importe, size=7.5)
         cursor.row('Op. gravada', f"{cur} {ctx['taxable_amount']:.2f}", size=7.5)
         cursor.row(f'IGV ({porcentaje:f}%)', f"{cur} {ctx['tax_amount']:.2f}", size=7.5)
         cursor.gap(2)

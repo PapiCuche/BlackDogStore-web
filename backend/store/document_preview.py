@@ -435,6 +435,11 @@ def _fiscal_ctx(company, kind: str, lines, design=None) -> dict:
         'taxable_amount': taxable,
         'tax_amount': tax_amount,
         'total': total,
+        # FISCAL-PDF-01: the sample carries no discount, so its totals print as always.
+        'item_discounts': None,
+        'global_discount': None,
+        'value_before_discounts': taxable,
+        'discounts_total': None,
         # Never «Aceptada por SUNAT»: nothing was sent anywhere.
         'status_text': 'MUESTRA · no emitido, sin validez',
         'is_accepted': False,

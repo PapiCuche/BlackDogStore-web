@@ -349,7 +349,7 @@ def fiscal_ticket_from_ctx(ctx: dict, *, paper_width_mm: int = 80, encoding: str
     """
     from ..document_legends import FISCAL_BETA_ROLL_LINES
     from ..document_style import quantity
-    from ..fiscal_pdf_services import _design, _messages, _symbol
+    from ..fiscal_pdf_services import ROLL_LINE_DISCOUNT_LABEL, _design, _discount_rows, _messages, _symbol
 
     money = _symbol(ctx['currency'])
     design = _design(ctx)
@@ -407,10 +407,16 @@ def fiscal_ticket_from_ctx(ctx: dict, *, paper_width_mm: int = 80, encoding: str
         r.row(
             f" {quantity(item['quantity'])} {item['unit_code']} x {money} {item['unit_price_with_tax']:.2f}",
             f"{money} {item['amount']:.2f}")
+        if item.get('discount'):
+            # FISCAL-PDF-01: the line's own `00` discount, without IGV, as the XML states it.
+            r.row(ROLL_LINE_DISCOUNT_LABEL, f"-{money} {item['discount']:.2f}")
     r.rule()
 
-    # The totals, the amount payable in double size.
+    # The totals, the amount payable in double size. With a discount in the XML, «Valor de venta» and the
+    # discounts come first (FISCAL-PDF-01): valor de venta − descuentos = op. gravada.
     rate = (ctx['tax_rate'] * 100).normalize()
+    for label, amount in _discount_rows(ctx, money):
+        r.row(label, amount)
     r.row('Op. gravada', f"{money} {ctx['taxable_amount']:.2f}")
     r.row(f'IGV ({rate:f}%)', f"{money} {ctx['tax_amount']:.2f}")
     r.row('TOTAL', f"{money} {ctx['total']:.2f}", bold=True, large=True)
