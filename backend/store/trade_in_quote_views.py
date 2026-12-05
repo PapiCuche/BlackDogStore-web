@@ -20,6 +20,7 @@ from rest_framework.views import APIView
 from . import trade_in_assessment as assessments
 from . import trade_in_eligibility as eligibility
 from . import trade_in_quote as quotes
+from . import trade_in_stage as stages
 from . import trade_in_tariff as tariff
 from .models import TradeInAssessment, TradeInQuote
 from .tenancy import has_capability, visible_branches
@@ -39,6 +40,19 @@ def _public_url(q):
     return public.url_for(q)
 
 
+def quote_stage(q) -> dict:
+    """The owner's stage of the device this revision quotes (docs/adr-trade-in-v2-cotizador.md §3.8). A superseded
+    revision reads its number's current one: «reemplazada» is never a stage."""
+    current = q
+    if q.status == TradeInQuote.STATUS_SUPERSEDED:
+        current = (TradeInQuote.objects.filter(company_id=q.company_id, number=q.number)
+                   .exclude(status=TradeInQuote.STATUS_SUPERSEDED).order_by('-revision').first()) or q
+    return stages.payload(stages.stage_of(
+        assessment_status=q.assessment.status, eligibility=current.eligibility,
+        quote_status=None if current.status == TradeInQuote.STATUS_SUPERSEDED else current.status,
+        quote_valid_until=current.valid_until))
+
+
 def quote_payload(user, company, q, *, full=True) -> dict:
     effective = q.effective_status
     check = q.assessment.device_check
@@ -54,9 +68,13 @@ def quote_payload(user, company, q, *, full=True) -> dict:
         'issued_at': q.issued_at, 'valid_until': q.valid_until,
         'valid_until_display': quotes.display_valid_until(company, q),
         'created_at': q.created_at,
+        **quote_stage(q),
     }
     if not full:
         return body
+    from .trade_in_assessment_views import progress_of
+
+    body['progress'] = progress_of(company, q.assessment, q.rule_set_version)
     shows_price = (not q.assessment.target_sales_quote_id
                    or has_capability(user, company, assessments.CAP_QUOTES_MANAGE))
     internal = (has_capability(user, company, tariff.CAP_VIEW) or has_capability(user, company, 'costs.view'))

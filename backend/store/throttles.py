@@ -338,6 +338,12 @@ class AdminSalesQuoteWriteThrottle(UserRateThrottle):
     scope = 'admin_sales_quote_write'
 
 
+class AdminTradeInPreviewThrottle(UserRateThrottle):
+    """TRADE-IN V2 · PR B — the live preview of an assessment: the guided assessment asks it after each answer
+    (with a short wait), so it has its own, wider budget than a write, and never spends the write rate."""
+    scope = 'admin_trade_in_preview'
+
+
 class AdminSalesAnalyticsThrottle(UserRateThrottle):
     """Commercial dashboard and replenishment report."""
     scope = 'admin_sales_analytics'
