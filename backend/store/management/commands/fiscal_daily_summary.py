@@ -13,9 +13,10 @@ the same audit entries, on behalf of `--actor` (an active user with `sales.fisca
 
 In production `--apply` needs `FISCAL_SUMMARY_ACK=resumen-diario-<slug>-<date>`, exactly; without it nothing is
 written. An uncertain summary (SUBMISSION_UNKNOWN) of the company blocks `--apply` (rc 4) and is never resent.
-Neither is an INTERRUPTED send — signed or not transmitted, with `submitting_since` set: the process died after
-claiming it, maybe after it left. `--apply` refuses with rc 4 however old the claim is (and the service itself turns
-such a claim into SUBMISSION_UNKNOWN once it is past the window, so the API and the panel never resend it either).
+A send claim (`submitting_since`) inside the 30-minute window is a send in progress from the panel: `--apply` and
+`--status` answer rc 1, «espere», and write nothing. Older than the window it is an INTERRUPTED send — the process
+died after claiming it, maybe after it left: rc 4, never resumed. The service turns such a stale claim into
+SUBMISSION_UNKNOWN on the next send or poll, so the API and the panel never resend it either.
 
 Exit codes: 0 done/accepted (or plan), 2 rejected, 3 still pending (also: an RC of the date still waits for its
 CDR), 4 uncertain (stop and reconcile), 1 refused/usage. The last line is `SUMMARY_DONE rc=… company=… date=…
@@ -34,12 +35,14 @@ from zoneinfo import ZoneInfo
 
 from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand, CommandError
+from django.utils import timezone
 
 from store import fiscal_config
 from store.fiscal_preflight import RECEIPT_DEADLINE_DAYS
 from store.fiscal_services import FiscalError
 from store.fiscal_summary_services import (
-    MAX_SUMMARY_LINES, FiscalSummaryInProgress, FiscalSummaryInterrupted, _issuer_ruc, generate_and_sign_daily_summaries,
+    CLAIM_IN_PROGRESS, CLAIM_INTERRUPTED, MAX_SUMMARY_LINES, STALE_SUBMISSION_MINUTES, FiscalSummaryInProgress,
+    FiscalSummaryInterrupted, _issuer_ruc, claim_state, generate_and_sign_daily_summaries,
     poll_daily_summary, select_eligible_boletas, submit_daily_summary,
 )
 from store.models import (
@@ -87,7 +90,16 @@ def is_resumable(summary) -> bool:
 
 
 def is_interrupted(summary) -> bool:
-    return summary.status in _RESUMABLE and summary.submitting_since is not None
+    """A send claim older than the window that never finalized: the attempt died, perhaps after it left."""
+    return summary.status in _RESUMABLE and claim_state(summary) == CLAIM_INTERRUPTED
+
+
+def is_in_progress(summary) -> bool:
+    """A send claim inside the window: somebody (the panel) is sending it right now."""
+    return summary.status in _RESUMABLE and claim_state(summary) == CLAIM_IN_PROGRESS
+
+
+IN_PROGRESS_MESSAGE = 'envío en curso desde el panel, espere y vuelva a consultar'
 
 
 def rc_for_status(status: str) -> int:
@@ -275,7 +287,8 @@ class Command(BaseCommand):
             self._say(f'  id {summary.pk}  {summary.identifier}  {summary.get_status_display()}  '
                       f'{summary.lines.count()} boleta(s)  ticket {"sí" if summary.ticket else "no"}'
                       + (f'  SUNAT {summary.sunat_response_code}' if summary.sunat_response_code else '')
-                      + ('  ¡envío interrumpido: incierto, conciliar!' if is_interrupted(summary) else ''))
+                      + ('  ¡envío interrumpido: incierto, conciliar!' if is_interrupted(summary) else '')
+                      + (f'  {IN_PROGRESS_MESSAGE}' if is_in_progress(summary) else ''))
         if uncertain:
             ids = ', '.join(f'{s.pk} ({s.identifier})' for s in uncertain)
             self._say(f'¡ATENCIÓN! Resumen(es) con envío INCIERTO en {environment}: {ids}. --apply se negará: '
@@ -285,6 +298,10 @@ class Command(BaseCommand):
             ids = ', '.join(f'{s.pk} ({s.identifier})' for s in interrupted)
             self._say(f'¡ATENCIÓN! Resumen(es) con envío interrumpido: incierto, conciliar: {ids}. Pudo salir hacia '
                       f'SUNAT; --apply se negará y no lo reenvía nunca.', error=True)
+        in_progress = list(self._in_progress(company, environment))
+        if in_progress:
+            ids = ', '.join(f'{s.pk} ({s.identifier})' for s in in_progress)
+            self._say(f'Resumen(es) con {IN_PROGRESS_MESSAGE}: {ids}. --apply esperará a que termine.')
 
         resumable = [s for s in summaries if is_resumable(s)]
         if resumable:
@@ -321,6 +338,12 @@ class Command(BaseCommand):
             raise _Stop(RC_UNCERTAIN, f'Hay resumen(es) con envío interrumpido: {ids}. El proceso murió a mitad del '
                                       f'envío y pudo llegar a SUNAT: incierto, conciliar antes, no se reenvía a '
                                       f'ciegas. Vea docs/runbook-resumen-diario.md. No se escribió nada.')
+        # 3. A send in progress (a claim inside the window) is somebody else's: wait for it.
+        in_progress = list(self._in_progress(company, environment))
+        if in_progress:
+            ids = ', '.join(f'{s.pk} ({s.identifier})' for s in in_progress)
+            raise _Stop(RC_REFUSED, f'Resumen(es) {ids}: {IN_PROGRESS_MESSAGE} (--status cuando termine). '
+                                    f'No se escribió nada.')
 
         unsigned = FiscalDocument.objects.filter(
             company=company, environment=environment, document_type=FiscalDocumentType.RECEIPT,
@@ -435,6 +458,8 @@ class Command(BaseCommand):
         if summary.status == FiscalSummaryStatus.SUBMISSION_UNKNOWN:
             raise _Stop(RC_UNCERTAIN, f'{summary.identifier} tiene un envío INCIERTO y no tiene ticket: no hay nada '
                                       f'que consultar ni se reenvía. Conciliar antes (docs/runbook-resumen-diario.md).')
+        if is_in_progress(summary):
+            raise _Stop(RC_REFUSED, f'{summary.identifier}: {IN_PROGRESS_MESSAGE}.')
         if is_interrupted(summary):
             raise _Stop(RC_UNCERTAIN, f'{summary.identifier}: envío interrumpido, sin ticket. Pudo llegar a SUNAT: '
                                       f'incierto, conciliar antes (docs/runbook-resumen-diario.md). No se reenvía.')
@@ -467,7 +492,9 @@ class Command(BaseCommand):
             if interval:
                 time.sleep(interval)
             try:
-                outcome = poll_daily_summary(summary, provider)
+                outcome = poll_daily_summary(summary, provider, actor=actor)
+            except FiscalSummaryInterrupted as exc:
+                raise _Stop(RC_UNCERTAIN, str(exc)) from None
             except FiscalError as exc:
                 raise _Stop(RC_REFUSED, str(exc)) from None
             summary = outcome.summary
@@ -513,9 +540,21 @@ class Command(BaseCommand):
                 .defer('cdr_raw', 'cdr_zip').order_by('pk'))
 
     @staticmethod
-    def _interrupted(company, environment):
-        return (FiscalDailySummary.objects.filter(company=company, environment=environment,
-                                                  status__in=_RESUMABLE, submitting_since__isnull=False)
+    def _stale_limit():
+        return timezone.now() - timedelta(minutes=STALE_SUBMISSION_MINUTES)
+
+    @classmethod
+    def _interrupted(cls, company, environment):
+        """Claims older than the window that never finalized (the same rule as `claim_state`)."""
+        return (FiscalDailySummary.objects.filter(company=company, environment=environment, status__in=_RESUMABLE,
+                                                  ticket='', submitting_since__lt=cls._stale_limit())
+                .defer('cdr_raw', 'cdr_zip').order_by('pk'))
+
+    @classmethod
+    def _in_progress(cls, company, environment):
+        """Claims inside the window: a send somebody else is making right now."""
+        return (FiscalDailySummary.objects.filter(company=company, environment=environment, status__in=_RESUMABLE,
+                                                  ticket='', submitting_since__gte=cls._stale_limit())
                 .defer('cdr_raw', 'cdr_zip').order_by('pk'))
 
     @staticmethod

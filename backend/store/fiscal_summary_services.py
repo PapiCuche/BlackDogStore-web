@@ -340,23 +340,15 @@ def submit_daily_summary(summary: FiscalDailySummary, provider, *, actor=None
         if fresh.submitting_since and fresh.submitting_since >= limite:
             raise FiscalSummaryInProgress(
                 f'Ya hay un envío en curso para {fresh.identifier}. Espere.')
-        interrupted_at = fresh.submitting_since
-        if interrupted_at is not None:
-            fresh.status = FiscalSummaryStatus.SUBMISSION_UNKNOWN
-            fresh.submitting_since = None
-            fresh.sunat_response_code = ''
-            fresh.sunat_response_message = INTERRUPTED_SUBMISSION_MESSAGE
-            fresh.save(update_fields=['status', 'submitting_since', 'sunat_response_code',
-                                      'sunat_response_message', 'updated_at'])
-            _audit_interrupted(fresh, 'fiscal_summary_submission_interrupted', 'fiscal_daily_summary',
-                               interrupted_at, actor)
+        interrupted = fresh.submitting_since is not None
+        if interrupted:
+            mark_interrupted(fresh, unknown_status=FiscalSummaryStatus.SUBMISSION_UNKNOWN,
+                             action=_SUMMARY_INTERRUPTED_ACTION, target_type='fiscal_daily_summary', actor=actor)
         else:
             fresh.submitting_since = timezone.now()
             fresh.save(update_fields=['submitting_since', 'updated_at'])
-    if interrupted_at is not None:
-        raise FiscalSummaryInterrupted(
-            f'{fresh.identifier}: un envío anterior empezó y nunca terminó. Pudo llegar a SUNAT, así que '
-            f'queda con resultado INCIERTO y no se reenvía. Verificar en SUNAT antes de decidir.')
+    if interrupted:
+        raise FiscalSummaryInterrupted(interrupted_message(fresh.identifier))
 
     # RC-ID-01: el nombre del archivo lleva la fecha de GENERACIÓN (regla 2346) y
     # coincide con el cbc:ID (regla 2220).
@@ -393,15 +385,65 @@ def submit_daily_summary(summary: FiscalDailySummary, provider, *, actor=None
     return fresh
 
 
-def _audit_interrupted(record, action: str, target_type: str, interrupted_at, actor) -> None:
-    """An interrupted claim turned uncertain, in the company's audit log. Shared with the RA. No secret."""
+_SUMMARY_INTERRUPTED_ACTION = 'fiscal_summary_submission_interrupted'
+
+#: `claim_state` answers.
+CLAIM_IN_PROGRESS = 'in_progress'
+CLAIM_INTERRUPTED = 'interrupted'
+
+
+def claim_state(record, now=None) -> str:
+    """
+    The send mark of an RC or an RA: '' (none), `CLAIM_IN_PROGRESS` (inside the window: somebody is sending
+    it right now) or `CLAIM_INTERRUPTED` (older than the window: the attempt died, perhaps after it left).
+    """
+    since = getattr(record, 'submitting_since', None)
+    if since is None:
+        return ''
+    limit = (now or timezone.now()) - timedelta(minutes=STALE_SUBMISSION_MINUTES)
+    return CLAIM_IN_PROGRESS if since >= limit else CLAIM_INTERRUPTED
+
+
+def interrupted_message(identifier: str) -> str:
+    return (f'{identifier}: un envío anterior empezó y nunca terminó. Pudo llegar a SUNAT, así que queda con '
+            f'resultado INCIERTO y no se reenvía. Verificar en SUNAT antes de decidir.')
+
+
+def mark_interrupted(fresh, *, unknown_status: str, action: str, target_type: str, actor) -> None:
+    """
+    Turn an interrupted claim into SUBMISSION_UNKNOWN and audit it. The caller holds the row lock.
+    Shared by the RC and the RA, by their send and by their poll. No secret in the audit.
+    """
     from .models import AdminAuditLog
 
+    claimed_at = fresh.submitting_since
+    fresh.status = unknown_status
+    fresh.submitting_since = None
+    fresh.sunat_response_code = ''
+    fresh.sunat_response_message = INTERRUPTED_SUBMISSION_MESSAGE
+    fresh.save(update_fields=['status', 'submitting_since', 'sunat_response_code',
+                              'sunat_response_message', 'updated_at'])
     AdminAuditLog.log(
-        actor=actor, action=action, target_type=target_type, target_id=record.pk, company=record.company,
-        metadata={'identifier': record.identifier, 'reason': 'interrupted_claim', 'status': record.status,
-                  'claimed_at': interrupted_at.isoformat(), 'stale_minutes': STALE_SUBMISSION_MINUTES,
-                  'signed_xml_sha256': record.signed_xml_sha256})
+        actor=actor, action=action, target_type=target_type, target_id=fresh.pk, company=fresh.company,
+        metadata={'identifier': fresh.identifier, 'reason': 'interrupted_claim', 'status': fresh.status,
+                  'claimed_at': claimed_at.isoformat() if claimed_at else '',
+                  'stale_minutes': STALE_SUBMISSION_MINUTES, 'signed_xml_sha256': fresh.signed_xml_sha256})
+
+
+def settle_interrupted_claim(model, pk, *, submittable, unknown_status: str, action: str, target_type: str,
+                             actor=None):
+    """
+    Outside a send: if the row (no ticket, still sendable) carries a STALE claim, turn it uncertain under the
+    lock and return it; otherwise return None and change nothing. So the poll path surfaces it in the ordinary
+    uncertain handling instead of leaving it «signed» with no way forward (review of #497).
+    """
+    with transaction.atomic():
+        fresh = model.objects.select_for_update().get(pk=pk)
+        if fresh.ticket or fresh.status not in submittable or claim_state(fresh) != CLAIM_INTERRUPTED:
+            return None
+        mark_interrupted(fresh, unknown_status=unknown_status, action=action, target_type=target_type,
+                         actor=actor)
+        return fresh
 
 
 def _issuer_ruc(summary: FiscalDailySummary) -> str:
@@ -417,7 +459,7 @@ def _fault_code(raw: str) -> str:
     return code[:FiscalDailySummary._meta.get_field('sunat_response_code').max_length]
 
 
-def poll_daily_summary(summary: FiscalDailySummary, provider) -> SummaryPollResult:
+def poll_daily_summary(summary: FiscalDailySummary, provider, *, actor=None) -> SummaryPollResult:
     """
     Consulta el ticket (`getStatus`) y aplica el CDR si el proceso terminó.
 
@@ -429,6 +471,13 @@ def poll_daily_summary(summary: FiscalDailySummary, provider) -> SummaryPollResu
     """
     refuse_other_environment(summary, provider)
     if not summary.ticket:
+        # Sin ticket y con una marca de envío vieja: un envío murió a mitad. Se vuelve
+        # incierto aquí también (sin llamar a SUNAT), para que no quede «firmado» sin salida.
+        if settle_interrupted_claim(
+                FiscalDailySummary, summary.pk, submittable=_SUBMITTABLE_STATES,
+                unknown_status=FiscalSummaryStatus.SUBMISSION_UNKNOWN, action=_SUMMARY_INTERRUPTED_ACTION,
+                target_type='fiscal_daily_summary', actor=actor):
+            raise FiscalSummaryInterrupted(interrupted_message(summary.identifier))
         raise FiscalError(
             'El resumen no tiene ticket: no se ha enviado o el envío quedó '
             'incierto. Envíelo antes de consultar.')

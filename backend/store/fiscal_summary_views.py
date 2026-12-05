@@ -64,11 +64,16 @@ def summary_payload(summary: FiscalDailySummary) -> dict:
 
     # Una marca de envío puesta: o hay un envío en curso, o uno murió a mitad y pudo
     # salir (revisión de #497). En ninguno de los dos casos se ofrece enviar.
-    submission_interrupted = summary.submitting_since is not None
+    # Una marca vieja (envío interrumpido) es incierta: se ofrece revisar, nunca enviar.
+    from .fiscal_summary_services import CLAIM_IN_PROGRESS, CLAIM_INTERRUPTED, claim_state
+
+    claim = claim_state(summary) if not summary.ticket else ''
+    submission_in_progress = claim == CLAIM_IN_PROGRESS
+    submission_interrupted = claim == CLAIM_INTERRUPTED
     can_submit = summary.status in (
-        FiscalSummaryStatus.SIGNED, FiscalSummaryStatus.SUBMISSION_ERROR) and not submission_interrupted
+        FiscalSummaryStatus.SIGNED, FiscalSummaryStatus.SUBMISSION_ERROR) and not claim
     can_poll = bool(summary.ticket) and summary.status == FiscalSummaryStatus.SUBMITTED
-    can_recover = summary.status == FiscalSummaryStatus.SUBMISSION_UNKNOWN
+    can_recover = summary.status == FiscalSummaryStatus.SUBMISSION_UNKNOWN or submission_interrupted
     return {
         'id': summary.pk,
         'identifier': summary.identifier,
@@ -88,6 +93,7 @@ def summary_payload(summary: FiscalDailySummary) -> dict:
         # Banderas de acción; el backend las vuelve a comprobar.
         'can_submit': can_submit,
         'submission_interrupted': submission_interrupted,
+        'submission_in_progress': submission_in_progress,
         'can_poll': can_poll,
         # Resultado incierto: requiere investigar en SUNAT, no reenviar (§17/§19).
         'can_recover': can_recover,
@@ -255,7 +261,9 @@ class AdminFiscalSummaryStatusView(APIView):
         if refused:
             return refused
         try:
-            outcome = poll_daily_summary(summary, provider)
+            outcome = poll_daily_summary(summary, provider, actor=request.user)
+        except FiscalSummaryInterrupted as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
         except FiscalError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 

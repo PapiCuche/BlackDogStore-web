@@ -629,11 +629,14 @@ class TheServiceNeverResendsAnInterruptedClaimTest(_Base):
         self.assertEqual(summary.status, FiscalSummaryStatus.SIGNED)
 
     def test_the_payload_does_not_offer_to_send_a_claimed_summary(self):
+        # Third review of #497: a claim inside the window is «in progress», not «interrupted».
         from store.fiscal_summary_views import summary_payload
 
         payload = summary_payload(self.claimed(minutes_ago=5))
         self.assertFalse(payload['can_submit'])
-        self.assertTrue(payload['submission_interrupted'])
+        self.assertTrue(payload['submission_in_progress'])
+        self.assertFalse(payload['submission_interrupted'])
+        self.assertFalse(payload['can_recover'])
 
     def test_the_api_refuses_with_409_and_never_transmits(self):
         from rest_framework.test import APIClient
@@ -706,8 +709,134 @@ class TheVoidServiceNeverResendsAnInterruptedClaimTest(_store_tests.Fiscal5aNote
         self.assertEqual(provider.submit_calls, 0)
 
     def test_the_payload_does_not_offer_to_send_a_claimed_void(self):
+        # Third review of #497: a claim inside the window is «in progress», not «interrupted».
         from store.fiscal_void_views import void_payload
 
         payload = void_payload(self.claimed(minutes_ago=5))
         self.assertFalse(payload['can_submit'])
+        self.assertTrue(payload['submission_in_progress'])
+        self.assertFalse(payload['submission_interrupted'])
+
+    def test_a_stale_claim_shows_as_interrupted_and_recoverable(self):
+        from store.fiscal_void_views import void_payload
+
+        payload = void_payload(self.claimed(minutes_ago=180))
+        self.assertFalse(payload['can_submit'])
         self.assertTrue(payload['submission_interrupted'])
+        self.assertFalse(payload['submission_in_progress'])
+        self.assertTrue(payload['can_recover'])
+
+    def test_polling_a_stale_claim_turns_it_uncertain_without_calling_sunat(self):
+        from store.fiscal_void_services import FiscalVoidInterrupted, poll_void_communication
+        from store.models import FiscalVoidStatus
+
+        void = self.claimed(minutes_ago=180)
+        provider = _FakeSummaryProvider(ticket=_processing())
+        with self.assertRaises(FiscalVoidInterrupted):
+            poll_void_communication(void, provider)
+        self.assertEqual(provider.poll_calls, 0)
+        void.refresh_from_db()
+        self.assertEqual(void.status, FiscalVoidStatus.SUBMISSION_UNKNOWN)
+        self.assertTrue(AdminAuditLog.objects.filter(action='fiscal_void_submission_interrupted',
+                                                     target_id=str(void.pk)).exists())
+
+
+# ---------------------------------------------------------------------------
+# Third review of #497: a claim inside the window is a send in progress, not an uncertain one.
+# ---------------------------------------------------------------------------
+
+class AClaimInsideTheWindowIsInProgressTest(_Base):
+    def claimed(self, minutes_ago):
+        from store.fiscal_summary_services import generate_and_sign_daily_summaries
+
+        self.boleta()
+        summary = generate_and_sign_daily_summaries(self.company, self.day, FiscalEnvironment.BETA,
+                                                    key_pem=KEY, cert_pem=CERT)[0]
+        FiscalDailySummary.objects.filter(pk=summary.pk).update(
+            submitting_since=timezone.now() - timedelta(minutes=minutes_ago))
+        summary.refresh_from_db()
+        return summary
+
+    def test_apply_answers_rc_1_wait_and_writes_nothing(self):
+        summary = self.claimed(minutes_ago=5)
+        audits = AdminAuditLog.objects.count()
+        provider = _SequenceProvider(submit=_ticket(), answers=[_processing()])
+        rc, output = self.apply(provider)
+        self.assertEqual(rc, 1, output)
+        self.assertIn('envío en curso desde el panel, espere y vuelva a consultar', output)
+        self.assertEqual(provider.submit_calls, 0)
+        self.assertEqual(AdminAuditLog.objects.count(), audits)
+        summary.refresh_from_db()
+        self.assertEqual(summary.status, FiscalSummaryStatus.SIGNED)
+        self.assertIsNotNone(summary.submitting_since)
+
+    def test_status_answers_rc_1_wait(self):
+        summary = self.claimed(minutes_ago=5)
+        rc, output = self.run_command('--company', self.company.slug, '--status', str(summary.pk),
+                                      '--actor', self.issuer.username, '--interval', '0')
+        self.assertEqual(rc, 1, output)
+        self.assertIn('envío en curso desde el panel', output)
+
+    def test_the_plan_says_in_progress_not_uncertain(self):
+        self.claimed(minutes_ago=5)
+        rc, output = self.run_command('--company', self.company.slug, '--date', self.day.isoformat())
+        self.assertEqual(rc, 0, output)
+        self.assertIn('envío en curso desde el panel', output)
+        self.assertNotIn('incierto, conciliar', output)
+
+    def test_past_the_window_apply_is_rc_4(self):
+        self.claimed(minutes_ago=180)
+        provider = _SequenceProvider(submit=_ticket(), answers=[_processing()])
+        rc, output = self.apply(provider)
+        self.assertEqual(rc, 4, output)
+        self.assertEqual(provider.submit_calls, 0)
+
+
+class AStaleClaimIsVisibleAsUncertainTest(_Base):
+    """The panel hides «Enviar» for a claimed summary: a stale claim must surface as uncertain elsewhere."""
+
+    claimed = AClaimInsideTheWindowIsInProgressTest.claimed
+
+    def test_the_payload_marks_a_stale_claim_interrupted_and_recoverable(self):
+        from store.fiscal_summary_views import summary_payload
+
+        payload = summary_payload(self.claimed(minutes_ago=180))
+        self.assertFalse(payload['can_submit'])
+        self.assertTrue(payload['submission_interrupted'])
+        self.assertFalse(payload['submission_in_progress'])
+        self.assertTrue(payload['can_recover'])
+
+    def test_polling_a_stale_claim_turns_it_uncertain_without_calling_sunat(self):
+        from store.fiscal_summary_services import FiscalSummaryInterrupted
+
+        summary = self.claimed(minutes_ago=180)
+        provider = _FakeSummaryProvider(ticket=_processing())
+        with self.assertRaises(FiscalSummaryInterrupted):
+            poll_daily_summary(summary, provider, actor=self.issuer)
+        self.assertEqual(provider.poll_calls, 0)
+        summary.refresh_from_db()
+        self.assertEqual(summary.status, FiscalSummaryStatus.SUBMISSION_UNKNOWN)
+        entry = AdminAuditLog.objects.get(action='fiscal_summary_submission_interrupted')
+        self.assertEqual(entry.actor_id, self.issuer.pk)
+        self.assertEqual(entry.company_id, self.company.pk)
+
+    def test_polling_a_claim_inside_the_window_changes_nothing(self):
+        summary = self.claimed(minutes_ago=5)
+        with self.assertRaises(FiscalError):
+            poll_daily_summary(summary, _FakeSummaryProvider(ticket=_processing()))
+        summary.refresh_from_db()
+        self.assertEqual(summary.status, FiscalSummaryStatus.SIGNED)
+        self.assertFalse(AdminAuditLog.objects.filter(action='fiscal_summary_submission_interrupted').exists())
+
+    def test_the_status_endpoint_answers_409_and_shows_it_uncertain(self):
+        from rest_framework.test import APIClient
+
+        summary = self.claimed(minutes_ago=180)
+        client = APIClient()
+        client.force_authenticate(user=self.issuer)
+        with mock.patch('store.fiscal_summary_views.resolve_provider',
+                        return_value=_FakeSummaryProvider(ticket=_processing())):
+            response = client.post(f'/api/admin/fiscal-summaries/{summary.pk}/status/')
+        self.assertEqual(response.status_code, 409, response.data)
+        summary.refresh_from_db()
+        self.assertEqual(summary.status, FiscalSummaryStatus.SUBMISSION_UNKNOWN)

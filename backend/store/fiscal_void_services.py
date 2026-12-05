@@ -48,7 +48,9 @@ from .fiscal import packaging, schema, signing
 from .fiscal.provider import ProviderOutcome, SummaryOutcome, TicketStatus
 from .fiscal.void import VoidData, VoidLine, VoidStructureError, build_void_xml
 from .fiscal_services import FiscalError, keep_unreadable_zip, record_cdr_evidence, refuse_other_environment
-from .fiscal_summary_services import INTERRUPTED_SUBMISSION_MESSAGE, STALE_SUBMISSION_MINUTES, _audit_interrupted
+from .fiscal_summary_services import (
+    STALE_SUBMISSION_MINUTES, interrupted_message, mark_interrupted, settle_interrupted_claim,
+)
 from .models import (
     FiscalDocument, FiscalDocumentStatus, FiscalDocumentType, FiscalGrantMethod,
     FiscalVoidCommunication, FiscalVoidCommunicationDocument, FiscalVoidStatus,
@@ -87,6 +89,9 @@ _DOCUMENT_BLOBS = ('document__cdr_raw', 'document__cdr_zip')
 
 class FiscalVoidInProgress(Exception):
     """Ya hay un envío de esta comunicación en curso. No es un error del usuario."""
+
+
+_VOID_INTERRUPTED_ACTION = 'fiscal_void_submission_interrupted'
 
 
 class FiscalVoidInterrupted(FiscalError):
@@ -561,23 +566,15 @@ def submit_void_communication(void: FiscalVoidCommunication, provider, *, actor=
         if fresh.submitting_since and fresh.submitting_since >= limite:
             raise FiscalVoidInProgress(
                 f'Ya hay un envío en curso para {fresh.identifier}. Espere.')
-        interrupted_at = fresh.submitting_since
-        if interrupted_at is not None:
-            fresh.status = FiscalVoidStatus.SUBMISSION_UNKNOWN
-            fresh.submitting_since = None
-            fresh.sunat_response_code = ''
-            fresh.sunat_response_message = INTERRUPTED_SUBMISSION_MESSAGE
-            fresh.save(update_fields=['status', 'submitting_since', 'sunat_response_code',
-                                      'sunat_response_message', 'updated_at'])
-            _audit_interrupted(fresh, 'fiscal_void_submission_interrupted', 'fiscal_void_communication',
-                               interrupted_at, actor)
+        interrupted = fresh.submitting_since is not None
+        if interrupted:
+            mark_interrupted(fresh, unknown_status=FiscalVoidStatus.SUBMISSION_UNKNOWN,
+                             action=_VOID_INTERRUPTED_ACTION, target_type='fiscal_void_communication', actor=actor)
         else:
             fresh.submitting_since = timezone.now()
             fresh.save(update_fields=['submitting_since', 'updated_at'])
-    if interrupted_at is not None:
-        raise FiscalVoidInterrupted(
-            f'{fresh.identifier}: un envío anterior empezó y nunca terminó. Pudo llegar a SUNAT, así que '
-            f'queda con resultado INCIERTO y no se reenvía. Verificar en SUNAT antes de decidir.')
+    if interrupted:
+        raise FiscalVoidInterrupted(interrupted_message(fresh.identifier))
 
     name = packaging.void_name(
         _issuer_ruc(fresh), fresh.issue_date, fresh.correlativo)
@@ -610,7 +607,7 @@ def submit_void_communication(void: FiscalVoidCommunication, provider, *, actor=
     return fresh
 
 
-def poll_void_communication(void: FiscalVoidCommunication, provider
+def poll_void_communication(void: FiscalVoidCommunication, provider, *, actor=None
                             ) -> VoidPollResult:
     """
     Consulta el ticket (`getStatus`) y aplica el CDR-Baja si el proceso terminó.
@@ -620,6 +617,12 @@ def poll_void_communication(void: FiscalVoidCommunication, provider
     """
     refuse_other_environment(void, provider)
     if not void.ticket:
+        # Como el resumen: una marca de envío vieja sin ticket es un envío interrumpido.
+        if settle_interrupted_claim(
+                FiscalVoidCommunication, void.pk, submittable=_SUBMITTABLE_STATES,
+                unknown_status=FiscalVoidStatus.SUBMISSION_UNKNOWN, action=_VOID_INTERRUPTED_ACTION,
+                target_type='fiscal_void_communication', actor=actor):
+            raise FiscalVoidInterrupted(interrupted_message(void.identifier))
         raise FiscalError(
             'La comunicación de baja no tiene ticket: no se ha enviado o el envío '
             'quedó incierto. Envíela antes de consultar.')
