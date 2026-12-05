@@ -58994,7 +58994,8 @@ def _summary_line(**kw):
                 customer_doc_type='1', customer_doc_number='46237547',
                 condition_code='1', total=Decimal('118.00'),
                 taxable_amount=Decimal('100.00'), exempt_amount=Decimal('0.00'),
-                unaffected_amount=Decimal('0.00'), tax_amount=Decimal('18.00'))
+                unaffected_amount=Decimal('0.00'), tax_amount=Decimal('18.00'),
+                tax_percent=Decimal('18.00'))
     base.update(kw)
     return SummaryLine(**base)
 
