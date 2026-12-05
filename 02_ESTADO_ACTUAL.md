@@ -3,6 +3,18 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-05 — SUNAT-UNIFY-01: una sola integración SUNAT (#495 fusionado `e354629f`, sin desplegar) · migración de credenciales ensayada
+- Producción sigue en R18.1 `6df349dc`, esquema 0201, sana. Interruptores SUNAT y G6 apagados; 0 credenciales por
+  empresa; series de producción F001=60, B001=193, FC01=1, FD01=1 sin usar.
+- **Credenciales:** las de Configuración › Integraciones › SUNAT sirven para BETA y PRODUCCIÓN (comprobación de sólo
+  lectura, 06:45). No hay que volver a escribirlas: el kit `backups/sunat-g6-import-r181/` las copia a borradores de
+  black-dog-store con el código de R18.1 (ensayo sobre copia aislada PASS, 08:03).
+- **Fuente definitiva** con G6 encendido: la versión propia y activa de la empresa; la consola queda como origen de la
+  migración y respaldo sólo para la dueña de su RUC (ADR G6 §14).
+- #495 (página unificada, importación desde el panel, vista de estado) en master; se desplegará en una release propia
+  (puede ser R18.2 sin 0202) con su kit y su GO. No hace falta para activar SUNAT.
+- **Siguiente GO:** «GO migración credenciales SUNAT black-dog-store incluye borrador de producción».
+
 ## 2026-12-04 noche — R18.1 `6df349dc` DESPLEGADA · BETA R18.1 completa (Resumen Diario aceptado) · series de producción creadas · NV-300 aplicado
 
 - R18.1 (#493): el Resumen Diario declara la tasa del IGV; SUNAT BETA lo rechazaba con 2992. Desplegada 21:57 con su GO;

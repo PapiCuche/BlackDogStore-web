@@ -3,6 +3,22 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-05 — SUNAT-UNIFY-01: una sola integración SUNAT · #495 fusionado (`e354629f`) · sin desplegar
+
+**Fiscal / panel**
+- #495: Configuración › Integraciones › SUNAT es la única entrada (estado, identidad, credenciales y certificado,
+  series, ambiente, pruebas, activación y pausa, diagnóstico). Las credenciales que el propietario ya escribió en la
+  consola se copian a borradores propios de la empresa (G6) sin volver a escribirlas: `import_from_installation`
+  (MASTER, `MIGRAR <RUC>` / `MIGRAR PRODUCCION <RUC>`, idempotente, nunca activa), `GET /api/admin/fiscal-overview/`,
+  comando `fiscal_credentials_from_installation --environment`. Sin migraciones. ADR G6 §14.
+
+**Ops (sin GO de escritura)**
+- Kit `backups/sunat-g6-import-r181/` (la misma migración con el código de R18.1). Comprobación de sólo lectura en
+  producción: credenciales de la consola vigentes hasta el 26/10/2029, no autofirmadas, con el RUC de la empresa; BETA y
+  PRODUCCIÓN `pending`. Ensayo sobre copia aislada sin red (08:03) PASS: borradores BETA y PRODUCCIÓN creados y
+  comprobados, reintento sin escrituras, versión de PRODUCCIÓN activada en la copia con preflight GO. Producción sin
+  cambios (sólo el backup `db-20261205-080304`).
+
 ## 2026-12-04 — Ops: R18.1 `6df349dc` en prod-02; SUNAT BETA completa; series y NV-300
 
 **Fiscal**

@@ -1,13 +1,34 @@
-# NEXT ACTION — 2026-12-04 (noche)
+# NEXT ACTION — 2026-12-05 (mañana)
 
 ## PRODUCCIÓN (prod-02) — R18.1 `6df349dc` desde 2026-12-04 21:57 (Lima); esquema `0201_fiscal_credential`; sana
 R18.1 = R18 `c1f76641` + #493 (tasa del IGV en cada línea del Resumen Diario). Backend `sha256:a5c24316…`, frontend sin
-cambios (`34e0810d…`). GO «GO despliegue 6df349d prod-02». Backup previo `backups/db-20261204-215458.sql.gz`. Sin
-migraciones; Kardex, IMEI, notas, rutas, Caddy, CRM y crontab sin cambios; sonda del Resumen Diario `FIXED` en el backend
-en marcha. R181POST `fails=0` (22:40). Vuelta atrás sólo de código a R18 (`release-c1f7664`) con
+cambios (`34e0810d…`). Vuelta atrás sólo de código a R18 (`release-c1f7664`) con
 `backups/release-r181/rollback_r181_driver.sh` (GO propio fuera de un fallo del despliegue). Kit `backups/release-r181/`.
 
-## SUNAT — estado al 2026-12-04 23:05
+## SUNAT — 2026-12-05: una sola integración; credenciales existentes listas para copiar
+| Punto | Estado |
+|---|---|
+| Credenciales de la consola (Integraciones › SUNAT) | Comprobadas en sólo lectura (06:45): certificado vigente hasta el 26/10/2029, no autofirmado, con el RUC de la empresa; empresa dueña del RUC. **No se vuelven a pedir.** |
+| Migración a G6 (kit `backups/sunat-g6-import-r181/`) | Ensayo sobre copia aislada PASS (08:03, evidencia `backups/sunat-g6-import-rehearsal-r181-20261205-080409/`): borradores BETA y PRODUCCIÓN creados y comprobados; reintento sin escrituras; en la copia la versión de PRODUCCIÓN se activa y la emisión usa exactamente ese certificado; preflight de producción GO. **Espera GO.** |
+| #495 SUNAT-UNIFY-01 | Fusionado `e354629f`; sin desplegar; no hace falta para activar |
+| Evidencia BETA R18.1 | PASS (2026-12-04 23:03) |
+| Ensayo de activación R18.1 | PASS (2026-12-05 00:03) |
+| Series de PRODUCCIÓN | F001=60, B001=193, FC01=1, FD01=1, activas, sin usar |
+| Preflight PRODUCCIÓN | NO-GO sólo por interruptor de producción y consulta de CDR apagados |
+
+**GO siguientes, en orden (cada uno separado):**
+1. «GO migración credenciales SUNAT black-dog-store incluye borrador de producción» → `G6_IMPORT_ACK=go-migracion-credenciales-sunat-black-dog-store-incluye-produccion sh backups/sunat-g6-import-r181/g6_import_r181.sh apply` (minuto :03; sólo borradores).
+2. «GO interruptor SUNAT producción prod-02» → `sunat_switch_on.sh` (kit r181).
+3. «GO activación credenciales SUNAT producción black-dog-store» → el MASTER activa el borrador de PRODUCCIÓN en el panel (`PRODUCCION <RUC>`).
+4. «GO interruptor G6 credenciales» → `g6_switch_on.sh`.
+5. «GO activación SUNAT producción black-dog-store» → consola a PRODUCCIÓN (fuera de horario de ventas).
+6. «GO primera emisión real black-dog-store» (propuesto) → una factura y una boleta de ventas legítimas.
+
+**Pendiente del propietario:** confirmar en SOL que el sistema anterior no usaba un OSE (si lo usaba, darlo de baja),
+afiliación SEE – Del contribuyente, usuario SOL secundario con perfil de envío, certificado registrado en SOL;
+confirmaciones del contador (IGV, redondeo, contingencia, responsable del Resumen Diario).
+
+## (histórico) SUNAT — estado al 2026-12-04 23:05
 | Punto | Estado |
 |---|---|
 | Evidencia BETA R18 (18:03) | Facturas, NC, ND y Comunicación de Baja aceptadas por SUNAT BETA; **Resumen Diario rechazado 2992** (faltaba `cbc:Percent`). Causa de R18.1 |
