@@ -329,7 +329,7 @@ test('production asks for its own word and says activating needs the owner\'s GO
   expect(within(form).getByRole('button', { name: 'Copiar a un borrador' })).toBeDisabled();
 });
 
-test('a refused import shows the server\'s words and changes nothing on screen', async () => {
+test('a refused import shows the server\'s words and reloads the state as it is now', async () => {
   importAnswer = () => json(409, { detail: 'Hay otro borrador abierto con credenciales distintas: descártalo antes de copiar.' });
   await openAsMaster();
   const card = screen.getByRole('article', { name: 'Credenciales de Integraciones BETA' });
@@ -337,7 +337,15 @@ test('a refused import shows the server\'s words and changes nothing on screen',
   fireEvent.change(within(card).getByLabelText(`Escribe MIGRAR ${RUC} para confirmar`), { target: { value: `MIGRAR ${RUC}` } });
   fireEvent.click(within(card).getByRole('button', { name: 'Copiar a un borrador' }));
   expect(await within(card).findByRole('alert')).toHaveTextContent('Hay otro borrador abierto');
-  expect(requests('GET', '/admin/fiscal-overview/')).toHaveLength(1);
+  await waitFor(() => expect(requests('GET', '/admin/fiscal-overview/')).toHaveLength(2));
+  expect(requests('POST', '/import/')).toHaveLength(1);
+});
+
+test('with issuing switched off the environment is never shown as issuing', async () => {
+  current = overview();
+  (current.effective as Record<string, unknown>).issuing_enabled = false;
+  await openAsMaster();
+  expect((await screen.findAllByText('BETA · emisión apagada')).length).toBeGreaterThan(0);
 });
 
 // -- secrets and diagnosis ------------------------------------------------------------------

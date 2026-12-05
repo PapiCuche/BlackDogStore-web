@@ -29,8 +29,11 @@ def _mask(value) -> str:
     return fiscal_credentials._mask(str(value or ''))
 
 
-def _console() -> dict:
-    """The installation's SUNAT console as the overview shows it: state and public facts, no secret."""
+def _console(owner: bool) -> dict:
+    """
+    The installation's SUNAT console as the overview shows it: state and public facts, no secret. Its RUC and
+    masked SOL user only when `owner` (the company shown owns them): whose they are is no other company's business.
+    """
     from .integrations import registry, service
 
     provider = registry.get(fiscal_config.CONSOLE_PROVIDER)
@@ -46,8 +49,8 @@ def _console() -> dict:
         'paused': bool(active and active.enabled and active.paused),
         'environment': fiscal_config.console_environment(active.public) if active is not None else None,
         'draft_environment': fiscal_config.console_environment(draft.public) if draft is not None else None,
-        'ruc': str((row.public if row else {}).get('ruc') or '').strip(),
-        'sol_user': _mask((row.public if row else {}).get('sol_user')),
+        'ruc': str((row.public if row else {}).get('ruc') or '').strip() if owner else '',
+        'sol_user': _mask((row.public if row else {}).get('sol_user')) if owner else '',
         'last_tested_at': row.last_tested_at.isoformat() if row and row.last_tested_at else None,
         'last_test_status': row.last_test_status if row else '',
         'last_test_message': row.last_test_message if row else '',
@@ -55,11 +58,16 @@ def _console() -> dict:
 
 
 def _effective(company) -> dict:
-    """The environment issuing would use for `company` right now, or why it would refuse (fails closed)."""
+    """
+    The environment issuing would use for `company` right now, or why it would refuse (fails closed), and
+    whether issuing is switched on at all (`fiscal_config.fiscal_enabled`: the console's «enabled», else
+    `FISCAL_ENABLED`). Off, nothing is issued whatever the environment says.
+    """
+    enabled = fiscal_config.fiscal_enabled()
     try:
-        return {'environment': fiscal_config.resolve_environment(company), 'problem': ''}
+        return {'environment': fiscal_config.resolve_environment(company), 'problem': '', 'issuing_enabled': enabled}
     except fiscal_config.FiscalConfigError as exc:
-        return {'environment': None, 'problem': str(exc)}
+        return {'environment': None, 'problem': str(exc), 'issuing_enabled': enabled}
 
 
 def _issuing_source(company, environment) -> str:
@@ -90,9 +98,12 @@ def _preflight(company, environment) -> dict:
 
 
 def overview(company, *, now=None) -> dict:
+    owner = fiscal_config.owns_installation_credentials(company)
+    # The installation's credentials are opened once per request, not once per environment.
+    source = fiscal_credentials._load_source() if owner else (None, '')
     environments = []
     for environment, label in FiscalEnvironment.choices:
-        review = fiscal_credentials.installation_review(company, environment, now=now)
+        review = fiscal_credentials.installation_review(company, environment, now=now, source=source)
         active = fiscal_credentials.active_for(company, environment)
         draft = fiscal_credentials.FiscalCredential.objects.filter(
             company=company, environment=environment, status=fiscal_credentials.DRAFT).first()
@@ -111,8 +122,8 @@ def overview(company, *, now=None) -> dict:
         'company': {'id': company.pk, 'name': company.name, 'slug': company.slug,
                     'ruc': (company.tax_id or '').strip(),
                     'has_valid_ruc': bool(fiscal_credentials._company_ruc(company)),
-                    'installation_owner': fiscal_config.owns_installation_credentials(company)},
-        'console': _console(),
+                    'installation_owner': owner},
+        'console': _console(owner),
         'switches': {
             'production_enabled': fiscal_config.production_enabled(),
             'consult_enabled': fiscal_config.fiscal_consult_enabled(),

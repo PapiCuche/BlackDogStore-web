@@ -184,6 +184,12 @@ function environmentFact(overview: FiscalOverview) {
   const { effective } = overview;
   // The server's refusal is the state. It is never replaced by a default environment.
   if (effective.problem) return { label: "Bloqueado: no se emite", tone: "bad" as Tone, detail: effective.problem };
+  // Issuing switched off: the environment is what it WOULD be; nothing is issued now.
+  const off = effective.issuing_enabled === false ? "Emisión apagada: no se emite nada ahora. " : "";
+  if (off && effective.environment) {
+    return { label: `${effective.environment === "production" ? "PRODUCCIÓN" : "BETA"} · emisión apagada`, tone: "warn" as Tone,
+      detail: `${off}Al encenderla, el ambiente sería ${effective.environment === "production" ? "PRODUCCIÓN" : "BETA"}.` };
+  }
   if (effective.environment === "production") {
     return { label: "PRODUCCIÓN", tone: "bad" as Tone, detail: "Cada comprobante tiene validez tributaria." };
   }
@@ -329,7 +335,9 @@ function InstallationCredentials({
   const review = env.import;
   const production = env.environment === "production";
   const prefix = ENVIRONMENT_LABEL[env.environment];
-  const pill = IMPORT_PILL[review.state] ?? { label: review.state, tone: "neutral" as Tone };
+  const basePill = IMPORT_PILL[review.state] ?? { label: review.state, tone: "neutral" as Tone };
+  // A copy that is in place but has problems (e.g. an expired certificate) is never shown in green.
+  const pill = review.problems.length && basePill.tone === "good" ? { ...basePill, tone: "warn" as Tone } : basePill;
   const certificate = review.certificate;
 
   const copy = async (typed: string) => {
@@ -351,6 +359,8 @@ function InstallationCredentials({
       await onImported();
     } catch (err) {
       setError(errorMessage(err));
+      // A refusal may come from a change made elsewhere (another draft appeared): show the state as it is now.
+      await onImported().catch(() => undefined);
     } finally {
       setBusy(false);
     }

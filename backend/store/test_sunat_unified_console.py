@@ -330,3 +330,112 @@ class NoSchemaChangeTest(TestCase):
     def test_no_pending_migration(self):
         out = io.StringIO()
         call_command('makemigrations', 'store', '--check', '--dry-run', stdout=out)
+
+
+def env_settings(key_cert, ruc=RUC_A):
+    """The legacy `FISCAL_*` origin (no console row): a PEM pair the import packs into a PKCS#12 on every read."""
+    key, cert = key_cert
+    return dict(FISCAL_ENABLED=True, FISCAL_SOL_RUC=ruc, FISCAL_SOL_USER='INSTALA', FISCAL_SOL_PASSWORD=CONSOLE_SOL,
+                FISCAL_CERT_PEM=cert.decode(), FISCAL_KEY_PEM=key.decode())
+
+
+CA_PEM_A = ca_issued_pem(RUC_A)
+
+
+class ReviewFollowUpTest(_Base):
+    """Findings of the independent review of #495."""
+
+    def test_the_environment_origin_is_idempotent_too(self):
+        with override_settings(**env_settings(CA_PEM_A)):
+            first = self.do_import(self.a, 'production')
+            self.assertEqual(first['outcome'], 'created')
+            self.assertEqual(first['review']['state'], 'prepared')
+            self.assertEqual(self.do_import(self.a, 'production')['outcome'], 'already_prepared')
+        self.assertEqual(FiscalCredential.objects.filter(company=self.a).count(), 1)
+
+    def test_a_request_that_loses_the_race_hears_already_prepared(self):
+        console()
+        real = fiscal_credentials.save_draft
+
+        def racing(*args, **kwargs):
+            real(*args, **kwargs)                       # the other request wins…
+            raise fiscal_credentials.Conflict('Otra persona cambió este borrador.')
+
+        with mock.patch.object(fiscal_credentials, 'save_draft', side_effect=racing):
+            result = self.do_import(self.a, 'beta')
+        self.assertEqual(result['outcome'], 'already_prepared')
+        self.assertEqual(FiscalCredential.objects.filter(company=self.a).count(), 1)
+        self.assertFalse(AdminAuditLog.objects.filter(action='fiscal_credential_import_refused').exists())
+
+    def test_a_confirmation_that_is_not_text_is_refused_not_a_crash(self):
+        console()
+        client = self.client_for(self.master)
+        for value in (123, ['MIGRAR', RUC_A], {'x': 1}):
+            response = client.post(f'{CREDENTIALS}beta/import/?company={self.a.pk}', {'confirm': value}, format='json')
+            self.assertEqual(response.status_code, 400, (value, response.content))
+        self.assertFalse(FiscalCredential.objects.exists())
+
+    def test_unreadable_environment_credentials_degrade_without_a_500(self):
+        broken = dict(env_settings(CA_PEM_A), FISCAL_KEY_PEM='-----BEGIN PRIVATE KEY-----\nnot-a-key\n-----END PRIVATE KEY-----\n')
+        with override_settings(**broken):
+            response = self.client_for(self.master).get(f'{OVERVIEW}?company={self.a.pk}')
+            self.assertEqual(response.status_code, 200, response.content[:300])
+            states = {env['import']['state'] for env in response.json()['environments']}
+            self.assertEqual(states, {'blocked'})
+            refused = self.client_for(self.master).post(
+                f'{CREDENTIALS}beta/import/?company={self.a.pk}', {'confirm': f'MIGRAR {RUC_A}'}, format='json')
+            self.assertEqual(refused.status_code, 400)
+            self.assertNotIn('not-a-key', response.content.decode() + refused.content.decode())
+
+    def test_a_non_owner_learns_only_that_even_when_reading_fails(self):
+        broken = dict(env_settings(CA_PEM_A), FISCAL_KEY_PEM='-----BEGIN PRIVATE KEY-----\nx\n-----END PRIVATE KEY-----\n')
+        with override_settings(**broken):
+            review = fiscal_credentials.installation_review(self.b, 'beta')
+        self.assertEqual((review['state'], review['problems']), ('not_owner', []))
+
+    def test_the_console_identity_is_shown_only_for_its_owner(self):
+        console()
+        mine = self.client_for(self.master).get(f'{OVERVIEW}?company={self.a.pk}').json()['console']
+        other = self.client_for(self.master).get(f'{OVERVIEW}?company={self.b.pk}').json()['console']
+        self.assertEqual(mine['ruc'], RUC_A)
+        self.assertEqual((other['ruc'], other['sol_user']), ('', ''))
+
+    def test_issuing_off_is_said(self):
+        console(enabled=False)
+        effective = self.client_for(self.master).get(f'{OVERVIEW}?company={self.a.pk}').json()['effective']
+        self.assertEqual((effective['environment'], effective['issuing_enabled']), ('beta', False))
+
+    def test_a_production_console_with_the_switch_off_is_a_refusal_never_beta(self):
+        console(environment='production')
+        effective = self.client_for(self.master).get(f'{OVERVIEW}?company={self.a.pk}').json()['effective']
+        self.assertIsNone(effective['environment'])
+        self.assertIn('PRODUCCIÓN', effective['problem'])
+
+    @override_settings(FISCAL_COMPANY_CREDENTIALS_ENABLED=True)
+    def test_issuing_source_is_the_company_once_its_version_is_active(self):
+        console()
+        self.do_import(self.a, 'beta')
+        draft = FiscalCredential.objects.get(company=self.a, environment='beta')
+        fiscal_credentials.activate(self.a, 'beta', actor=None, version=draft.row_version, confirm='ACTIVAR',
+                                    platform_admin=True, credential_id=draft.pk)
+        data = self.client_for(self.master).get(f'{OVERVIEW}?company={self.a.pk}').json()
+        sources = {env['environment']: env['issuing_source'] for env in data['environments']}
+        self.assertEqual(sources, {'beta': 'company', 'production': 'installation'})
+
+    def test_a_member_of_another_company_cannot_import_into_this_one(self):
+        console()
+        member, _ = _p2d_member(self.b, 'gestor_b', ['company.view', 'sales.fiscal.credentials.manage',
+                                                     'sales.fiscal.credentials.view'])
+        response = self.client_for(member).post(f'{CREDENTIALS}beta/import/?company={self.a.pk}',
+                                                {'confirm': f'MIGRAR {RUC_A}'}, format='json')
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(FiscalCredential.objects.exists())
+
+    def test_a_non_master_refusal_is_audited(self):
+        console()
+        member, _ = _p2d_member(self.a, 'gestor_a3', ['company.view', 'sales.fiscal.credentials.manage',
+                                                      'sales.fiscal.credentials.view'])
+        self.client_for(member).post(f'{CREDENTIALS}beta/import/?company={self.a.pk}',
+                                     {'confirm': f'MIGRAR {RUC_A}'}, format='json')
+        refusal = AdminAuditLog.objects.get(action='fiscal_credential_import_refused')
+        self.assertEqual(refusal.metadata['reason'], 'Forbidden')

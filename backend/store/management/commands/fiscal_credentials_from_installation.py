@@ -36,7 +36,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
 from store import fiscal_config, fiscal_credentials
-from store.models import Company, FiscalEnvironment
+from store.models import Company, FiscalCredential, FiscalEnvironment
 
 
 def _yes(value) -> str:
@@ -76,7 +76,8 @@ class Command(BaseCommand):
         write(f'la empresa es la única activa con el RUC de esas credenciales: {_yes(review["owner"])}')
         write(f'la empresa ya tiene una versión activa en ese ambiente: '
               f'{_yes(fiscal_credentials.active_for(company, environment) is not None)}')
-        write(f'la empresa ya tiene un borrador en ese ambiente: {_yes(review.get("draft"))}')
+        write(f'la empresa ya tiene un borrador en ese ambiente: '
+              f'{_yes(FiscalCredential.objects.filter(company=company, environment=environment, status="draft").exists())}')
         certificate = review['certificate']
         if certificate:
             until = timezone.localtime(datetime.fromisoformat(certificate['not_after']))

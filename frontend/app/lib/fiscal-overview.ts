@@ -103,7 +103,8 @@ export type FiscalOverview = {
     company_credentials_enabled: boolean;
   };
   /** The environment issuing would use for this company now, or why it would refuse (never a silent BETA). */
-  effective: { environment: CredentialEnvironment | null; problem: string };
+  /** `issuing_enabled`: the console's «enabled» (else FISCAL_ENABLED); off, nothing is issued now. */
+  effective: { environment: CredentialEnvironment | null; problem: string; issuing_enabled?: boolean };
   environments: OverviewEnvironment[];
 };
 
