@@ -48,7 +48,7 @@ from .fiscal import packaging, schema, signing
 from .fiscal.provider import ProviderOutcome, SummaryOutcome, TicketStatus
 from .fiscal.void import VoidData, VoidLine, VoidStructureError, build_void_xml
 from .fiscal_services import FiscalError, keep_unreadable_zip, record_cdr_evidence, refuse_other_environment
-from .fiscal_summary_services import STALE_SUBMISSION_MINUTES
+from .fiscal_summary_services import INTERRUPTED_SUBMISSION_MESSAGE, STALE_SUBMISSION_MINUTES, _audit_interrupted
 from .models import (
     FiscalDocument, FiscalDocumentStatus, FiscalDocumentType, FiscalGrantMethod,
     FiscalVoidCommunication, FiscalVoidCommunicationDocument, FiscalVoidStatus,
@@ -87,6 +87,10 @@ _DOCUMENT_BLOBS = ('document__cdr_raw', 'document__cdr_zip')
 
 class FiscalVoidInProgress(Exception):
     """Ya hay un envío de esta comunicación en curso. No es un error del usuario."""
+
+
+class FiscalVoidInterrupted(FiscalError):
+    """Un envío anterior empezó y nunca terminó: la comunicación pasó a incierta. No se envía."""
 
 
 @dataclass
@@ -510,7 +514,7 @@ def sign_void_communication(void: FiscalVoidCommunication, *, key_pem: bytes,
 
 # --- envío y consulta -------------------------------------------------------
 
-def submit_void_communication(void: FiscalVoidCommunication, provider
+def submit_void_communication(void: FiscalVoidCommunication, provider, *, actor=None
                               ) -> FiscalVoidCommunication:
     """
     Envía la comunicación por `sendSummary` y PERSISTE el ticket antes de nada.
@@ -519,6 +523,10 @@ def submit_void_communication(void: FiscalVoidCommunication, provider
     se llama a SUNAT y se guarda el ticket bajo bloqueo. Dos envíos simultáneos no
     crean dos tickets. Un envío TRANSMITIDO SIN TICKET queda INCIERTO y no se
     reenvía por el flujo normal: podría duplicar la baja en SUNAT.
+
+    Igual que el resumen: una marca «en curso» que nunca se cerró y ya pasó la ventana
+    es un envío interrumpido que pudo salir. Pasa a SUBMISSION_UNKNOWN, se audita y se
+    niega con `FiscalVoidInterrupted`; nunca se reenvía.
     """
     refuse_other_environment(void, provider)
     if not void.signed_xml:
@@ -553,8 +561,23 @@ def submit_void_communication(void: FiscalVoidCommunication, provider
         if fresh.submitting_since and fresh.submitting_since >= limite:
             raise FiscalVoidInProgress(
                 f'Ya hay un envío en curso para {fresh.identifier}. Espere.')
-        fresh.submitting_since = timezone.now()
-        fresh.save(update_fields=['submitting_since', 'updated_at'])
+        interrupted_at = fresh.submitting_since
+        if interrupted_at is not None:
+            fresh.status = FiscalVoidStatus.SUBMISSION_UNKNOWN
+            fresh.submitting_since = None
+            fresh.sunat_response_code = ''
+            fresh.sunat_response_message = INTERRUPTED_SUBMISSION_MESSAGE
+            fresh.save(update_fields=['status', 'submitting_since', 'sunat_response_code',
+                                      'sunat_response_message', 'updated_at'])
+            _audit_interrupted(fresh, 'fiscal_void_submission_interrupted', 'fiscal_void_communication',
+                               interrupted_at, actor)
+        else:
+            fresh.submitting_since = timezone.now()
+            fresh.save(update_fields=['submitting_since', 'updated_at'])
+    if interrupted_at is not None:
+        raise FiscalVoidInterrupted(
+            f'{fresh.identifier}: un envío anterior empezó y nunca terminó. Pudo llegar a SUNAT, así que '
+            f'queda con resultado INCIERTO y no se reenvía. Verificar en SUNAT antes de decidir.')
 
     name = packaging.void_name(
         _issuer_ruc(fresh), fresh.issue_date, fresh.correlativo)

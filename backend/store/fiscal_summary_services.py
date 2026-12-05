@@ -43,9 +43,15 @@ from .models import (
 #: Cuántas líneas caben en un resumen (Anexo N.º 6): 500. Más de eso se reparte.
 MAX_SUMMARY_LINES = 500
 
-#: Un envío marcado «en curso» más viejo que esto se da por abandonado, para no
-#: bloquear un resumen para siempre si el proceso murió a mitad (como en el envío).
+#: Un envío marcado «en curso» más viejo que esto ya no está en curso: el proceso murió
+#: a mitad. NO se da por «no enviado»: pudo salir hacia SUNAT antes de morir, así que
+#: pasa a resultado INCIERTO y no se reenvía nunca (revisión de #497).
 STALE_SUBMISSION_MINUTES = 30
+
+#: Lo que queda en el resumen (y en la bitácora) cuando un envío interrumpido pasa a incierto.
+INTERRUPTED_SUBMISSION_MESSAGE = (
+    'Envío interrumpido: un intento anterior empezó a enviar y nunca terminó. Pudo llegar a '
+    'SUNAT; no se reenvía. Verificar en SUNAT antes de decidir.')
 
 #: El veredicto del CDR, traducido al estado del resumen.
 _CDR_OUTCOME_TO_STATUS = {
@@ -285,7 +291,11 @@ class FiscalSummaryInProgress(FiscalError):
     """Ya hay un envío en curso para este resumen. No se llama otra vez."""
 
 
-def submit_daily_summary(summary: FiscalDailySummary, provider
+class FiscalSummaryInterrupted(FiscalError):
+    """Un envío anterior empezó y nunca terminó: el resumen pasó a incierto. No se envía."""
+
+
+def submit_daily_summary(summary: FiscalDailySummary, provider, *, actor=None
                          ) -> FiscalDailySummary:
     """
     Envía el resumen con `sendSummary` y PERSISTE el ticket antes de nada (§8).
@@ -294,6 +304,12 @@ def submit_daily_summary(summary: FiscalDailySummary, provider
     el bloqueo, se llama a SUNAT, y se guarda el ticket bajo bloqueo. Dos envíos
     simultáneos NO crean dos tickets: el segundo ve la marca y se retira. Un fallo
     de red deja el resumen reintentable, sin ticket inventado (§49).
+
+    Una marca «en curso» que nunca se cerró es un proceso que murió a mitad del envío,
+    quizá DESPUÉS de transmitir. Dentro de la ventana se responde «espere»; pasada, el
+    resumen pasa a SUBMISSION_UNKNOWN bajo bloqueo, queda en la bitácora (a nombre de
+    `actor`, si lo hay) y se niega con `FiscalSummaryInterrupted`. Reenviarlo podría
+    duplicar el RC, y el rechazo por duplicado liberaría las boletas para otro resumen.
     """
     refuse_other_environment(summary, provider)
     if not summary.signed_xml:
@@ -324,8 +340,23 @@ def submit_daily_summary(summary: FiscalDailySummary, provider
         if fresh.submitting_since and fresh.submitting_since >= limite:
             raise FiscalSummaryInProgress(
                 f'Ya hay un envío en curso para {fresh.identifier}. Espere.')
-        fresh.submitting_since = timezone.now()
-        fresh.save(update_fields=['submitting_since', 'updated_at'])
+        interrupted_at = fresh.submitting_since
+        if interrupted_at is not None:
+            fresh.status = FiscalSummaryStatus.SUBMISSION_UNKNOWN
+            fresh.submitting_since = None
+            fresh.sunat_response_code = ''
+            fresh.sunat_response_message = INTERRUPTED_SUBMISSION_MESSAGE
+            fresh.save(update_fields=['status', 'submitting_since', 'sunat_response_code',
+                                      'sunat_response_message', 'updated_at'])
+            _audit_interrupted(fresh, 'fiscal_summary_submission_interrupted', 'fiscal_daily_summary',
+                               interrupted_at, actor)
+        else:
+            fresh.submitting_since = timezone.now()
+            fresh.save(update_fields=['submitting_since', 'updated_at'])
+    if interrupted_at is not None:
+        raise FiscalSummaryInterrupted(
+            f'{fresh.identifier}: un envío anterior empezó y nunca terminó. Pudo llegar a SUNAT, así que '
+            f'queda con resultado INCIERTO y no se reenvía. Verificar en SUNAT antes de decidir.')
 
     # RC-ID-01: el nombre del archivo lleva la fecha de GENERACIÓN (regla 2346) y
     # coincide con el cbc:ID (regla 2220).
@@ -360,6 +391,17 @@ def submit_daily_summary(summary: FiscalDailySummary, provider
             'submitting_since', 'ticket', 'status', 'sunat_response_code',
             'sunat_response_message', 'updated_at'])
     return fresh
+
+
+def _audit_interrupted(record, action: str, target_type: str, interrupted_at, actor) -> None:
+    """An interrupted claim turned uncertain, in the company's audit log. Shared with the RA. No secret."""
+    from .models import AdminAuditLog
+
+    AdminAuditLog.log(
+        actor=actor, action=action, target_type=target_type, target_id=record.pk, company=record.company,
+        metadata={'identifier': record.identifier, 'reason': 'interrupted_claim', 'status': record.status,
+                  'claimed_at': interrupted_at.isoformat(), 'stale_minutes': STALE_SUBMISSION_MINUTES,
+                  'signed_xml_sha256': record.signed_xml_sha256})
 
 
 def _issuer_ruc(summary: FiscalDailySummary) -> str:

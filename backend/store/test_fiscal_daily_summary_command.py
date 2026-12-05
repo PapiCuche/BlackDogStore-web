@@ -33,6 +33,7 @@ from store.fiscal.provider import (
     ProviderOutcome, SummaryOutcome, SummarySubmissionResult, SunatSoapProvider, TicketStatus, TicketStatusResult,
 )
 from store.fiscal.testing import self_signed_pem
+from store.fiscal_services import FiscalError
 from store.fiscal_summary_services import poll_daily_summary
 from store.models import (
     AdminAuditLog, FiscalDailySummary, FiscalDailySummaryDocument, FiscalDocument, FiscalDocumentStatus,
@@ -307,7 +308,7 @@ class UncertainBlocksApplyTest(_Base):
         provider = _SequenceProvider(submit=_ticket(), answers=[_processing()])
         rc, output = self.apply(provider)
 
-        self.assertEqual(rc, 1, output)
+        self.assertEqual(rc, 4, output)  # second review of #497: blocked by an uncertain send is rc 4
         self.assertIn(str(uncertain.pk), output)
         self.assertIn('conciliar antes, no se reenvía a ciegas', output)
         self.assertEqual(provider.submit_calls, 0)
@@ -575,3 +576,138 @@ class SummaryDoneIsAlwaysPrintedTest(_Base):
         self.assertIn('rc=1', self.done_line(output))
         self.assertIn('status=error', self.done_line(output))
         self.assertNotIn('boom', output)
+
+
+# ---------------------------------------------------------------------------
+# Second review of #497: the SERVICE never resends an interrupted claim either.
+# ---------------------------------------------------------------------------
+
+class TheServiceNeverResendsAnInterruptedClaimTest(_Base):
+    """A claim that never finalized may have reached SUNAT: past the window it becomes uncertain, never resent."""
+
+    def claimed(self, minutes_ago):
+        from store.fiscal_summary_services import generate_and_sign_daily_summaries
+
+        self.boleta()
+        summary = generate_and_sign_daily_summaries(self.company, self.day, FiscalEnvironment.BETA,
+                                                    key_pem=KEY, cert_pem=CERT)[0]
+        FiscalDailySummary.objects.filter(pk=summary.pk).update(
+            submitting_since=timezone.now() - timedelta(minutes=minutes_ago))
+        summary.refresh_from_db()
+        return summary
+
+    def test_past_the_window_it_becomes_uncertain_audited_and_is_not_sent(self):
+        from store.fiscal_summary_services import FiscalSummaryInterrupted, submit_daily_summary
+
+        summary = self.claimed(minutes_ago=180)
+        provider = _FakeSummaryProvider(submit=_ticket())
+        with self.assertRaises(FiscalSummaryInterrupted):
+            submit_daily_summary(summary, provider, actor=self.issuer)
+        self.assertEqual(provider.submit_calls, 0)
+        summary.refresh_from_db()
+        self.assertEqual(summary.status, FiscalSummaryStatus.SUBMISSION_UNKNOWN)
+        self.assertEqual(summary.ticket, '')
+        entry = AdminAuditLog.objects.get(action='fiscal_summary_submission_interrupted')
+        self.assertEqual(entry.company_id, self.company.pk)
+        self.assertEqual(entry.actor_id, self.issuer.pk)
+        self.assertEqual(entry.target_id, str(summary.pk))
+        self.assertEqual(entry.metadata['reason'], 'interrupted_claim')
+        # And from now on it is the ordinary uncertain refusal: never sent.
+        with self.assertRaises(FiscalError):
+            submit_daily_summary(summary, provider)
+        self.assertEqual(provider.submit_calls, 0)
+
+    def test_within_the_window_it_is_still_in_progress(self):
+        from store.fiscal_summary_services import FiscalSummaryInProgress, submit_daily_summary
+
+        summary = self.claimed(minutes_ago=5)
+        provider = _FakeSummaryProvider(submit=_ticket())
+        with self.assertRaises(FiscalSummaryInProgress):
+            submit_daily_summary(summary, provider)
+        self.assertEqual(provider.submit_calls, 0)
+        summary.refresh_from_db()
+        self.assertEqual(summary.status, FiscalSummaryStatus.SIGNED)
+
+    def test_the_payload_does_not_offer_to_send_a_claimed_summary(self):
+        from store.fiscal_summary_views import summary_payload
+
+        payload = summary_payload(self.claimed(minutes_ago=5))
+        self.assertFalse(payload['can_submit'])
+        self.assertTrue(payload['submission_interrupted'])
+
+    def test_the_api_refuses_with_409_and_never_transmits(self):
+        from rest_framework.test import APIClient
+
+        summary = self.claimed(minutes_ago=180)
+        provider = _FakeSummaryProvider(submit=_ticket())
+        client = APIClient()
+        client.force_authenticate(user=self.issuer)
+        with mock.patch('store.fiscal_summary_views.resolve_provider', return_value=provider):
+            response = client.post(f'/api/admin/fiscal-summaries/{summary.pk}/submit/')
+        self.assertEqual(response.status_code, 409, response.data)
+        self.assertEqual(provider.submit_calls, 0)
+        summary.refresh_from_db()
+        self.assertEqual(summary.status, FiscalSummaryStatus.SUBMISSION_UNKNOWN)
+
+
+class AnUncertainSummaryBlocksApplyWithRc4Test(_Base):
+    def test_rc_is_4(self):
+        self.boleta()
+        self.apply(_SequenceProvider(submit=SummarySubmissionResult(
+            outcome=SummaryOutcome.TRANSPORT_UNKNOWN, safe_message='ReadTimeout'), answers=[_processing()]))
+        self.boleta()
+        provider = _SequenceProvider(submit=_ticket(), answers=[_processing()])
+        rc, output = self.apply(provider)
+        self.assertEqual(rc, 4, output)
+        self.assertEqual(provider.submit_calls, 0)
+
+
+import store.tests as _store_tests  # noqa: E402  (a module reference: its TestCases are not collected again here)
+
+
+class TheVoidServiceNeverResendsAnInterruptedClaimTest(_store_tests.Fiscal5aNoteBase):
+    """The same rule for the Comunicación de Baja (RA): symmetric code, symmetric fix."""
+
+    _actor = _store_tests.Fiscal5bVoidServiceTest._actor
+    _eligible = _store_tests.Fiscal5bVoidServiceTest._eligible
+    _create = _store_tests.Fiscal5bVoidServiceTest._create
+    _signed = _store_tests.Fiscal5bVoidServiceTest._signed
+
+    def claimed(self, minutes_ago):
+        from store.models import FiscalVoidCommunication
+
+        void = self._signed()
+        FiscalVoidCommunication.objects.filter(pk=void.pk).update(
+            submitting_since=timezone.now() - timedelta(minutes=minutes_ago))
+        void.refresh_from_db()
+        return void
+
+    def test_past_the_window_it_becomes_uncertain_and_is_not_sent(self):
+        from store.fiscal_void_services import FiscalVoidInterrupted, submit_void_communication
+        from store.models import FiscalVoidStatus
+
+        void = self.claimed(minutes_ago=180)
+        provider = _FakeSummaryProvider(submit=_ticket())
+        with self.assertRaises(FiscalVoidInterrupted):
+            submit_void_communication(void, provider)
+        self.assertEqual(provider.submit_calls, 0)
+        void.refresh_from_db()
+        self.assertEqual(void.status, FiscalVoidStatus.SUBMISSION_UNKNOWN)
+        self.assertTrue(AdminAuditLog.objects.filter(action='fiscal_void_submission_interrupted',
+                                                     target_id=str(void.pk), company=void.company).exists())
+
+    def test_within_the_window_it_is_still_in_progress(self):
+        from store.fiscal_void_services import FiscalVoidInProgress, submit_void_communication
+
+        void = self.claimed(minutes_ago=5)
+        provider = _FakeSummaryProvider(submit=_ticket())
+        with self.assertRaises(FiscalVoidInProgress):
+            submit_void_communication(void, provider)
+        self.assertEqual(provider.submit_calls, 0)
+
+    def test_the_payload_does_not_offer_to_send_a_claimed_void(self):
+        from store.fiscal_void_views import void_payload
+
+        payload = void_payload(self.claimed(minutes_ago=5))
+        self.assertFalse(payload['can_submit'])
+        self.assertTrue(payload['submission_interrupted'])

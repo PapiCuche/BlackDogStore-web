@@ -12,9 +12,10 @@ number of times.
 the same audit entries, on behalf of `--actor` (an active user with `sales.fiscal.issue`, or a platform admin).
 
 In production `--apply` needs `FISCAL_SUMMARY_ACK=resumen-diario-<slug>-<date>`, exactly; without it nothing is
-written. An uncertain summary (SUBMISSION_UNKNOWN) of the company blocks `--apply` (rc 1) and is never resent.
+written. An uncertain summary (SUBMISSION_UNKNOWN) of the company blocks `--apply` (rc 4) and is never resent.
 Neither is an INTERRUPTED send — signed or not transmitted, with `submitting_since` set: the process died after
-claiming it, maybe after it left. `--apply` refuses with rc 4 however old the claim is.
+claiming it, maybe after it left. `--apply` refuses with rc 4 however old the claim is (and the service itself turns
+such a claim into SUBMISSION_UNKNOWN once it is past the window, so the API and the panel never resend it either).
 
 Exit codes: 0 done/accepted (or plan), 2 rejected, 3 still pending (also: an RC of the date still waits for its
 CDR), 4 uncertain (stop and reconcile), 1 refused/usage. The last line is `SUMMARY_DONE rc=… company=… date=…
@@ -38,7 +39,7 @@ from store import fiscal_config
 from store.fiscal_preflight import RECEIPT_DEADLINE_DAYS
 from store.fiscal_services import FiscalError
 from store.fiscal_summary_services import (
-    MAX_SUMMARY_LINES, FiscalSummaryInProgress, _issuer_ruc, generate_and_sign_daily_summaries,
+    MAX_SUMMARY_LINES, FiscalSummaryInProgress, FiscalSummaryInterrupted, _issuer_ruc, generate_and_sign_daily_summaries,
     poll_daily_summary, select_eligible_boletas, submit_daily_summary,
 )
 from store.models import (
@@ -312,7 +313,7 @@ class Command(BaseCommand):
         uncertain = list(self._uncertain(company, environment))
         if uncertain:
             ids = ', '.join(f'{s.pk} ({s.identifier})' for s in uncertain)
-            raise _Stop(RC_REFUSED, f'Hay resumen(es) con envío INCIERTO: {ids}. Hay que conciliar antes, no se '
+            raise _Stop(RC_UNCERTAIN, f'Hay resumen(es) con envío INCIERTO: {ids}. Hay que conciliar antes, no se '
                                     f'reenvía a ciegas. Vea docs/runbook-resumen-diario.md. No se escribió nada.')
         interrupted = list(self._interrupted(company, environment))
         if interrupted:
@@ -352,9 +353,12 @@ class Command(BaseCommand):
         provider = self._provider(company, actor, summary)
         self._send_attempted = True
         try:
-            summary = submit_daily_summary(summary, provider)
+            summary = submit_daily_summary(summary, provider, actor=actor)
         except FiscalSummaryInProgress as exc:
             raise _Stop(RC_REFUSED, str(exc)) from None
+        except FiscalSummaryInterrupted as exc:
+            self._status = FiscalSummaryStatus.SUBMISSION_UNKNOWN
+            raise _Stop(RC_UNCERTAIN, f'{exc} (docs/runbook-resumen-diario.md)') from None
         except FiscalError as exc:
             raise _Stop(RC_REFUSED, str(exc)) from None
         self._summary, self._status = summary, summary.status
