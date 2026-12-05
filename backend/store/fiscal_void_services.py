@@ -48,7 +48,9 @@ from .fiscal import packaging, schema, signing
 from .fiscal.provider import ProviderOutcome, SummaryOutcome, TicketStatus
 from .fiscal.void import VoidData, VoidLine, VoidStructureError, build_void_xml
 from .fiscal_services import FiscalError, keep_unreadable_zip, record_cdr_evidence, refuse_other_environment
-from .fiscal_summary_services import STALE_SUBMISSION_MINUTES
+from .fiscal_summary_services import (
+    STALE_SUBMISSION_MINUTES, interrupted_message, mark_interrupted, settle_interrupted_claim,
+)
 from .models import (
     FiscalDocument, FiscalDocumentStatus, FiscalDocumentType, FiscalGrantMethod,
     FiscalVoidCommunication, FiscalVoidCommunicationDocument, FiscalVoidStatus,
@@ -87,6 +89,13 @@ _DOCUMENT_BLOBS = ('document__cdr_raw', 'document__cdr_zip')
 
 class FiscalVoidInProgress(Exception):
     """Ya hay un envío de esta comunicación en curso. No es un error del usuario."""
+
+
+_VOID_INTERRUPTED_ACTION = 'fiscal_void_submission_interrupted'
+
+
+class FiscalVoidInterrupted(FiscalError):
+    """Un envío anterior empezó y nunca terminó: la comunicación pasó a incierta. No se envía."""
 
 
 @dataclass
@@ -510,7 +519,7 @@ def sign_void_communication(void: FiscalVoidCommunication, *, key_pem: bytes,
 
 # --- envío y consulta -------------------------------------------------------
 
-def submit_void_communication(void: FiscalVoidCommunication, provider
+def submit_void_communication(void: FiscalVoidCommunication, provider, *, actor=None
                               ) -> FiscalVoidCommunication:
     """
     Envía la comunicación por `sendSummary` y PERSISTE el ticket antes de nada.
@@ -519,6 +528,10 @@ def submit_void_communication(void: FiscalVoidCommunication, provider
     se llama a SUNAT y se guarda el ticket bajo bloqueo. Dos envíos simultáneos no
     crean dos tickets. Un envío TRANSMITIDO SIN TICKET queda INCIERTO y no se
     reenvía por el flujo normal: podría duplicar la baja en SUNAT.
+
+    Igual que el resumen: una marca «en curso» que nunca se cerró y ya pasó la ventana
+    es un envío interrumpido que pudo salir. Pasa a SUBMISSION_UNKNOWN, se audita y se
+    niega con `FiscalVoidInterrupted`; nunca se reenvía.
     """
     refuse_other_environment(void, provider)
     if not void.signed_xml:
@@ -553,8 +566,15 @@ def submit_void_communication(void: FiscalVoidCommunication, provider
         if fresh.submitting_since and fresh.submitting_since >= limite:
             raise FiscalVoidInProgress(
                 f'Ya hay un envío en curso para {fresh.identifier}. Espere.')
-        fresh.submitting_since = timezone.now()
-        fresh.save(update_fields=['submitting_since', 'updated_at'])
+        interrupted = fresh.submitting_since is not None
+        if interrupted:
+            mark_interrupted(fresh, unknown_status=FiscalVoidStatus.SUBMISSION_UNKNOWN,
+                             action=_VOID_INTERRUPTED_ACTION, target_type='fiscal_void_communication', actor=actor)
+        else:
+            fresh.submitting_since = timezone.now()
+            fresh.save(update_fields=['submitting_since', 'updated_at'])
+    if interrupted:
+        raise FiscalVoidInterrupted(interrupted_message(fresh.identifier))
 
     name = packaging.void_name(
         _issuer_ruc(fresh), fresh.issue_date, fresh.correlativo)
@@ -587,7 +607,7 @@ def submit_void_communication(void: FiscalVoidCommunication, provider
     return fresh
 
 
-def poll_void_communication(void: FiscalVoidCommunication, provider
+def poll_void_communication(void: FiscalVoidCommunication, provider, *, actor=None
                             ) -> VoidPollResult:
     """
     Consulta el ticket (`getStatus`) y aplica el CDR-Baja si el proceso terminó.
@@ -597,6 +617,12 @@ def poll_void_communication(void: FiscalVoidCommunication, provider
     """
     refuse_other_environment(void, provider)
     if not void.ticket:
+        # Como el resumen: una marca de envío vieja sin ticket es un envío interrumpido.
+        if settle_interrupted_claim(
+                FiscalVoidCommunication, void.pk, submittable=_SUBMITTABLE_STATES,
+                unknown_status=FiscalVoidStatus.SUBMISSION_UNKNOWN, action=_VOID_INTERRUPTED_ACTION,
+                target_type='fiscal_void_communication', actor=actor):
+            raise FiscalVoidInterrupted(interrupted_message(void.identifier))
         raise FiscalError(
             'La comunicación de baja no tiene ticket: no se ha enviado o el envío '
             'quedó incierto. Envíela antes de consultar.')

@@ -738,8 +738,11 @@ class SunatSoapProvider(_SunatSoapClient, FiscalProvider):
         fault = next((e.text for e in doc.iter() if e.tag.endswith('faultstring')), None)
         if fault is not None:
             code = next((e.text for e in doc.iter() if e.tag.endswith('faultcode')), '')
+            # SUNAT ANSWERED (e.g. 0127 «El ticket no existe»): not a transport failure to retry in a
+            # loop, but an answer somebody has to read. Not terminal either: a fault proves nothing about
+            # the summary's verdict, so nothing is rejected by inference (FISCAL-SUMMARY-OPS).
             return TicketStatusResult(
-                status=TicketStatus.TRANSPORT_ERROR,
+                status=TicketStatus.UNKNOWN_RESPONSE,
                 status_code=(code or '').rsplit('.', 1)[-1],
                 safe_message=_sanitize(fault), **base)
 
