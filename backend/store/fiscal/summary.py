@@ -232,8 +232,11 @@ def validate_summary_structure(xml: bytes) -> None:
                 f'Línea {n}: se esperan 3 sac:BillingPayment (gravadas, '
                 f'exoneradas, inafectas).')
         # RC-IGV-RATE-01: sin la tasa SUNAT rechaza el resumen (2992).
-        percent = line.findtext(
-            f'{_q(CAC_NS, "TaxTotal")}/{_q(CAC_NS, "TaxSubtotal")}/{_q(CAC_NS, "TaxCategory")}/{_q(CBC_NS, "Percent")}')
+        # La tasa del bloque del IGV (esquema 1000), no la de cualquier otro tributo.
+        percent = next((
+            category.findtext(_q(CBC_NS, 'Percent'))
+            for category in line.iter(_q(CAC_NS, 'TaxCategory'))
+            if category.findtext(f'{_q(CAC_NS, "TaxScheme")}/{_q(CBC_NS, "ID")}') == '1000'), None)
         if not percent:
             raise SummaryStructureError(f'Línea {n}: falta la tasa del IGV (cbc:Percent).')
 
