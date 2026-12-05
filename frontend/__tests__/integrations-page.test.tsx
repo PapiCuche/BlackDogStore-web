@@ -61,3 +61,13 @@ test('el master ve la consola', async () => {
   expect(send).toHaveBeenCalledTimes(1);
   expect(String(send.mock.calls[0][0])).toMatch(/\/admin\/integrations\/$/);
 });
+
+test('el master tiene UNA entrada para SUNAT: Integración SUNAT', async () => {
+  (globalThis as { __ctx?: InternalContext }).__ctx = context({ is_platform_admin: true, capabilities: [] });
+  render(<IntegrationsPage />);
+
+  await screen.findByText(/Sólo usuarios MASTER pueden modificarlas/);
+  expect(screen.getByRole('link', { name: 'Integración SUNAT' })).toHaveAttribute('href', '/admin/settings/integrations/sunat');
+  expect(screen.queryByRole('link', { name: 'Credenciales SUNAT' })).toBeNull();
+  expect(screen.queryByRole('link', { name: 'Series fiscales' })).toBeNull();
+});

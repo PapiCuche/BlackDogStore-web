@@ -290,12 +290,19 @@ function EnvironmentCard({
   );
 }
 
-export function FiscalCredentialsPanel() {
+/**
+ * `companyId`: the company a host screen already shows (Integraciones › SUNAT), named from the first request on.
+ * Without it the first load takes the company selected in the panel. `onChanged`: told after every action this
+ * panel completed (and reloaded), so a host screen can refresh what it shows about the same versions.
+ */
+export function FiscalCredentialsPanel({
+  companyId = null, onChanged,
+}: { companyId?: number | null; onChanged?: () => void } = {}) {
   const [data, setData] = useState<FiscalCredentialsState | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // Once loaded, every reload names the company on screen (never whatever the panel selects meanwhile).
-  const shown = useRef<number | null>(null);
+  const shown = useRef<number | null>(companyId);
   const load = useCallback(async () => {
     try {
       const next = await fetchFiscalCredentials(shown.current);
@@ -306,6 +313,11 @@ export function FiscalCredentialsPanel() {
       setError(message(err));
     }
   }, []);
+
+  const afterAction = useCallback(async () => {
+    await load();
+    onChanged?.();
+  }, [load, onChanged]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -332,7 +344,7 @@ export function FiscalCredentialsPanel() {
         </p>
       ) : null}
       {data.environments.map((state) => (
-        <EnvironmentCard key={state.environment} state={state} data={data} onChanged={load} />
+        <EnvironmentCard key={state.environment} state={state} data={data} onChanged={afterAction} />
       ))}
     </div>
   );

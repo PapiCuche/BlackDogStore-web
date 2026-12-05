@@ -15,7 +15,7 @@ from .text_preview_views import (
 from .availability_views import AdminAvailabilityView
 from .fiscal_series_views import FiscalSeriesDetailView, FiscalSeriesListView
 from .fiscal_credential_views import (
-    FiscalCredentialActionView, FiscalCredentialDraftView, FiscalCredentialListView,
+    FiscalCredentialActionView, FiscalCredentialDraftView, FiscalCredentialListView, FiscalOverviewView,
 )
 from .checkout_quote_views import CheckoutQuoteView
 from .staff_views import (
@@ -268,6 +268,7 @@ urlpatterns = [
     # SUNAT-SERIES-PANEL (C3): MASTER only, like the SUNAT console.
     path('admin/fiscal-series/', FiscalSeriesListView.as_view(), name='admin-fiscal-series'),
     path('admin/fiscal-series/<int:pk>/', FiscalSeriesDetailView.as_view(), name='admin-fiscal-series-detail'),
+    path('admin/fiscal-overview/', FiscalOverviewView.as_view(), name='admin-fiscal-overview'),
     path('admin/fiscal-credentials/', FiscalCredentialListView.as_view(), name='admin-fiscal-credentials'),
     path('admin/fiscal-credentials/<str:environment>/draft/', FiscalCredentialDraftView.as_view(),
          name='admin-fiscal-credentials-draft'),

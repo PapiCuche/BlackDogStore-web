@@ -29,7 +29,18 @@ function FiscalSeriesContent({ ctx }: { ctx: InternalContext }) {
           description="Las series con que cada empresa emite facturas, boletas y notas, en BETA y en PRODUCCIÓN."
         />
         <Link href="/admin/settings/integrations" className="text-sm text-muted underline">Volver a Integraciones</Link>
-        {isMaster ? <FiscalSeriesPanel /> : (
+        {isMaster ? (
+          <>
+            <p role="note" className="rounded-lg border border-bd-border px-3 py-2 text-sm text-muted">
+              Como MASTER tienes todo SUNAT en un solo lugar —credenciales, series, ambiente, pruebas y activación—:{" "}
+              <Link href="/admin/settings/integrations/sunat" className="font-medium text-foreground underline">
+                Integración SUNAT
+              </Link>
+              .
+            </p>
+            <FiscalSeriesPanel />
+          </>
+        ) : (
           <p className="text-sm text-muted">Esta sección no está disponible para tu cuenta.</p>
         )}
       </div>
