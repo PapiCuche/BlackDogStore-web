@@ -436,6 +436,19 @@ class BuildersTest(_Base):
             ('document_copy', '12-copia-documento'): builders.document_copy(
                 store='Black Dog Store', document='Constancia de pedido N.º 1234', order_id=1234,
                 notice='Documento interno del pedido. No es un comprobante electrónico.'),
+            ('fiscal_copy', '13-copia-comprobante'): builders.fiscal_copy({
+                'subject': '[Black Dog Store] Factura F001-60 aceptada por SUNAT',
+                'preheader': 'Copia interna de la factura F001-60. Los archivos van adjuntos.',
+                'title': 'Factura electrónica F001-60',
+                'intro': 'Copia interna de la factura F001-60, aceptada por SUNAT.',
+                'files': 'Adjuntos: 20610159886-01-F001-60.XML, 20610159886-01-F001-60.pdf, R-20610159886-01-F001-60.XML.',
+                'fields': [('Tipo', 'Factura electrónica'), ('Serie y número', 'F001-60'),
+                           ('Fecha de emisión', '05/12/2026'), ('Total', 'S/ 118.00'),
+                           ('Cliente', 'CLIENTE SAC'), ('Estado', 'Aceptada por SUNAT')],
+                'notice': '',
+                'reason': 'Recibes este correo porque Black Dog Store configuró esta dirección como correo de copia '
+                          'de sus comprobantes electrónicos.',
+            }),
         }
 
     def test_every_kind_that_is_sent_has_a_builder_and_an_example(self):

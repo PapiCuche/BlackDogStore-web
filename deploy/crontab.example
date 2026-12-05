@@ -79,6 +79,18 @@ C=docker compose -f docker-compose.prod.yml --env-file deploy/.env.production
 # LÍNEA (esa versión no tiene este comando) y antes cancela sus tickets: docs/despliegue-produccion.md §7.
 41 * * * *  cd $REPO && mkdir -p backups && $C exec -T backend python manage.py expire_sales_quotes >> backups/expire_sales_quotes.log 2>&1
 
+# FISCAL-MAIL-COPY: copias internas de comprobantes electrónicos (XML, PDF, CDR) al correo de copia de cada
+# empresa. PREPARADA, NO INSTALADA: requiere GO del propietario (y un correo de copia configurado en
+# Configuración › Notificaciones). Sin ella, las boletas de un resumen aceptado quedan PENDIENTES (la consulta del
+# resumen sólo las encola) y `ops_status` avisa «ATENCIÓN copias fiscales» a los 30 minutos. Cada cinco minutos;
+# `flock -n -E 75` (otra pasada en curso: sale con 75 y no corre), `timeout` DENTRO del contenedor y un latido
+# `== send_fiscal_copies <fecha> rc=N` por pasada. Interruptor: `touch backups/SEND_FISCAL_COPIES_OFF`. Es «al
+# menos una vez»: tras un corte a mitad de envío una copia puede llegar dos veces. SI SE VUELVE A UNA VERSIÓN
+# ANTERIOR A FISCAL-MAIL-COPY, QUITA ESTAS LÍNEAS: esa versión no tiene este comando.
+# 3-59/5 * * * * cd $REPO && mkdir -p backups && [ ! -f backups/SEND_FISCAL_COPIES_OFF ] && { flock -n -E 75 /tmp/bds-send-fiscal-copies.lock $C exec -T backend timeout -k 15 240 python manage.py send_fiscal_copies; echo "== send_fiscal_copies $(date -Iseconds) rc=$?"; } >> backups/send_fiscal_copies.log 2>&1
+# Aviso (requiere GO, con la línea de arriba): sin latido en 16 minutos, o el último rc no es 0/75.
+# 9-59/15 * * * * cd $REPO && mkdir -p backups && [ ! -f backups/SEND_FISCAL_COPIES_OFF ] && { last=$(grep '^== send_fiscal_copies' backups/send_fiscal_copies.log 2>/dev/null | tail -n 1); if [ -z "$(find backups/send_fiscal_copies.log -mmin -16 2>/dev/null)" ]; then echo "ATENCIÓN copias fiscales: ninguna pasada de send_fiscal_copies en 16 minutos"; elif ! printf '\%s' "$last" | grep -Eq 'rc=(0|75)$'; then echo "ATENCIÓN copias fiscales: la última pasada falló ($last)"; fi; } >> backups/healthcheck.log 2>&1
+
 # Estado: contenedores, tienda, base, pagos, WhatsApp, copia y disco. Cada 15
 # minutos. No imprime nada si todo está bien; si algo necesita atención lo
 # escribe (y cron lo envía a MAILTO). El registro completo queda en el archivo.

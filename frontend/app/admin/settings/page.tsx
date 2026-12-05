@@ -29,6 +29,7 @@ import { PageHeader, internalButtonClass, internalPrimaryButtonClass } from "../
 import { SequenceSettings } from "../components/SequenceSettings";
 import { OrderReviewSettings } from "../components/OrderReviewSettings";
 import { PublicationSettings } from "../components/PublicationSettings";
+import { FiscalCopyPanel } from "../components/FiscalCopyPanel";
 import { DeviceHoldSettings } from "../components/DeviceHoldSettings";
 import { PosCancelSettings } from "../components/PosCancelSettings";
 import { SupplierPricingSettings, showsSupplierPricing } from "../components/SupplierPricingSettings";
@@ -113,6 +114,11 @@ const NOTIFICATIONS: FieldProps[] = [
   FIELD("Email de nuevas ventas", "order_notification_email", {
     type: "email",
     hint: "A dónde llegan los avisos de venta de ESTA empresa. Si está vacío no se envía ninguno — nunca se usa el correo de otra empresa.",
+  }),
+  // FISCAL-MAIL-COPY — the server sends here, once, each document SUNAT settled (production only).
+  FIELD("Correo de copia de comprobantes electrónicos", "fiscal_copy_email", {
+    type: "email",
+    hint: "Recibe una copia interna de cada comprobante electrónico aceptado por SUNAT (factura, boleta y notas): XML firmado, PDF y constancia (CDR). Una sola dirección. Si está vacío no se envía ninguna copia.",
   }),
 ];
 
@@ -473,6 +479,16 @@ function SettingsContent({ user, ctx }: { user: InternalContext["user"]; ctx: In
                         ? { document_logo_url: [errors.document_logo_url] } : undefined}
                       hint="PNG, JPEG o WebP. Se imprime tal cual sobre papel blanco, sin sombra. Cada comprobante conserva el logotipo con el que se emitió, aunque después lo cambies. Guarda los cambios para aplicarlo."
                     />
+                  </DashboardSection>
+                </div>
+                {/* FISCAL-MAIL-COPY — what the internal copies of settled electronic documents are doing.
+                    Read-only for company.view; «Reenviar» only where the server says so. */}
+                <div className="rounded-xl border border-bd-border bg-surface p-5 sm:p-6">
+                  <DashboardSection
+                    title="Copias fiscales por correo"
+                    description="La copia interna de cada comprobante aceptado por SUNAT, al correo de copia configurado arriba."
+                  >
+                    <FiscalCopyPanel companyId={companyId} />
                   </DashboardSection>
                 </div>
                 {/* CLIENT-SEC-01 — the two order-review options. They save on

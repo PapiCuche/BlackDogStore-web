@@ -690,7 +690,7 @@ class CompanySettingsAdmin(admin.ModelAdmin):
                 'privacy_url',
             ),
         }),
-        ('Notificaciones internas', {'fields': ('order_notification_email',)}),
+        ('Notificaciones internas', {'fields': ('order_notification_email', 'fiscal_copy_email')}),
         ('Auditoría', {'fields': ('created_at', 'updated_at')}),
     )
 
