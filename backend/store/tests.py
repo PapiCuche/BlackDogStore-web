@@ -59301,17 +59301,25 @@ class Fiscal5aCreditNoteTest(Fiscal5aNoteBase):
 
     def test_a_second_note_on_the_same_original_is_legal(self):
         # §20: varias notas sobre un mismo original son legales (con claves
-        # distintas). No hay get_or_create(original).
+        # distintas). No hay get_or_create(original). Pero la NC de este módulo es
+        # siempre una anulación TOTAL, y dos anulaciones totales vivas acreditarían
+        # dos veces el comprobante: la segunda NC se niega (FISCAL-ANNUL-01 H4,
+        # `test_fiscal_annul_guards.py`). Una ND junto a la NC sigue siendo legal.
         from .fiscal_note_services import create_fiscal_note
+        from .fiscal_services import FiscalError
         original = self._accepted_invoice()
         a, _ = create_fiscal_note(
             original, note_type=FiscalDocumentType.CREDIT_NOTE,
             reason_code='01', reason_description='x', request_key='a')
         b, _ = create_fiscal_note(
-            original, note_type=FiscalDocumentType.CREDIT_NOTE,
-            reason_code='01', reason_description='x', request_key='b')
+            original, note_type=FiscalDocumentType.DEBIT_NOTE,
+            reason_code='02', reason_description='x', request_key='b',
+            taxable_amount=Decimal('10.00'), tax_amount=Decimal('1.80'))
         self.assertNotEqual(a.pk, b.pk)
-        self.assertNotEqual(a.number, b.number)
+        with self.assertRaises(FiscalError):
+            create_fiscal_note(
+                original, note_type=FiscalDocumentType.CREDIT_NOTE,
+                reason_code='01', reason_description='x', request_key='c')
 
     def test_signing_the_note_does_not_touch_the_original(self):
         # §15: el original es inmutable. Emitir una nota no lo altera.
