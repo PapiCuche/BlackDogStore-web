@@ -8,6 +8,8 @@ documentación real, sin reemplazar su historial.
 - Vista previa del valor de una evaluación sin escribir nada, etapas del propietario derivadas y clave de idempotencia
   en el alta de comprobaciones (docs/adr-trade-in-v2-cotizador.md §8, PR B). Sin migración. La parte de pago sigue
   siendo referencial: las guardas «no compra, no paga, no stock» siguen verdes.
+- Desvío registrado del ADR §3.8: calculada con el equipo pendiente de verificación = «PENDIENTE DE INSPECCIÓN» (no
+  «VALORADO»). La vista previa marca `unsaved_changes` cuando sus respuestas difieren de las guardadas.
 
 ## 2026-12-04 — SUNAT tras R18: evidencia BETA autorizada y programada · ensayo de activación · series F001=60 / B001=193 · #491 fusionado
 
