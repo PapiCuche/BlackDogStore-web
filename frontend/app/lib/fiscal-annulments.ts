@@ -83,6 +83,8 @@ export type AnnulmentPreview = {
    * delivery evidence. The screen offers the attestation as a separate step and then asks for the preview again.
    */
   void_if_attested?: boolean;
+  /** Whether `not-granted/` would accept THIS caller (issue, plus annul in production). The endpoint still decides. */
+  can_attest?: boolean;
   consequences: AnnulmentConsequence[];
   never: string[];
   email_copy: string;
@@ -147,7 +149,7 @@ export type AnnulmentRequest = {
   sunat_message: string;
   artifact: AnnulmentArtifact | null;
   /** Lo que el servidor aceptaría ahora. La capacidad la vuelve a comprobar cada endpoint. */
-  actions: { can_check: boolean; can_withdraw: boolean };
+  actions: { can_check: boolean; can_withdraw: boolean; can_attest?: boolean };
   requested_by: string;
   created_at: string;
   closed_at: string | null;
@@ -244,6 +246,20 @@ export function newRequestKey(): string {
   return `annul-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
+/**
+ * 409 `decision_changed`: between the preview and the confirmation the server's decision changed (a deadline passed,
+ * an attestation or a delivery was recorded). Nothing was created; `preview` is the fresh decision to confirm again.
+ */
+export class DecisionChangedError extends Error {
+  preview: AnnulmentPreview;
+
+  constructor(message: string, preview: AnnulmentPreview) {
+    super(message);
+    this.name = "DecisionChangedError";
+    this.preview = preview;
+  }
+}
+
 export class AnnulmentConflictError extends Error {
   existingId: number | null;
 
@@ -266,6 +282,9 @@ async function readBody(res: Response): Promise<Record<string, unknown> | null> 
 async function failure(res: Response, fallback: string): Promise<Error> {
   const body = await readBody(res);
   const detail = typeof body?.detail === "string" ? body.detail : fallback;
+  if (res.status === 409 && body?.code === "decision_changed" && body.preview && typeof body.preview === "object") {
+    return new DecisionChangedError(detail, body.preview as AnnulmentPreview);
+  }
   if (res.status === 409) {
     return new AnnulmentConflictError(detail, typeof body?.existing_id === "number" ? body.existing_id : null);
   }
@@ -314,11 +333,14 @@ export type CreateAnnulmentInput = {
   request_key: string;
   /** El número del comprobante, escrito por la persona. */
   confirm: string;
+  /** Lo que la persona vio en la vista previa. Si el servidor ahora decide otra cosa: `DecisionChangedError`. */
+  expected: { mechanism: AnnulmentMechanism; rule: string; matrix_version: string };
 };
 
 /**
  * Confirma la solicitud. Con la MISMA clave, un reintento devuelve la misma solicitud (200) en lugar de crear otra.
- * 409: la clave se usó para otra cosa, o el comprobante ya tiene una solicitud abierta (`existingId`).
+ * 409: la clave se usó para otra cosa, o el comprobante ya tiene una solicitud abierta (`existingId`); o la decisión
+ * cambió desde la vista previa (`DecisionChangedError`, sin crear nada).
  */
 export async function createAnnulment(input: CreateAnnulmentInput): Promise<AnnulmentRequest> {
   const res = await fetchWithAuth(BASE, {

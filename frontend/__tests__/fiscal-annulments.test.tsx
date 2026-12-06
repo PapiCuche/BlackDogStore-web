@@ -49,7 +49,7 @@ jest.mock('@/app/lib/fiscal', () => {
 });
 
 /* eslint-disable @typescript-eslint/no-require-imports */
-const { ANNULMENT_STATUSES, annulmentStatusLabel } = require('@/app/lib/fiscal-annulments');
+const { ANNULMENT_STATUSES, DecisionChangedError, annulmentStatusLabel } = require('@/app/lib/fiscal-annulments');
 const { AnnulmentStatusBadge } = require('@/app/admin/components/fiscal-annulments/AnnulmentStatusBadge');
 const { AnnulmentRequestDialog } = require('@/app/admin/components/fiscal-annulments/AnnulmentRequestDialog');
 const { AnnulmentDetail } = require('@/app/admin/components/fiscal-annulments/AnnulmentDetail');
@@ -240,6 +240,8 @@ describe('«Solicitar anulación o ajuste»', () => {
     await waitFor(() => expect(onCreated).toHaveBeenCalled());
     expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({
       document_id: 11, intent: 'anular_operacion', reason: 'VENTA NO REALIZADA', confirm: 'F001-60',
+      // What the person saw: the server decides again and refuses if it differs (review of #512).
+      expected: { mechanism: 'credit_note', rule: 'M8', matrix_version: '2026-12-05.1' },
     }));
   });
 
@@ -445,7 +447,7 @@ describe('la declaración «no entregado» (atestación)', () => {
   const ATTEST = 'Declarar que el comprobante NO fue entregado al cliente';
 
   async function openAttestation() {
-    mockPreview.mockResolvedValueOnce(preview({ void_if_attested: true }));
+    mockPreview.mockResolvedValueOnce(preview({ void_if_attested: true, can_attest: true }));
     render(<AnnulmentRequestDialog document={TARGET} onClose={jest.fn()} onCreated={jest.fn()} />);
     await fillUntilPreview();
     expect(await screen.findByText(/procedería la comunicación de baja/)).toBeInTheDocument();
@@ -502,7 +504,8 @@ describe('la declaración «no entregado» (atestación)', () => {
   it('una solicitud detenida por falta de atestación la ofrece en el detalle', async () => {
     mockAttest.mockResolvedValue({ identifier: 'F001-60', not_granted_at: '2026-12-06T15:00:00Z' });
     render(<AnnulmentDetail request={request({ mechanism: 'ra', status: 'requiere_intervencion',
-      intervention_code: 'attestation_missing', artifact: null, actions: { can_check: false, can_withdraw: true } })}
+      intervention_code: 'attestation_missing', artifact: null,
+      actions: { can_check: false, can_withdraw: false, can_attest: true } })}
       canAnnul onChanged={jest.fn()} onClose={jest.fn()} />);
     fireEvent.click(screen.getByRole('button', { name: ATTEST }));
     const step = screen.getByRole('region', { name: ATTEST });
@@ -513,9 +516,89 @@ describe('la declaración «no entregado» (atestación)', () => {
     expect(await screen.findByText(/Solicite de nuevo la anulación/)).toBeInTheDocument();
   });
 
+  it('sólo a quien el servidor dice que puede declararla (can_attest)', async () => {
+    mockPreview.mockResolvedValue(preview({ void_if_attested: true, can_attest: false }));
+    render(<AnnulmentRequestDialog document={TARGET} onClose={jest.fn()} onCreated={jest.fn()} />);
+    await fillUntilPreview();
+    expect(await screen.findByText(/procedería la comunicación de baja/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: ATTEST })).not.toBeInTheDocument();
+    expect(screen.getByText(/no tienes el permiso para declararlo/)).toBeInTheDocument();
+  });
+
+  it('en el detalle, sin can_attest no se ofrece', () => {
+    render(<AnnulmentDetail request={request({ status: 'requiere_intervencion', intervention_code: 'attestation_missing',
+      artifact: null, actions: { can_check: false, can_withdraw: false, can_attest: false } })}
+      canAnnul onChanged={jest.fn()} onClose={jest.fn()} />);
+    expect(screen.queryByRole('button', { name: ATTEST })).not.toBeInTheDocument();
+  });
+
+  it('si la nueva vista previa falla tras declararla, no queda nada que confirmar', async () => {
+    mockAttest.mockResolvedValue({ identifier: 'F001-60', not_granted_at: '2026-12-06T15:00:00Z' });
+    const step = await openAttestation();
+    fireEvent.change(within(step).getByLabelText(/Motivo de la declaración/), { target: { value: 'NO SE ENTREGÓ' } });
+    fireEvent.click(within(step).getByRole('checkbox'));
+    mockPreview.mockRejectedValueOnce(new Error('Sin conexión.'));
+    fireEvent.click(within(step).getByRole('button', { name: 'Declarar no entregado' }));
+    expect(await screen.findByText('Sin conexión.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Emitir/ })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Escriba el número del comprobante/)).not.toBeInTheDocument();
+    expect(mockCreate).not.toHaveBeenCalled();
+  });
+
   it('sin sales.fiscal.annul, el detalle no la ofrece', () => {
     render(<AnnulmentDetail request={request({ status: 'requiere_intervencion', intervention_code: 'attestation_missing' })}
       canAnnul={false} onChanged={jest.fn()} onClose={jest.fn()} />);
     expect(screen.queryByRole('button', { name: ATTEST })).not.toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+
+describe('la decisión cambió entre la vista previa y la confirmación (revisión de #512)', () => {
+  it('409 decision_changed: muestra el nuevo mecanismo, borra lo escrito y exige confirmar de nuevo', async () => {
+    mockPreview.mockResolvedValue(preview({ environment: 'beta' }));
+    const fresh = preview({ mechanism: 'ra', rule: 'M7', note_reason_code: '', detail: '', environment: 'beta',
+      emits: 'Comunicación de baja de F001-60' });
+    mockCreate
+      .mockRejectedValueOnce(new DecisionChangedError(
+        'La decisión cambió desde la vista previa: ahora corresponde «Comunicación de baja» (regla M7).', fresh))
+      .mockResolvedValueOnce(request({ mechanism: 'ra' }));
+    const onCreated = jest.fn();
+    render(<AnnulmentRequestDialog document={TARGET} onClose={jest.fn()} onCreated={onCreated} />);
+    await fillUntilPreview();
+    fireEvent.change(await screen.findByLabelText(/Escriba el número del comprobante/), { target: { value: 'F001-60' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Emitir nota de crédito' }));
+
+    expect(await screen.findByText(/La decisión cambió desde la vista previa/)).toBeInTheDocument();
+    const section = screen.getByRole('region', { name: 'Lo que decidió el servidor' });
+    expect(within(section).getByText('Comunicación de baja')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Emitir nota de crédito' })).not.toBeInTheDocument();
+    const emit = screen.getByRole('button', { name: 'Emitir comunicación de baja' });
+    expect(screen.getByLabelText(/Escriba el número del comprobante/)).toHaveValue('');
+    expect(emit).toBeDisabled();
+    expect(onCreated).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText(/Escriba el número del comprobante/), { target: { value: 'F001-60' } });
+    fireEvent.click(emit);
+    await waitFor(() => expect(onCreated).toHaveBeenCalled());
+    expect(mockCreate.mock.calls[1][0].expected).toEqual({ mechanism: 'ra', rule: 'M7', matrix_version: '2026-12-05.1' });
+  });
+
+  it('un motivo corregido tras una respuesta perdida es otra solicitud: otra clave', async () => {
+    mockPreview.mockResolvedValue(preview());
+    mockCreate.mockRejectedValueOnce(new Error('Sin conexión.')).mockResolvedValueOnce(request());
+    render(<AnnulmentRequestDialog document={TARGET} onClose={jest.fn()} onCreated={jest.fn()} />);
+    await fillUntilPreview();
+    fireEvent.change(await screen.findByLabelText(/Escriba el número del comprobante/), { target: { value: 'F001-60' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Emitir nota de crédito' }));
+    await screen.findByText('Sin conexión.');
+    fireEvent.click(screen.getByRole('button', { name: 'Volver' }));
+    fireEvent.change(screen.getByLabelText(/Motivo/), { target: { value: 'VENTA ANULADA POR EL CLIENTE' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Ver qué se hará' }));
+    fireEvent.change(await screen.findByLabelText(/Escriba el número del comprobante/), { target: { value: 'F001-60' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Emitir nota de crédito' }));
+    await waitFor(() => expect(mockCreate).toHaveBeenCalledTimes(2));
+    const [first, second] = mockCreate.mock.calls.map((call) => call[0].request_key);
+    expect(second).not.toBe(first);
   });
 });

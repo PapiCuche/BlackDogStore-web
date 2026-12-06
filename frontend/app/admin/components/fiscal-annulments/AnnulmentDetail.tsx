@@ -57,9 +57,10 @@ export function AnnulmentDetail({
   const cleanWithdraw = normaliseReason(withdrawReason);
   const mayCheck = canAnnul && request.actions?.can_check;
   const mayWithdraw = canAnnul && request.actions?.can_withdraw;
-  // Stopped because the «no otorgado» attestation is missing: it can be declared here (separate, audited step). The
-  // request itself stays stopped — its decision is frozen — so a NEW request decides again.
-  const mayAttest = canAnnul && !attested && request.status === "requiere_intervencion"
+  // Stopped because the «no otorgado» attestation is missing: whoever `not-granted/` would accept (`can_attest`) can
+  // declare it here (separate, audited step). The request stays stopped — its decision is frozen — so a NEW request
+  // decides again.
+  const mayAttest = Boolean(request.actions?.can_attest) && !attested && request.status === "requiere_intervencion"
     && request.intervention_code === "attestation_missing";
 
   async function act(label: string, action: () => Promise<AnnulmentRequest>) {

@@ -24,6 +24,7 @@ import { fetchFiscalDocument } from "../../../lib/fiscal";
 import {
   ANNULMENT_INTENTS,
   AnnulmentConflictError,
+  DecisionChangedError,
   MECHANISM_LABELS,
   REASON_MAX,
   REASON_MIN,
@@ -84,8 +85,11 @@ export function AnnulmentRequestDialog({
   // The «no otorgado» attestation: a separate step, offered only when the server says the void would then apply.
   const [attesting, setAttesting] = useState(false);
   const [attestedNotice, setAttestedNotice] = useState<string | null>(null);
-  // One key per (document, intent): kept across retries of that request, renewed when either changes.
-  const key = useRef<{ document: number; intent: string; value: string } | null>(null);
+  // One key per (document, intent, reason): kept across retries of that request, renewed when any of them changes,
+  // so a reason corrected after a lost answer is a new request, not the old one returned (review of #512).
+  const key = useRef<{ document: number; intent: string; reason: string; value: string } | null>(null);
+  // The server's decision changed between the preview and the confirmation: said plainly, confirmed again.
+  const [changedNotice, setChangedNotice] = useState<string | null>(null);
 
   const cleanReason = normaliseReason(reason);
   const mayPreview = Boolean(target && intent && cleanReason.length >= REASON_MIN && cleanReason.length <= REASON_MAX);
@@ -152,9 +156,12 @@ export function AnnulmentRequestDialog({
     setBusy("preview");
     setError(null);
     setExistingId(null);
+    // Nothing stays confirmable while the server is asked again: a failed preview leaves no button behind.
+    setPreview(null);
+    setTyped("");
+    setChangedNotice(null);
     try {
       setPreview(await previewAnnulment(target.id, intent));
-      setTyped("");
     } catch (err) {
       fail(err, "No se pudo consultar qué se haría.");
     } finally {
@@ -164,8 +171,9 @@ export function AnnulmentRequestDialog({
 
   async function confirm() {
     if (!target || !intent || !preview || !confirmable || !typedMatches || busy) return;
-    if (!key.current || key.current.document !== target.id || key.current.intent !== intent) {
-      key.current = { document: target.id, intent, value: newRequestKey() };
+    if (!key.current || key.current.document !== target.id || key.current.intent !== intent
+        || key.current.reason !== cleanReason) {
+      key.current = { document: target.id, intent, reason: cleanReason, value: newRequestKey() };
     }
     setBusy("create");
     setError(null);
@@ -173,10 +181,19 @@ export function AnnulmentRequestDialog({
     try {
       const created = await createAnnulment({
         document_id: target.id, intent, reason: cleanReason, request_key: key.current.value, confirm: typed.trim(),
+        expected: { mechanism: preview.mechanism, rule: preview.rule, matrix_version: preview.matrix_version },
       });
       onCreated(created);
     } catch (err) {
-      fail(err, "No se pudo registrar la solicitud.");
+      if (err instanceof DecisionChangedError) {
+        // Nothing was created. The fresh decision replaces the one confirmed, and it must be confirmed anew.
+        setTyped("");
+        setPreview(err.preview);
+        setChangedNotice(err.message);
+        setAttestedNotice(null);
+      } else {
+        fail(err, "No se pudo registrar la solicitud.");
+      }
     } finally {
       setBusy(null);
     }
@@ -293,6 +310,11 @@ export function AnnulmentRequestDialog({
         ) : null}
 
         {/* 3 · Lo que decidió el servidor */}
+        {changedNotice && preview ? (
+          <p role="status" className="mt-4 rounded-lg border border-warning-border bg-warning-surface px-3 py-2 text-sm font-semibold text-foreground">
+            {changedNotice}
+          </p>
+        ) : null}
         {attestedNotice && preview ? (
           <p role="status" className="mt-4 rounded-lg border border-bd-border bg-surface-2 px-3 py-2 text-sm text-foreground">
             {attestedNotice}
@@ -307,10 +329,16 @@ export function AnnulmentRequestDialog({
               Si el comprobante NO fue entregado al cliente, procedería la comunicación de baja en lugar de la nota de
               crédito. Para eso, alguien debe declararlo antes, en un paso aparte y auditado.
             </p>
-            <button type="button" onClick={() => { setAttesting(true); setError(null); }} disabled={busy !== null}
-              className={`${internalButtonClass} mt-2`}>
-              {ATTESTATION_LABEL}
-            </button>
+            {preview.can_attest ? (
+              <button type="button" onClick={() => { setAttesting(true); setError(null); }} disabled={busy !== null}
+                className={`${internalButtonClass} mt-2`}>
+                {ATTESTATION_LABEL}
+              </button>
+            ) : (
+              <p className="mt-2 text-xs text-muted">
+                En este ambiente no tienes el permiso para declararlo: pídelo a quien emite o anula comprobantes.
+              </p>
+            )}
           </div>
         ) : null}
         {attesting && target ? (
@@ -356,7 +384,10 @@ export function AnnulmentRequestDialog({
 
         <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:flex-wrap sm:justify-end">
           {preview ? (
-            <button type="button" onClick={() => { setPreview(null); setError(null); setAttesting(false); setAttestedNotice(null); }}
+            <button type="button" onClick={() => {
+              setPreview(null); setTyped(""); setError(null); setAttesting(false); setAttestedNotice(null);
+              setChangedNotice(null);
+            }}
               disabled={busy !== null}
               className={internalButtonClass}>
               Volver
