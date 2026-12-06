@@ -472,13 +472,21 @@ Sin migración: el modelo ya tenía lo necesario (`credit_note` en la solicitud,
    - nunca se envía por `sendBill` (la negativa de `submit_fiscal_document` sigue).
 2. **Serie.** Si falta la serie B, `resolve_note_series` lanza `FiscalNoteSeriesMissing` con el código `boleta_note_series_missing` y el texto «Serie de nota de crédito de boleta no configurada». El código nunca crea una serie: la crea el MASTER en Facturación › Series. El preflight lista las series B de nota y avisa si faltan.
 3. **Resumen** (`fiscal_summary_services`, `fiscal/summary.py`).
-   - `select_eligible_boletas` incluye las notas de boleta firmadas del día, sólo si su boleta sigue informada por un resumen aceptado y sin baja viva. Si no, la nota espera.
-   - La nota va en el resumen **normal** del día, con estado 1, en su propia línea con `cac:BillingReference/cac:InvoiceDocumentReference` (serie-número de la boleta y tipo `03`). Va entre el adquirente y el estado, como en la estructura de la Guía (campos 15–17).
+   - `select_eligible_notes` toma las notas de boleta firmadas del día, sólo si su boleta sigue informada por un resumen aceptado y sin baja viva. Si no, la nota espera. `select_eligible_boletas` vuelve a tomar sólo boletas.
+   - **Las notas van en su propio resumen del día, aparte del de las boletas** (decisión del coordinador, 2026-12-06). SUNAT acepta o rechaza un resumen entero (§52). Así, un rechazo o un envío incierto causado por una nota nunca rechaza ni deja varadas las boletas del día, y al revés.
+   - `generate_daily_summaries` arma primero el resumen de las boletas y después, aparte, el de las notas (`kinds`). Los dos se arman bajo el mismo candado y con la misma reserva de correlativo, así que cada uno tiene su propio número RC. `summary_kind` y `of_kind` distinguen los dos tipos; la lista de resúmenes del panel informa `kind`.
+   - Cada nota va con estado 1, en su propia línea con `cac:BillingReference/cac:InvoiceDocumentReference` (serie-número de la boleta y tipo `03`). Va entre el adquirente y el estado, como en la estructura de la Guía (campos 15–17).
    - La validación local exige la referencia en una nota informada (2524/2583) y la niega en una boleta (2582).
    - **Nunca se mezcla con un estado 3.** Las bajas viajan en su propio resumen (`create_void_summary`). 3095 y 3096 hablan de un mismo comprobante adicionado y modificado, o modificado y anulado, en un envío. Una nota y su boleta nunca van en el mismo resumen, porque la nota exige la boleta ya aceptada.
-   - **Decisión:** la nota va en el mismo resumen que las boletas del día, como prevé la norma, y no en uno propio. Así el comando manual y el panel siguen enviando un solo resumen por fecha. El riesgo es que un rechazo por la nota arrastre a las boletas del día. Lo acotan las comprobaciones de arriba, y un rechazo nunca se reenvía solo.
-4. **Pasada programada.** Toma las notas con el mismo candado (`summary_run_lock`) y por el mismo camino que las boletas. Las de un resumen rechazado no se reenvían solas. Avisa de las notas de boleta fuera de plazo (7 días), como de las boletas.
-5. **Motor.**
+4. **Pasada programada** (`fiscal_daily_summary_auto`). Por cada fecha trata primero las boletas y después las notas, cada tipo por su cuenta y bajo el mismo candado (`summary_run_lock`):
+   - retoma, arma, envía y consulta;
+   - **el bloqueo es por fecha y por tipo.** Un resumen incierto, interrumpido o en curso bloquea sólo su tipo de esa fecha. Lo mismo un rechazo anterior: los documentos de un resumen rechazado no se reenvían solos;
+   - avisa de las notas de boleta fuera de plazo (7 días), como de las boletas.
+5. **Comando manual** (`fiscal_daily_summary`).
+   - El plan lista aparte «Notas de boleta firmadas sin resumen», con la boleta que modifica cada una, y dice que `--apply` armaría «un resumen aparte».
+   - `--apply` trata los dos tipos: retoma, arma, envía y consulta cada uno. Un resumen incierto, interrumpido o en curso de un tipo detiene sólo ese tipo. Al final sale el peor código.
+   - La línea final añade `notas=N` cuando hubo notas. Cuando se trataron los dos tipos, `summary=` y `status=` los listan separados por comas.
+6. **Motor.**
    - M16 elige `credit_note` para una boleta informada cuando la baja no procede.
    - `prepare` emite y firma la nota. `send` no transmite nada: la nota espera el resumen y la pantalla no pide proveedor.
    - El estado de la solicitud sigue al resumen que lleva la nota, nunca al estado propio de la nota, que queda «firmada»:
@@ -489,11 +497,19 @@ Sin migración: el modelo ya tenía lo necesario (`credit_note` en la solicitud,
    - Tras el veredicto de un resumen, `_apply_summary_cdr` actualiza las solicitudes cuya nota o línea de baja llevaba (`sync_for_summary`). Un fallo ahí se registra y no deshace el veredicto.
    - «Consultar» pregunta por el ticket de ese resumen.
    - `void_if_attested` también ofrece la atestación cuando abriría la baja de una boleta (`rc_void`). Antes sólo la ofrecía para una RA.
-6. **Correo.** La copia interna sale cuando el resumen que lleva la nota es aceptado, con el CDR del resumen (`fiscal_mail_copy.settlement`, sin cambios).
-7. **Pantalla.**
+7. **Correo.** La copia interna sale cuando el resumen que lleva la nota es aceptado, con el CDR del resumen (`fiscal_mail_copy.settlement`, sin cambios).
+8. **Pantalla.**
    - La vista previa trae `mechanism_label` («Nota de crédito de boleta (resumen diario)») y `via_summary`.
    - El diálogo dice que la nota se informa en el resumen diario, y el botón dice «Emitir nota de crédito de boleta».
    - El detalle muestra el resumen que lleva la nota (número, estado y ticket), o que la nota lo espera.
+9. **Decisiones aceptadas por el coordinador (2026-12-06).**
+   - **«Rechazada» no es final para una nota de boleta.** Si SUNAT rechaza el resumen que la lleva, la nota sigue viva (queda «firmada») y la pasada programada no la reenvía. Si una persona la informa de nuevo con `fiscal_daily_summary --apply` y SUNAT acepta, la solicitud pasa de «rechazada» a «aceptada».
+   - **La atestación «no otorgado» se ofrece también para la baja de una boleta** (`void_if_attested` con `rc_void`). Sin eso, una boleta sin atestación iría siempre a la nota de crédito.
+   - **Límites de esta versión:**
+     - la nota de débito de boleta existe por el endpoint genérico; el motor sólo emite notas de crédito;
+     - no hay una prueba positiva de la NC de una boleta con descuento por línea (promoción);
+     - falta el ensayo en BETA contra SUNAT real;
+     - M17 (revertir una nota de boleta) sigue bloqueada.
 
 ## 7. Consecuencias comerciales: siempre aparte
 
