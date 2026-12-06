@@ -30,7 +30,7 @@ from __future__ import annotations
 import hashlib
 import io
 import logging
-import warnings
+import math
 from dataclasses import dataclass
 
 from django.conf import settings
@@ -113,16 +113,23 @@ def max_pixels() -> int:
     decodificarse. El límite de bytes no lo detiene porque el archivo pesa poco;
     lo que hay que mirar es lo que dice que mide.
 
-    50 MP: cabe la foto de 48 MP de un móvil actual (8064 × 6048) y nada más
-    grande. Por encima de `Image.MAX_IMAGE_PIXELS` de Pillow tampoco, aunque el
-    ajuste diga más: gana el límite menor.
+    Nunca más que el `Image.MAX_IMAGE_PIXELS` de Pillow, aunque el ajuste diga
+    más: gana el límite menor, así que todo lo que Pillow sólo avisaría ya se
+    rechaza aquí, antes de `load()`.
     """
-    limit = int(_setting('SERVICE_EVIDENCE_MAX_PIXELS', 50_000_000))
+    limit = int(_setting('SERVICE_EVIDENCE_MAX_PIXELS', 60_000_000))
     pillow = Image.MAX_IMAGE_PIXELS
     return min(limit, int(pillow)) if pillow else limit
 
 
-_TOO_BIG = 'La imagen tiene dimensiones desproporcionadas.'
+def _too_big_message() -> str:
+    megapixels = f'{max_pixels() / 1_000_000:g}'
+    return (f'La imagen es demasiado grande (más de {megapixels} megapíxeles); redúzcala o tome la foto en '
+            'resolución normal.')
+
+
+#: Sólo para lo que Pillow rechaza al abrir (más del doble de su propio límite).
+_BOMB = 'La imagen tiene dimensiones desproporcionadas.'
 
 
 def target_bytes() -> int:
@@ -150,23 +157,24 @@ def max_attempts() -> int:
     return int(_setting('SERVICE_EVIDENCE_MAX_COMPRESSION_ATTEMPTS', 6))
 
 
-def _open(raw: bytes) -> Image.Image:
+def _open(raw: bytes) -> tuple[Image.Image, tuple[int, int]]:
     """
     Decodificar, y que la decodificación sea la única autoridad sobre el tipo.
+    Devuelve la imagen y el tamaño que declaraba el archivo.
 
     `Image.open` es perezoso, así que `load()` es lo que de verdad ejerce el
     decodificador — y lo que revienta con un truncado. Sin ese `load()` un
     archivo corrupto pasaría la validación y fallaría más tarde, en un sitio
     donde ya no se puede devolver un 400 útil.
+
+    Sin tocar los filtros de `warnings`: son del proceso entero y no son
+    seguros entre hilos (gunicorn). El aviso de Pillow no hace falta: el límite
+    propio nunca supera el suyo.
     """
     try:
-        with warnings.catch_warnings():
-            # Pillow avisa (y por encima del doble, rechaza) al pasar su propio
-            # límite: las dos cosas son aquí el mismo rechazo claro.
-            warnings.simplefilter('error', Image.DecompressionBombWarning)
-            image = Image.open(io.BytesIO(raw))
-    except (Image.DecompressionBombError, Image.DecompressionBombWarning):
-        raise EvidenceImageError(_TOO_BIG) from None
+        image = Image.open(io.BytesIO(raw))
+    except Image.DecompressionBombError:
+        raise EvidenceImageError(_BOMB) from None
     except UnidentifiedImageError:
         raise EvidenceImageError(
             'Ese archivo no es una imagen que podamos leer.'
@@ -188,15 +196,35 @@ def _open(raw: bytes) -> Image.Image:
     if width * height > max_pixels():
         # Antes de `load()`: el tamaño se lee de la cabecera, así que aquí
         # todavía no se ha reservado la memoria que este límite evita.
-        raise EvidenceImageError(_TOO_BIG)
+        raise EvidenceImageError(_too_big_message())
 
+    _draft(image)
     try:
         image.load()
     except Exception:
         raise EvidenceImageError(
             'La imagen está incompleta o dañada.'
         ) from None
-    return image
+    return image, (width, height)
+
+
+def _draft(image: Image.Image) -> None:
+    """
+    Un JPEG se decodifica ya reducido: el decodificador escala por 1/2, 1/4 u
+    1/8 sin llegar a tener la foto entera en memoria.
+
+    Se pide el tamaño final en la orientación ALMACENADA, a la misma escala en
+    los dos lados: girar no cambia el lado mayor, así que `exif_transpose`
+    (después) recibe una imagen que, de pie o tumbada, sigue cubriendo
+    `max_edge`. `draft` elige la mayor reducción que no baja de lo pedido, y
+    `_resize` termina con LANCZOS. Para otros formatos no hace nada.
+    """
+    width, height = image.size
+    limit = max_edge()
+    if max(width, height) <= limit or (image.format or '').upper() not in ('JPEG', 'MPO'):
+        return
+    scale = limit / max(width, height)
+    image.draft('RGB', (max(1, math.ceil(width * scale)), max(1, math.ceil(height * scale))))
 
 
 def _flatten(image: Image.Image) -> Image.Image:
@@ -214,7 +242,8 @@ def _flatten(image: Image.Image) -> Image.Image:
         # Blanco: es el fondo de un mostrador o de una mesa de taller, no un
         # vacío. Cualquier color de marca aquí teñiría la evidencia.
         canvas = Image.new('RGB', rgba.size, (255, 255, 255))
-        canvas.paste(rgba, mask=rgba.split()[-1])
+        # Sólo el canal alfa: `split()` copiaría las cuatro bandas.
+        canvas.paste(rgba, mask=rgba.getchannel('A'))
         return canvas
     if image.mode != 'RGB':
         return image.convert('RGB')
@@ -334,13 +363,19 @@ def process(raw: bytes) -> ProcessedEvidenceImage:
         mb = max_upload_bytes() / 1024 / 1024
         raise EvidenceImageError(f'La imagen supera el máximo de {mb:.0f} MB.')
 
-    source = _open(raw)
+    source, (source_width, source_height) = _open(raw)
     source_format = (source.format or '').upper()
-    source_width, source_height = source.size
 
     # Reducir ANTES de limpiar: la copia de píxeles se hace sobre la imagen
     # pequeña. Aplanar va antes de reducir para que un PNG con paleta se reduzca
     # en RGB (Pillow reduce una paleta por vecino más cercano).
+    #
+    # El pico de memoria está acotado: un JPEG llega ya reducido (`_draft`).
+    # Otro formato (PNG, WebP, HEIC) se decodifica entero, como mucho
+    # `max_pixels()`: con 60 MP, unos 240 MB en RGBA, más el lienzo RGB de
+    # `_flatten` (180 MB) y su canal alfa (60 MB) si hay transparencia, o la
+    # copia girada si la orientación EXIF no es la normal. Reducir antes de
+    # girar y aplanar no se hace: una paleta se reduciría por vecino más cercano.
     image = _strip(_resize(_flatten(_orient(source))))
     image, data, quality, attempts = _compress(image)
 
