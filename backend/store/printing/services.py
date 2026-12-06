@@ -661,6 +661,14 @@ def is_uncertain(job) -> bool:
     return job.status == PrintJob.Status.FAILED and job.uncertain
 
 
+def _record_ticket_delivery(job) -> None:
+    from ..fiscal_void_services import record_delivery
+    from ..models import FiscalGrantMethod
+
+    record_delivery(job.fiscal_document, method=FiscalGrantMethod.POS_PRINT, source='print_job',
+                    actor=job.requested_by, evidence={'print_job': job.pk, 'print_job_uid': str(job.uid)})
+
+
 def complete(agent, job_id, claim_token: str, *, ok: bool, error: str = '', outcome: str = ''):
     """
     El agente dice cómo terminó una entrega.
@@ -692,6 +700,12 @@ def complete(agent, job_id, claim_token: str, *, ok: bool, error: str = '', outc
             job.status = PrintJob.Status.PRINTED
             job.printed_at = now
             job.last_error = ''
+            if job.kind == PrintJob.Kind.FISCAL_TICKET and job.fiscal_document_id:
+                # FISCAL-ANNUL-01 PR-4: el ticket fiscal salió en papel = OTORGADO. Tras
+                # confirmar: si el cierre del trabajo se deshace, no queda un otorgamiento
+                # que no ocurrió. Un fallo al registrarlo no toca el trabajo. Un resultado
+                # incierto (`queued_not_printed`) no otorga: no consta que el papel saliera.
+                transaction.on_commit(lambda: _record_ticket_delivery(job))
         else:
             reason = ' '.join(str(error or 'La impresora no respondió.').split())
             if outcome == 'queued_not_printed' and not reason.startswith(UNCERTAIN_PREFIX):

@@ -36,18 +36,20 @@ DOS PUERTAS QUE FALLAN CERRADO
    permitir una baja que SUNAT rechaza. Sin fecha de CDR no hay plazo demostrable y
    no se emite.
 2. El OTORGAMIENTO: sólo se da de baja lo NO otorgado. `granted_at` nulo significa
-   DESCONOCIDO, no «no otorgado», así que también niega. Hoy nada registra la
-   entrega —el mostrador imprime el ticket, el PDF se descarga y la copia por correo
-   sale (`order_document_copy`) sin llamar a `record_grant`—, de modo que la puerta
-   DESCANSA ENTERA en la atestación de una persona (`attest_not_granted`). Registrar
-   la entrega automáticamente es FISCAL-ANNUL-01 PR-4 (GRANT-EVIDENCE-01). Mientras
-   tanto esta puerta niega casi todo: es deliberado. Es la diferencia entre negarse y
-   anular la numeración de un comprobante que el cliente ya tiene.
+   DESCONOCIDO, no «no otorgado», así que también niega. Desde FISCAL-ANNUL-01 PR-4
+   el sistema registra la entrega donde la hace él (`record_delivery`): el ticket
+   ESC/POS impreso, la descarga del PDF A4 u 80 mm y la copia por correo enviada desde
+   el pedido. Un papel que sale de otra forma (una foto de la pantalla, un PDF guardado
+   antes) no deja rastro, así que lo que no consta sigue exigiendo la atestación
+   firmada de una persona (`attest_not_granted`), y una entrega posterior la supera.
+   La puerta se revisa al crear la baja y otra vez al enviarla. Es la diferencia entre
+   negarse y anular la numeración de un comprobante que el cliente ya tiene.
 """
 
 from __future__ import annotations
 
 import hashlib
+import logging
 from dataclasses import dataclass
 from datetime import timedelta
 
@@ -66,6 +68,8 @@ from .models import (
     FiscalDocument, FiscalDocumentStatus, FiscalDocumentType, FiscalGrantMethod,
     FiscalVoidCommunication, FiscalVoidCommunicationDocument, FiscalVoidStatus,
 )
+
+logger = logging.getLogger(__name__)
 
 #: Artículo 14.1.b: hasta el SÉPTIMO día calendario contado a partir del día
 #: siguiente de haber recibido la CDR aceptada. Y el validador (2957) lo cuenta desde
@@ -161,6 +165,75 @@ def record_grant(document: FiscalDocument, *, actor, method: str,
     return document
 
 
+def record_delivery(document: FiscalDocument, *, method: str, source: str, actor=None,
+                    evidence: dict | None = None, request=None) -> bool:
+    """
+    El sistema ENTREGÓ un papel fiscal al adquirente: se registra el otorgamiento
+    (FISCAL-ANNUL-01 PR-4). Devuelve si lo registró ahora.
+
+    Decisión del propietario (2026-12-05): un ticket o un PDF entregado en mostrador
+    es OTORGADO, y también cualquier papel fiscal impreso o descargado. Lo llaman el
+    ticket ESC/POS confirmado por el agente, la descarga del PDF (A4 u 80 mm) y la
+    copia por correo enviada desde el pedido. NUNCA la copia interna de #499 a la
+    dirección de la propia empresa: ésa no llega al adquirente.
+
+    - LA PRIMERA GANA. Un comprobante ya otorgado no se vuelve a otorgar ni cambia de
+      canal: la fecha que cierra la baja es la primera entrega.
+    - UNA ENTREGA POSTERIOR A UNA ATESTACIÓN DE «NO OTORGADO» LA SUPERA. La atestación
+      decía la verdad cuando se firmó, pero el papel salió después: desde ahora el
+      comprobante está otorgado y la baja se cierra. La atestación no se pierde: queda
+      copiada en `granted_evidence['supersedes_attestation']` y en la auditoría.
+    - NUNCA BLOQUEA. Imprimir, descargar o enviar es lo que la persona pidió; un fallo
+      al registrar se anota en el log y la acción sigue. Por eso todo vive aquí dentro,
+      en su propio punto de guardado.
+    """
+    try:
+        with transaction.atomic():
+            return _write_delivery(document, method=method, source=source, actor=actor,
+                                   evidence=evidence, request=request)
+    except Exception:
+        logger.exception('No se pudo registrar el otorgamiento de %s (%s)',
+                         getattr(document, 'pk', None), source)
+        return False
+
+
+def _write_delivery(document, *, method, source, actor, evidence, request) -> bool:
+    from .models import AdminAuditLog
+
+    if method not in dict(FiscalGrantMethod.choices):
+        raise FiscalError(f'Canal de otorgamiento no reconocido: {method!r}.')
+    fresh = (FiscalDocument.objects.select_for_update()
+             .defer('cdr_raw', 'cdr_zip', 'signed_xml').get(pk=document.pk))
+    if fresh.granted_at is not None:
+        return False
+    actor = actor if getattr(actor, 'pk', None) else None
+    proof = {'source': source, 'automatic': True, **(evidence or {})}
+    superseded = fresh.not_granted_at is not None
+    if superseded:
+        proof['supersedes_attestation'] = {
+            'not_granted_at': fresh.not_granted_at.isoformat(),
+            'not_granted_by': fresh.not_granted_by_id,
+            'reason': fresh.not_granted_reason,
+        }
+        fresh.not_granted_at = None
+        fresh.not_granted_by = None
+        fresh.not_granted_reason = ''
+    fresh.granted_at = timezone.now()
+    fresh.granted_method = method
+    fresh.granted_by = actor
+    fresh.granted_evidence = proof
+    fresh.save(update_fields=[
+        'granted_at', 'granted_method', 'granted_by', 'granted_evidence',
+        'not_granted_at', 'not_granted_by', 'not_granted_reason', 'updated_at'])
+    AdminAuditLog.log(
+        actor=actor, action='fiscal_document_granted',
+        target_type='fiscal_document', target_id=fresh.pk,
+        metadata={'identifier': fresh.document_id, 'method': method, 'source': source,
+                  'automatic': True, 'superseded_attestation': superseded},
+        request=request, company=fresh.company)
+    return True
+
+
 def attest_not_granted(document: FiscalDocument, *, actor, reason: str
                        ) -> FiscalDocument:
     """
@@ -254,6 +327,15 @@ def void_send_blocked_reason(void: FiscalVoidCommunication, *, today=None):
     """
     today = today or timezone.localdate()
     for row in void.lines.select_related('document').defer(*_DOCUMENT_BLOBS).all():
+        # OTORGADO DESPUÉS DE FIRMAR (PR-4): el papel salió —ticket, PDF, correo— entre
+        # la firma de la baja y su envío. Lo otorgado no se da de baja, y la puerta se
+        # cierra también aquí, no sólo al crear.
+        if row.document.granted_at is not None:
+            return (f'{row.document.document_id} fue OTORGADO al adquirente el '
+                    f'{timezone.localtime(row.document.granted_at).date().isoformat()} '
+                    f'({row.document.get_granted_method_display().lower()}): sólo se da de baja la '
+                    f'numeración de documentos no otorgados. La comunicación no se transmite; '
+                    f'corresponde una nota de crédito.')
         limite, reloj = void_deadline_basis(row.document)
         if limite is None:
             return (f'No consta cuándo se recibió la CDR aceptada de '
@@ -323,15 +405,16 @@ def check_void_eligible(document: FiscalDocument, *, today=None) -> None:
             f'otorgado, REQUIERE REVISIÓN OPERATIVA/TRIBUTARIA.')
 
     # PUERTA DEL OTORGAMIENTO. El artículo 14 sólo admite dar de baja documentos NO
-    # OTORGADOS, y eso hay que DEMOSTRARLO, no deducirlo de un silencio. HOY descansa
-    # sólo en la atestación de una persona: ni el ticket del mostrador, ni la
-    # descarga del PDF, ni la copia por correo registran la entrega (H3; el registro
-    # automático es FISCAL-ANNUL-01 PR-4).
+    # OTORGADOS, y eso hay que DEMOSTRARLO, no deducirlo de un silencio. El ticket, la
+    # descarga del PDF y la copia por correo registran la entrega (`record_delivery`,
+    # PR-4); lo que no deja rastro sigue pidiendo la atestación de una persona.
     if document.granted_at is not None:
+        canal = document.get_granted_method_display().lower() if document.granted_method else ''
         raise FiscalError(
             f'{document.document_id} fue OTORGADO el '
-            f'{timezone.localtime(document.granted_at).date().isoformat()}; sólo se '
-            f'da de baja la numeración de documentos no otorgados.')
+            f'{timezone.localtime(document.granted_at).date().isoformat()}'
+            f'{f" ({canal})" if canal else ""}; sólo se da de baja la numeración de '
+            f'documentos no otorgados. Corresponde una nota de crédito.')
     if document.not_granted_at is None:
         # Ni otorgado ni atestiguado: DESCONOCIDO. Y un desconocido no autoriza
         # nada. Hoy nada registra las entregas —el mostrador imprime y entrega sin

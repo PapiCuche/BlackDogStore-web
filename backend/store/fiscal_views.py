@@ -40,6 +40,7 @@ from .fiscal_services import (
 from .inventory_views import _company_context
 from .models import (
     AdminAuditLog, FISCAL_NOTE_TYPES, FiscalDocument, FiscalDocumentStatus, FiscalDocumentType, FiscalEnvironment,
+    FiscalGrantMethod,
 )
 from .tenancy import visible_orders
 from .throttles import FiscalIssueThrottle, FiscalReadThrottle
@@ -1199,6 +1200,16 @@ class AdminFiscalDocumentPdfView(APIView):
             f'{document.issuer_tax_id}-{document.document_type}-'
             f'{document.series}-{document.number}{sufijo}.pdf',
         )
+        # FISCAL-ANNUL-01 PR-4: un papel fiscal descargado es un papel entregado
+        # (propietario, 2026-12-05). El rollo de 80 mm es el ticket del mostrador; el A4
+        # lo toma una persona del panel. Nunca bloquea la descarga.
+        from .fiscal_void_services import record_delivery
+
+        record_delivery(
+            document, actor=request.user, request=request,
+            method=(FiscalGrantMethod.POS_PRINT if wanted == 'ticket80' else FiscalGrantMethod.MANUAL),
+            source=('pdf_ticket80' if wanted == 'ticket80' else 'pdf_a4'))
+
         response = HttpResponse(content, content_type='application/pdf')
         response['Content-Disposition'] = f'attachment; filename="{name}"'
         response['Cache-Control'] = 'no-store'
