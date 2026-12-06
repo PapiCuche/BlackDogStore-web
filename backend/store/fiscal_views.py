@@ -515,6 +515,7 @@ class AdminOrderFiscalDocumentView(APIView):
         # Firmar aquí y no en el envío: si el certificado falla, el usuario se
         # entera al emitir y no cuando ya hay un correlativo esperando.
         if not document.signed_xml:
+            unsigned = document
             try:
                 document = sign_fiscal_document(
                     document, key_pem=credentials['key_pem'],
@@ -538,18 +539,22 @@ class AdminOrderFiscalDocumentView(APIView):
                     {'detail': 'No se pudo firmar el comprobante.'},
                     status=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 )
-            AdminAuditLog.log(
-                actor=request.user, action='fiscal_document_signed',
-                target_type='fiscal_document', target_id=document.pk,
-                metadata={
-                    'identifier': document.document_id,
-                    # El hash, NO el XML: una bitácora no es un archivo de
-                    # documentos, y un comprobante entero por entrada la haría
-                    # ilegible además de pesada.
-                    'xml_sha256': document.signed_xml_sha256,
-                },
-                request=request, company=company,
-            )
+            # Sólo si ESTA llamada guardó la firma: `sign_fiscal_document` devuelve el mismo
+            # objeto cuando firma, y el documento ya guardado cuando otro (la pasada
+            # programada del resumen) firmó antes. Esa firma ya está en la bitácora.
+            if document is unsigned:
+                AdminAuditLog.log(
+                    actor=request.user, action='fiscal_document_signed',
+                    target_type='fiscal_document', target_id=document.pk,
+                    metadata={
+                        'identifier': document.document_id,
+                        # El hash, NO el XML: una bitácora no es un archivo de
+                        # documentos, y un comprobante entero por entrada la haría
+                        # ilegible además de pesada.
+                        'xml_sha256': document.signed_xml_sha256,
+                    },
+                    request=request, company=company,
+                )
 
         return Response(
             document_payload(document),

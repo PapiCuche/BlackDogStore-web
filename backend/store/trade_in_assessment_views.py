@@ -3,8 +3,8 @@ TRADE-IN VALUATION PRO · Phase 4 — `/api/admin/trade-in/{tariff/match,assessm
 
 AUTHORITY (docs/adr-trade-in-valuation.md §4):
     sales.tradein.view      list and read assessments (identifiers masked); the screen's context
-    sales.tradein.value     match the tariff, choose an entry by its words, open an assessment, answer, calculate,
-                            cancel
+    sales.tradein.value     match the tariff, choose an entry by its words, open an assessment, answer, preview,
+                            calculate, cancel
     sales.tradein.approve   approve a valuation that needs it (not the one who calculated it)
 
 The company comes from the session; an assessment is reached only in a branch the caller reaches; anything else
@@ -18,15 +18,49 @@ from rest_framework.views import APIView
 
 from . import trade_in_assessment as assessments
 from . import trade_in_eligibility as eligibility
+from . import trade_in_rules as rules
+from . import trade_in_stage as stages
 from . import trade_in_tariff as tariff
-from .models import TradeInAssessment, TradeInTariffEntry
+from .models import TradeInAssessment, TradeInAssessmentAnswer, TradeInQuote, TradeInTariffEntry
 from .tenancy import has_capability, visible_branches
-from .throttles import AdminSalesQuotesThrottle, AdminSalesQuoteWriteThrottle
+from .throttles import AdminSalesQuotesThrottle, AdminSalesQuoteWriteThrottle, AdminTradeInPreviewThrottle
 from .trade_in_tariff_views import _body, _company, _error, _not_found, _person
 
 
 def _money(value):
     return None if value is None else str(value)
+
+
+def _latest_quote(a):
+    """(status, valid_until) of the assessment's current (non-superseded) quote revision, or (None, None). Read from
+    the list's annotations when there, else asked."""
+    if hasattr(a, 'latest_quote_status'):
+        return a.latest_quote_status, a.latest_quote_valid_until
+    row = (a.quotes.exclude(status=TradeInQuote.STATUS_SUPERSEDED).order_by('-revision')
+           .values_list('status', 'valid_until').first())
+    return row if row else (None, None)
+
+
+def stage_payload(a) -> dict:
+    """The owner's stage of an assessment (docs/adr-trade-in-v2-cotizador.md §3.8): derived, never stored."""
+    quote_status, valid_until = _latest_quote(a)
+    answered = a.answer_count if hasattr(a, 'answer_count') else a.answers.count()
+    return stages.payload(stages.stage_of(assessment_status=a.status, eligibility=a.eligibility, answered=answered,
+                                          quote_status=quote_status, quote_valid_until=valid_until))
+
+
+def progress_of(company, a, version=None) -> dict:
+    """How many of the questions this device must answer are answered: of the frozen rule set when there is one,
+    else of the one in force (no rules in force: the total is unknown)."""
+    answers = set(a.answers.values_list('factor__code', flat=True))
+    version = version or a.rule_set_version or rules.effective_rule_set(company)
+    if version is None:
+        return {'answered': len(answers), 'total': None}
+    try:
+        asked = {q['code'] for q in assessments.questions(company, a, version)}
+    except tariff.TariffError:
+        return {'answered': len(answers), 'total': None}
+    return {'answered': len(asked & answers), 'total': len(asked)}
 
 
 def assessment_payload(user, company, a, *, full=True) -> dict:
@@ -41,9 +75,11 @@ def assessment_payload(user, company, a, *, full=True) -> dict:
         'eligibility': a.eligibility, 'eligibility_label': assessments.LABELS.get(a.eligibility, ''),
         'computed_value': _money(a.computed_value), 'offered_value': _money(a.offered_value),
         'needs_approval': a.needs_approval, 'created_at': a.created_at,
+        **stage_payload(a),
     }
     if not full:
         return body
+    body['progress'] = progress_of(company, a)
     can_value = has_capability(user, company, assessments.CAP_VALUE)
     calculated = a.status == TradeInAssessment.STATUS_CALCULATED
     # A sales quote's total is that quote's business: only whoever may compose quotes reads it here.
@@ -89,8 +125,19 @@ class _Base(APIView):
 
 
 def _assessments(user, company):
+    from django.db.models import Count, IntegerField, OuterRef, Subquery
+    from django.db.models.functions import Coalesce
+
+    latest = (TradeInQuote.objects.filter(assessment=OuterRef('pk'))
+              .exclude(status=TradeInQuote.STATUS_SUPERSEDED).order_by('-revision'))
+    answered = (TradeInAssessmentAnswer.objects.filter(assessment=OuterRef('pk')).order_by()
+                .values('assessment').annotate(n=Count('pk')).values('n'))
     return (TradeInAssessment.objects.filter(company=company, branch__in=visible_branches(user, company))
-            .select_related('branch', 'device_check', 'tariff_entry', 'created_by', 'calculated_by', 'approved_by'))
+            .select_related('branch', 'device_check', 'tariff_entry', 'created_by', 'calculated_by', 'approved_by')
+            # The stage of each row without a query per row (`stage_payload`).
+            .annotate(latest_quote_status=Subquery(latest.values('status')[:1]),
+                      latest_quote_valid_until=Subquery(latest.values('valid_until')[:1]),
+                      answer_count=Coalesce(Subquery(answered, output_field=IntegerField()), 0)))
 
 
 class AdminTradeInTariffMatchView(_Base):
@@ -267,6 +314,33 @@ class AdminTradeInAssessmentCalculateView(_Base):
         return _act(request, pk, assessments.CAP_VALUE,
                     lambda company, a: assessments.calculate(actor=request.user, company=company, assessment=a,
                                                              data=_body(request), request=request))
+
+
+class AdminTradeInAssessmentPreviewView(_Base):
+    """
+    POST `{answers?, offered_value?, adjustment_reason?}` — what «calcular» would give NOW, written nowhere
+    (`trade_in_assessment.preview`). Same capability and reach as calculating; its own rate, because the guided
+    assessment asks it after each answer.
+    """
+
+    def get_throttles(self):
+        return [AdminTradeInPreviewThrottle()]
+
+    def post(self, request, pk):
+        company, error = _company(request, assessments.CAP_VALUE)
+        if error:
+            return error
+        found = _assessments(request.user, company).filter(pk=pk).first()
+        if found is None:
+            return _not_found()
+        try:
+            body = assessments.preview(actor=request.user, company=company, assessment=found, data=_body(request))
+        except tariff.TariffError as exc:
+            return _error(exc)
+        # A sales quote's total is that quote's business (as in `assessment_payload`).
+        if found.target_sales_quote_id and not has_capability(request.user, company, assessments.CAP_QUOTES_MANAGE):
+            body['target_price'] = body['difference'] = None
+        return Response(body)
 
 
 class AdminTradeInAssessmentApproveView(_Base):
