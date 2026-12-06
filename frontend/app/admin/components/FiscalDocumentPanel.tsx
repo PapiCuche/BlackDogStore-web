@@ -24,6 +24,7 @@
  * el backend, que sólo lo marca aceptado cuando hay CDR persistida.
  */
 
+import Link from "next/link";
 import { useEffect, useId, useState } from "react";
 import {
   downloadFiscalArtifact,
@@ -36,7 +37,9 @@ import {
   type FiscalDocument,
   type FiscalIssueContext,
 } from "../../lib/fiscal";
+import { annulmentHref, type AnnulmentRequest } from "../../lib/fiscal-annulments";
 import { FiscalAdministrativeReview } from "./FiscalAdministrativeReview";
+import { AnnulmentRequestDialog } from "./fiscal-annulments/AnnulmentRequestDialog";
 
 type Props = {
   orderId: number;
@@ -45,6 +48,11 @@ type Props = {
   /** Tipos fiscales soportados: `factura` y `boleta`. */
   receiptType: string;
   canIssue?: boolean;
+  /**
+   * FISCAL-ANNUL-01 · PR-3: `sales.fiscal.annul`. Ofrece «Solicitar anulación o ajuste» sobre el comprobante de
+   * esta venta; el mecanismo lo decide el servidor en la vista previa.
+   */
+  canAnnul?: boolean;
 };
 
 /** Colores por estado. Un rechazo tiene que verse como un rechazo. */
@@ -81,7 +89,9 @@ const RECONCILE_NOTICE: Record<string, string> = {
     "SUNAT informa un resultado distinto del ya registrado. No se cambió nada: revíselo con el contador.",
 };
 
-export function FiscalDocumentPanel({ orderId, isPaid, receiptType, canIssue = false }: Props) {
+export function FiscalDocumentPanel({ orderId, isPaid, receiptType, canIssue = false, canAnnul = false }: Props) {
+  const [asking, setAsking] = useState(false);
+  const [requested, setRequested] = useState<AnnulmentRequest | null>(null);
   const [document, setDocument] = useState<FiscalDocument | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
@@ -490,7 +500,44 @@ export function FiscalDocumentPanel({ orderId, isPaid, receiptType, canIssue = f
                 CDR
               </button>
             ) : null}
+
+            {/*
+              FISCAL-ANNUL-01 · PR-3. Nunca «Eliminar»: un comprobante emitido no se borra. El servidor decide en la
+              vista previa si corresponde una baja, una nota de crédito o un bloqueo con su motivo.
+            */}
+            {canAnnul && document ? (
+              <button
+                type="button"
+                onClick={() => { setRequested(null); setAsking(true); }}
+                disabled={busy !== null}
+                className="rounded-lg border border-bd-border px-4 py-2 text-sm font-semibold text-foreground transition hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Solicitar anulación o ajuste
+              </button>
+            ) : null}
           </div>
+
+          {requested ? (
+            <div role="status" className="mt-3 rounded-lg border border-bd-border bg-surface-2 px-4 py-3 text-sm text-foreground/85">
+              Solicitud registrada ({requested.mechanism_label || requested.mechanism}).{" "}
+              {requested.detail ? <span className="block text-foreground">{requested.detail}</span> : null}
+              <Link href={annulmentHref(requested.id)} className="font-semibold text-foreground underline underline-offset-2">
+                Ver la solicitud y su estado
+              </Link>
+            </div>
+          ) : null}
+
+          {asking && document ? (
+            <AnnulmentRequestDialog
+              document={{
+                id: document.id, identifier: document.identifier, customer_legal_name: document.customer_legal_name,
+                currency: document.currency, total: document.total, status_label: document.status_label,
+                environment_label: document.environment_label,
+              }}
+              onClose={() => setAsking(false)}
+              onCreated={(created) => { setAsking(false); setRequested(created); }}
+            />
+          ) : null}
 
           {/*
             UN RECHAZO ES TERMINAL PARA EL BOTÓN GENÉRICO. No se ofrece «emitir

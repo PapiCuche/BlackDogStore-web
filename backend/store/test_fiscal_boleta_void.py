@@ -211,8 +211,12 @@ class BoletaAnnulmentApiTest(_Boletas):
             return client.get(url) if method == 'get' else client.post(url, body or {}, format='json')
 
     def body(self, boleta, **extra):
-        return {'document_id': boleta.pk, 'intent': rules.INTENT_ANNUL, 'reason': 'VENTA NO REALIZADA',
+        from store import fiscal_annulment_services as engine
+        body = {'document_id': boleta.pk, 'intent': rules.INTENT_ANNUL, 'reason': 'VENTA NO REALIZADA',
                 'request_key': 'b1', 'confirm': boleta.document_id, **extra}
+        # What the person saw in the preview (review of #512): the decision they confirm.
+        body.setdefault('expected', engine.expectation(FiscalDocument.objects.get(pk=boleta.pk), body['intent']))
+        return body
 
     def test_the_request_is_accepted_only_when_its_summary_is(self):
         from store.fiscal_void_services import is_voided
@@ -305,7 +309,8 @@ class SharedRunLockTest(TransactionTestCase):
 
         boleta = self.attest(self.informed())
         req, _ = engine.create_request(boleta, intent=rules.INTENT_ANNUL, reason='VENTA NO REALIZADA',
-                                       request_key='k', confirm=boleta.document_id, actor=self.issuer)
+                                       request_key='k', confirm=boleta.document_id, actor=self.issuer,
+                                       expected=engine.expectation(boleta, rules.INTENT_ANNUL))
         held, release = threading.Event(), threading.Event()
 
         def scheduled_run():

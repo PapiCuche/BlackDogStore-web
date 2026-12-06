@@ -224,8 +224,12 @@ class _AnnulmentApiBase(Fiscal5aNoteBase):
         return invoice
 
     def body(self, document, **extra):
-        return {'document_id': document.pk, 'intent': rules.INTENT_ANNUL, 'reason': 'VENTA NO REALIZADA',
+        """The confirmation as the screen sends it: with what a preview just before showed (review of #512)."""
+        from store import fiscal_annulment_services as engine
+        body = {'document_id': document.pk, 'intent': rules.INTENT_ANNUL, 'reason': 'VENTA NO REALIZADA',
                 'request_key': 'req-1', 'confirm': document.document_id, **extra}
+        body.setdefault('expected', engine.expectation(FiscalDocument.objects.get(pk=document.pk), body['intent']))
+        return body
 
 
 
@@ -475,7 +479,8 @@ class RevalidationAndWithdrawTest(_AnnulmentApiBase):
         from store.fiscal_void_services import create_void_communication
         invoice = self.undelivered_invoice()
         req, _ = engine.create_request(invoice, intent=rules.INTENT_ANNUL, reason='VENTA NO REALIZADA',
-                                       request_key='k1', confirm=invoice.document_id, actor=self.annuller)
+                                       request_key='k1', confirm=invoice.document_id, actor=self.annuller,
+                                       expected=engine.expectation(invoice, rules.INTENT_ANNUL))
         void = create_void_communication(self.company, targets=[(invoice, 'X')], request_key=engine.artifact_key(req))
         FiscalAnnulmentRequest.objects.filter(pk=req.pk).update(void_communication=void)
         self.grant(invoice)
@@ -533,7 +538,8 @@ class RevalidationAndWithdrawTest(_AnnulmentApiBase):
         from store.fiscal_note_services import create_fiscal_note, live_full_credit_note, sign_fiscal_note
         invoice = self.delivered_invoice()
         req, _ = engine.create_request(invoice, intent=rules.INTENT_ANNUL, reason='VENTA NO REALIZADA',
-                                       request_key='k1', confirm=invoice.document_id, actor=self.annuller)
+                                       request_key='k1', confirm=invoice.document_id, actor=self.annuller,
+                                       expected=engine.expectation(invoice, rules.INTENT_ANNUL))
         note, _ = create_fiscal_note(invoice, note_type=FiscalDocumentType.CREDIT_NOTE, reason_code='01',
                                      reason_description='X', request_key=engine.artifact_key(req))
         FiscalAnnulmentRequest.objects.filter(pk=req.pk).update(credit_note=note, status='validacion_pendiente')
@@ -621,13 +627,14 @@ class ConcurrentAnnulmentTest(TransactionTestCase):
         actor = self.actor()
         invoice = self.undelivered(actor)
         barrier, results, errors = threading.Barrier(2), [], []
+        expected = engine.expectation(invoice, rules.INTENT_ANNUL)
 
         def click():
             try:
                 barrier.wait()
                 req, _created = engine.create_request(
                     FiscalDocument.objects.get(pk=invoice.pk), intent=rules.INTENT_ANNUL, reason='VENTA NO REALIZADA',
-                    request_key='same', confirm=invoice.document_id, actor=actor)
+                    request_key='same', confirm=invoice.document_id, actor=actor, expected=expected)
                 results.append(req.pk)
             except Exception as exc:  # noqa: BLE001 — surfaced below
                 errors.append(exc)
@@ -652,7 +659,8 @@ class ConcurrentAnnulmentTest(TransactionTestCase):
         actor = self.actor()
         invoice = self.undelivered(actor)
         req, _ = engine.create_request(invoice, intent=rules.INTENT_ANNUL, reason='VENTA NO REALIZADA',
-                                       request_key='k', confirm=invoice.document_id, actor=actor)
+                                       request_key='k', confirm=invoice.document_id, actor=actor,
+                                       expected=engine.expectation(invoice, rules.INTENT_ANNUL))
         req = engine.prepare(req, credentials={'key_pem': self._key, 'cert_pem': self._cert}, actor=actor)
         self.assertEqual(req.status, 'lista_para_envio')
         locked, release, outcome = threading.Event(), threading.Event(), []
@@ -761,7 +769,8 @@ class WithdrawAgainstSendTest(TransactionTestCase):
             attest_not_granted(FiscalDocument.objects.get(pk=invoice.pk), actor=actor, reason='NUNCA SE ENTREGÓ')
             invoice = FiscalDocument.objects.get(pk=invoice.pk)
             req, _ = engine.create_request(invoice, intent=rules.INTENT_ANNUL, reason='VENTA NO REALIZADA',
-                                           request_key=f'k{round_}', confirm=invoice.document_id, actor=actor)
+                                           request_key=f'k{round_}', confirm=invoice.document_id, actor=actor,
+                                           expected=engine.expectation(invoice, rules.INTENT_ANNUL))
             req = engine.prepare(req, credentials={'key_pem': self._key, 'cert_pem': self._cert}, actor=actor)
             self.assertEqual(req.status, 'lista_para_envio')
             barrier, outcome = threading.Barrier(2), {}

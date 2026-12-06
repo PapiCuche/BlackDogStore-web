@@ -21,7 +21,7 @@ A debit note never annuls anything.
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import date
 
 INVOICE, RECEIPT, CREDIT_NOTE, DEBIT_NOTE = '01', '03', '07', '08'
@@ -229,3 +229,14 @@ def decide(facts: Facts) -> Decision:
                         'reflejar. Requiere revisión del contador.')
     return Decision(MECHANISM_CREDIT_NOTE, 'M8', note_reason_code=FULL_REVERSAL_REASON[facts.intent],
                     detail=f'No procede la comunicación de baja: {_why_not_void(facts)}.')
+
+
+def void_if_attested(facts: Facts) -> bool:
+    """
+    Whether the ONLY thing between this document and a void (RA) is the «no otorgado» attestation: `decide` again
+    with it, nothing else changed. Never with delivery evidence (an attestation never hides it), and never when the
+    void is already possible. The screen offers the attestation step on it; the endpoint re-checks the evidence.
+    """
+    if facts.attested_not_granted or facts.granted:
+        return False
+    return decide(replace(facts, attested_not_granted=True)).mechanism == MECHANISM_RA

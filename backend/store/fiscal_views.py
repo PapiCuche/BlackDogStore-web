@@ -155,6 +155,21 @@ def production_annul_refusal(request, document):
                     status=status.HTTP_403_FORBIDDEN)
 
 
+def may_attest_not_granted(user, document) -> bool:
+    """
+    Whether `user` may call `not-granted/` on `document`: the rule of `AdminFiscalDocumentNotGrantedView` —
+    `sales.fiscal.issue`, plus `sales.fiscal.annul` when the document is PRODUCTION (`production_annul_refusal`).
+    A hint for the screen (review of #512); the endpoint still decides, and still refuses any delivery evidence.
+    """
+    from .models import FiscalEnvironment
+    from .tenancy import has_capability
+
+    if not has_capability(user, document.company, CAP_FISCAL_ISSUE):
+        return False
+    return (document.environment != FiscalEnvironment.PRODUCTION
+            or has_capability(user, document.company, 'sales.fiscal.annul'))
+
+
 def _fiscal_order(request, pk, capability):
     """
     La venta sobre la que actúa esta petición, dentro del tenant de quien llama.
