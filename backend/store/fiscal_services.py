@@ -875,12 +875,18 @@ def refuse_signing_in_another_environment(document: FiscalDocument) -> None:
 
 
 def sign_fiscal_document(document: FiscalDocument, *, key_pem: bytes,
-                         cert_pem: bytes, credentials_environment: str | None = None) -> FiscalDocument:
+                         cert_pem: bytes, credentials_environment: str | None = None,
+                         queue_print: bool = True) -> FiscalDocument:
     """
     Genera el XML, lo firma y lo guarda. Valida contra el esquema antes de nada.
 
     Si ya está firmado no se vuelve a firmar: el XML firmado ES el documento, y
     regenerarlo cambiaría el `DigestValue` que puede estar ya impreso en un QR.
+
+    `queue_print`: al firmar se encola el ticket automático del local (por defecto, como
+    hace el panel). La pasada programada del resumen diario firma con `False`: una boleta
+    olvidada que se firma a las 23:30 no debe salir por la impresora de la tienda al día
+    siguiente; su ticket se puede imprimir a mano (FISCAL-SUMMARY-AUTO).
     """
     if document.signed_xml:
         return document
@@ -913,7 +919,8 @@ def sign_fiscal_document(document: FiscalDocument, *, key_pem: bytes,
     document.save(update_fields=[
         'signed_xml', 'signed_xml_sha256', 'digest_value', 'status', 'updated_at',
     ])
-    _queue_ticket(document)
+    if queue_print:
+        _queue_ticket(document)
     return document
 
 

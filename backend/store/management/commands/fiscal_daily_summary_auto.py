@@ -14,7 +14,7 @@ never overlap):
      and leaves a send in progress from the panel (a fresh claim) alone: each blocks ONLY its own date;
   3. alerts for boletas past the 7-day deadline that were never informed — it does not send them;
   4. with `--sign-generated`, signs the paid boletas left GENERATED inside the deadline (the panel's «Firmar» service,
-     audited); without it, it only reports them;
+     audited, WITHOUT queueing the store's automatic ticket print); without it, it only reports them;
   5. for each date inside the deadline, oldest first: sends the summary already signed and never claimed (or proven
      not transmitted), then generates, signs and sends the eligible boletas (500-line split). Boletas that were in a
      REJECTED summary are not sent again by the machine: they need a person;
@@ -273,7 +273,8 @@ class _CompanyPass:
             try:
                 signed = sign_fiscal_document(document, key_pem=credentials['key_pem'],
                                               cert_pem=credentials['cert_pem'],
-                                              credentials_environment=credentials.get('environment'))
+                                              credentials_environment=credentials.get('environment'),
+                                              queue_print=False)  # no ticket out of a store printer at night
             except (fiscal_config.FiscalConfigError, FiscalError) as exc:
                 self.cmd._refuse(f'{document.document_id}: no se pudo firmar ({exc}).')
                 continue

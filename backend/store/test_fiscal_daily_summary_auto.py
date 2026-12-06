@@ -331,6 +331,34 @@ class SignGeneratedTest(p02._Base):
         self.assertIn('signed=1', _done(output))
         self.assertNotIn('45678912', output)
 
+    def auto_printer(self):
+        from store.models import Printer
+
+        return Printer.objects.create(company=self.company, branch=self.branch, name='Caja', host='192.168.1.50',
+                                      auto_print=True)
+
+    def test_the_scheduled_signature_queues_no_ticket_print(self):
+        """Signed at 23:30 by the machine: no automatic ticket comes out of a store's printer the next morning."""
+        from store.models import PrintJob
+
+        self.auto_printer()
+        document = self.generated()
+        rc, output = _run_auto('--include-beta', '--company', self.company.slug, '--sign-generated',
+                               provider=_Sunat())
+        self.assertEqual(rc, 0, output)
+        document.refresh_from_db()
+        self.assertEqual(document.status, FiscalDocumentStatus.SIGNED)
+        self.assertFalse(PrintJob.objects.filter(fiscal_document=document).exists())
+
+    def test_the_panel_signature_still_queues_it(self):
+        """The default of `sign_fiscal_document` is unchanged: the control for the test above."""
+        from store.fiscal_services import sign_fiscal_document
+        from store.models import PrintJob
+
+        self.auto_printer()
+        document = sign_fiscal_document(self.generated(), key_pem=p02.KEY, cert_pem=p02.CERT)
+        self.assertTrue(PrintJob.objects.filter(fiscal_document=document).exists())
+
     def test_without_the_flag_it_is_only_reported(self):
         document = self.generated()
         rc, output = _run_auto('--include-beta', '--company', self.company.slug, provider=_Sunat())
