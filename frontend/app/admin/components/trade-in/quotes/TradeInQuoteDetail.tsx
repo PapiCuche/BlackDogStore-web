@@ -15,6 +15,7 @@ import { differenceText } from "../../../lib/trade-in-assessment-flow";
 import { QUOTE_STATUS_LABELS, fetchQuestions, type Question, type Quote } from "../../../lib/trade-in-assessment-api";
 import { internalButtonClass } from "../../internal-ui";
 import { EligibilityBadge, Fact, QuoteStatusBadge } from "../assessment/assessment-ui";
+import { NegotiationFacts } from "../assessment/NegotiationPanel";
 import { CalculationSummary } from "../assessment/SummaryStep";
 import { QuoteActions } from "./QuoteActions";
 
@@ -82,6 +83,13 @@ export function TradeInQuoteDetail({ quote, onChange }: { quote: Quote; onChange
           </>
         ) : null}
       </dl>
+
+      {quote.negotiation ? (
+        <section aria-label="Negociación de esta revisión" className="space-y-2 rounded-xl border border-bd-border bg-surface p-4">
+          <h2 className="text-xs font-semibold uppercase tracking-widest text-muted">Negociación (interna, no se imprime)</h2>
+          <NegotiationFacts negotiation={quote.negotiation} currency={quote.currency} />
+        </section>
+      ) : null}
 
       {quote.calculation ? (
         <section aria-label="Desglose del valor" className="space-y-2 rounded-xl border border-bd-border bg-surface p-4">

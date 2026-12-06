@@ -6362,9 +6362,11 @@ class TradeInFactor(models.Model):
     INPUT_PERCENT = 'percent'
     INPUT_CHOICE = 'choice'
     INPUT_BOOLEAN = 'boolean'
+    #: Trade-in v2 · E1 (0206): a number ≥ 0 up to the question's own maximum (battery cycles…), ruled by ranges.
+    INPUT_NUMBER = 'number'
     INPUT_CHOICES = [
         (INPUT_CHECK, 'Resultado de prueba'), (INPUT_PERCENT, 'Porcentaje'), (INPUT_CHOICE, 'Opciones de la empresa'),
-        (INPUT_BOOLEAN, 'Sí / No'),
+        (INPUT_BOOLEAN, 'Sí / No'), (INPUT_NUMBER, 'Número'),
     ]
     #: The outcomes of a technical check (closed).
     CHECK_OUTCOMES = ('works', 'detail', 'not_working', 'replaced', 'not_verified', 'not_applicable')
@@ -6384,6 +6386,10 @@ class TradeInFactor(models.Model):
     applies_product_model = models.ForeignKey(
         'ProductModel', on_delete=models.PROTECT, null=True, blank=True, related_name='+')
     requires_photo = models.BooleanField(default=False)
+    #: E1 (0206). A NUMBER question's unit, in the company's words («ciclos»), and its own maximum.
+    unit = models.CharField(max_length=20, blank=True, default='', db_default='')
+    number_max = models.DecimalField(max_digits=9, decimal_places=2, null=True, blank=True, default=None,
+                                     db_default=None)
     sort_order = models.PositiveIntegerField(default=0)
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -6393,6 +6399,10 @@ class TradeInFactor(models.Model):
         ordering = ['sort_order', 'label', 'pk']
         constraints = [
             models.UniqueConstraint(fields=['company', 'code'], name='trade_in_factor_code_unique'),
+            models.CheckConstraint(
+                condition=models.Q(number_max__isnull=True)
+                | (models.Q(number_max__gt=Decimal('0.00')) & models.Q(number_max__lte=Decimal('1000000.00'))),
+                name='trade_in_factor_number_max'),
         ]
 
     def __str__(self):
@@ -6541,13 +6551,17 @@ class TradeInRule(models.Model):
     company = models.ForeignKey(Company, on_delete=models.PROTECT, related_name='+')
     version = models.ForeignKey(TradeInRuleSetVersion, on_delete=models.PROTECT, related_name='rules')
     factor = models.ForeignKey(TradeInFactor, on_delete=models.PROTECT, related_name='rules')
-    #: WHEN: an outcome (check, choice, boolean as «true»/«false») or a percent range [gte, lt). At least one.
+    #: WHEN: an outcome (check, choice, boolean as «true»/«false») or a range [gte, lt) of a percentage or (E1) a
+    #: number. At least one. Widened in 0206 so a number question (battery cycles) has its ranges too.
     when_outcome = models.CharField(max_length=60, blank=True, default='')
-    when_percent_gte = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
-    when_percent_lt = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
+    when_percent_gte = models.DecimalField(max_digits=9, decimal_places=2, null=True, blank=True)
+    when_percent_lt = models.DecimalField(max_digits=9, decimal_places=2, null=True, blank=True)
     effect = models.CharField(max_length=24, choices=EFFECT_CHOICES)
     amount = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
     percent = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
+    #: E1 (0206). A percentage rule's cap: its deduction is min(base × percent / 100, this). Only on `percent`.
+    max_amount = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True, default=None,
+                                     db_default=None)
     priority = models.IntegerField(default=0)
     #: Who answers for this rule (the owner's «responsable»).
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
@@ -6563,12 +6577,14 @@ class TradeInRule(models.Model):
                 name='trade_in_rule_has_a_condition'),
             models.CheckConstraint(
                 condition=(models.Q(effect__in=['fixed', 'repair_cost']) & models.Q(amount__isnull=False)
-                           & models.Q(amount__gte=Decimal('0.00')) & models.Q(percent__isnull=True))
+                           & models.Q(amount__gte=Decimal('0.00')) & models.Q(percent__isnull=True)
+                           & models.Q(max_amount__isnull=True))
                 | (models.Q(effect='percent') & models.Q(percent__isnull=False) & models.Q(percent__gte=Decimal('0.00'))
-                   & models.Q(percent__lte=Decimal('100.00')) & models.Q(amount__isnull=True))
+                   & models.Q(percent__lte=Decimal('100.00')) & models.Q(amount__isnull=True)
+                   & (models.Q(max_amount__isnull=True) | models.Q(max_amount__gte=Decimal('0.00'))))
                 | (models.Q(effect__in=['none', 'requires_approval', 'pending_verification', 'not_eligible'])
-                   & models.Q(amount__isnull=True) & models.Q(percent__isnull=True)),
-                name='trade_in_rule_effect_fields'),
+                   & models.Q(amount__isnull=True) & models.Q(percent__isnull=True) & models.Q(max_amount__isnull=True)),
+                name='trade_in_rule_effect_fields_v2'),
         ]
         indexes = [models.Index(fields=['version', 'factor'])]
 
@@ -6866,6 +6882,12 @@ class TradeInAssessment(models.Model):
     needs_approval = models.BooleanField(default=False)
     target_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
     difference = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    #: E1 (0206). INTERNAL: what the customer asks for the device. Never printed, never in the audit, never a cap.
+    customer_asking_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True, default=None,
+                                                db_default=None)
+    #: E1 (0206). The palette options chosen in «Configuración» (colour included): sorted option ids of the model of
+    #: the tariff entry. They describe the device; they never change its value.
+    device_options = models.JSONField(default=list, blank=True, db_default=[])
     calculated_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
     calculated_at = models.DateTimeField(null=True, blank=True)
@@ -6898,6 +6920,10 @@ class TradeInAssessment(models.Model):
                 & (models.Q(offered_value__isnull=True) | models.Q(offered_value__gte=Decimal('0.00')))
                 & (models.Q(difference__isnull=True) | models.Q(difference__gte=Decimal('0.00'))),
                 name='trade_in_assessment_values_non_negative'),
+            models.CheckConstraint(
+                condition=models.Q(customer_asking_price__isnull=True)
+                | models.Q(customer_asking_price__gte=Decimal('0.00')),
+                name='trade_in_assessment_asking_non_negative'),
             models.CheckConstraint(
                 condition=models.Q(purpose='trade_towards')
                 | (models.Q(target_product__isnull=True) & models.Q(target_sales_quote__isnull=True)),
@@ -6987,6 +7013,7 @@ class TradeInQuote(models.Model):
         'computed_value', 'offered_value', 'adjustment_reason',
         'max_reception_value', 'target_price', 'difference', 'refurbishment_cost', 'resale_value', 'target_margin',
         'currency', 'conditions', 'public_uid', 'revision_reason', 'created_by', 'created_by_id',
+        'customer_asking_price',
     })
 
     APPROVAL_FIELDS = frozenset({'approval_kind', 'approved_by', 'approved_by_id', 'approved_at', 'approval_note'})
@@ -7027,6 +7054,9 @@ class TradeInQuote(models.Model):
     currency = models.CharField(max_length=3, default='PEN')
     target_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
     difference = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    #: E1 (0206). INTERNAL: what the customer asked, copied with the offer; shown to the valuer, never printed.
+    customer_asking_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True, default=None,
+                                                db_default=None)
     #: INTERNAL (adr §4): only with `sales.tradein.tariff.view` or `costs.view`; never printed or public.
     refurbishment_cost = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
     resale_value = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)

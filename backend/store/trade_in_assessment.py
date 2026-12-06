@@ -302,12 +302,69 @@ def _back_to_draft(assessment) -> list[str]:
     return ['status', *_CALCULATION_FIELDS]
 
 
+#: The roles of the palette the tariff's own words fix (the colour is the person's to choose).
+_FIXED_ROLES = {'capacity': 2, 'sim': 3, 'region': 4}
+
+
+def clean_device_options(assessment, raw) -> list[int]:
+    """
+    E1 — the colour and options chosen in «Configuración»: option ids of the PALETTE of the tariff entry's catalogue
+    model, at most one per attribute, never an excluded pair, and never against the tariff's own words (a 256 GB option
+    on a 128 GB entry). They describe the device; they never change its value.
+    """
+    from . import model_palette
+    from .device_catalog import CatalogError
+    from .models import VariantOption
+
+    model = assessment.tariff_entry.product_model
+    if model is None:
+        raise TariffStateError('Este equipo del tarifario no está enlazado a un modelo del catálogo: no tiene opciones '
+                               'que elegir.', code='no_catalog_model', field='device_options')
+    try:
+        ids = model_palette.clean_option_ids(raw, field='device_options')
+    except CatalogError as exc:
+        raise TariffError(str(exc), code=exc.code, field='device_options') from None
+    options = list(VariantOption.objects.filter(company_id=assessment.company_id, pk__in=ids)
+                   .select_related('attribute'))
+    if len(options) != len(ids):
+        raise TariffError('Esa opción no es de este modelo.', code='option_not_in_palette', field='device_options')
+    attributes = [option.attribute_id for option in options]
+    if len(set(attributes)) != len(attributes):
+        raise TariffError('Elige una sola opción de cada atributo.', code='one_per_attribute', field='device_options')
+    try:
+        model_palette.check_variant(model, options, complete=False)
+    except CatalogError as exc:
+        raise TariffError(str(exc), code=exc.code, field='device_options') from None
+    words = _parts(assessment.brand, assessment.model_name, assessment.capacity, assessment.sim, assessment.region)
+    for option in options:
+        slot = _FIXED_ROLES.get(option.attribute.role)
+        if slot is not None and words[slot] and _parts(*([''] * slot), option.label)[slot] != words[slot]:
+            raise TariffError(f'«{option.label}» no es lo que dice el tarifario para este equipo.',
+                              code='option_mismatch', field='device_options')
+    return ids
+
+
 def update_details(*, actor, company, assessment, data, request=None) -> TradeInAssessment:
-    """Customer, purpose and the device bought. Any change sends a calculated assessment back to draft."""
+    """
+    Customer, purpose, the device bought and (E1) what the customer asks: any of those sends a calculated assessment
+    back to draft. The device's colour and options (E1) do not: they never change the value.
+    """
     _require(actor, company, CAP_VALUE, 'No tienes permiso para valorizar equipos usados.')
     with transaction.atomic():
         assessment = _editable(company, assessment)
         fields = []
+        describing = []
+        if 'customer_asking_price' in data:
+            try:
+                assessment.customer_asking_price = tariff.parse_money(
+                    data.get('customer_asking_price'), 'lo que pide el cliente', required=False)
+            except TariffError as exc:
+                exc.field = 'customer_asking_price'
+                raise
+            fields.append('customer_asking_price')
+        if 'device_options' in data:
+            assessment.device_options = clean_device_options(assessment, data.get('device_options'))
+            describing.append('device_options')
         if 'customer' in data:
             assessment.customer = _customer(company, data.get('customer'))
             fields.append('customer')
@@ -319,13 +376,14 @@ def update_details(*, actor, company, assessment, data, request=None) -> TradeIn
                 setattr(assessment, key, value)
             assessment.purpose = purpose
             fields += ['purpose', 'target_product', 'target_sales_quote']
-        if not fields:
+        if not fields and not describing:
             raise TariffError('Nada que cambiar.')
         _contributed(assessment, actor)
-        fields += ['contributor_ids', *_back_to_draft(assessment)]
-        assessment.save(update_fields=[*fields, 'updated_at'])
+        changed = [*fields, *describing, 'contributor_ids', *(_back_to_draft(assessment) if fields else [])]
+        assessment.save(update_fields=[*changed, 'updated_at'])
+        # Names only: never an amount (the asking price is internal) nor an option id.
         _audit(actor=actor, company=company, action='trade_in_assessment_updated', assessment=assessment,
-               request=request, fields=sorted(set(fields) - set(_CALCULATION_FIELDS) - {'status'}))
+               request=request, fields=sorted(set(changed) - set(_CALCULATION_FIELDS) - {'status', 'contributor_ids'}))
     return assessment
 
 
@@ -350,6 +408,8 @@ def questions(company, assessment, version=None) -> list[dict]:
                     # The group's closed kind (battery, cosmetic…): the guided assessment places a question by it.
                     'group_kind': snap['groups'][meta['group']].get('kind', ''),
                     'requires_photo': meta.get('requires_photo', False),
+                    # E1: a number question's unit and maximum, as frozen in the rule set.
+                    'unit': meta.get('unit', ''), 'number_max': meta.get('number_max'),
                     'sort_order': meta.get('sort_order', 0)})
     return sorted(out, key=lambda q: (q['sort_order'], q['label']))
 
@@ -380,7 +440,7 @@ def set_answers(*, actor, company, assessment, data, request=None) -> TradeInAss
                     existing.delete()
                 continue
             shape = valuation.Factor(code=code, group='', label=factor.label, input=factor.input,
-                                     options=tuple(factor.options or ()))
+                                     options=tuple(factor.options or ()), number_max=factor.number_max)
             try:
                 value = valuation.normalise_answer(shape, raw)
             except valuation.ValuationError as exc:
@@ -489,9 +549,17 @@ def compute(*, actor, company, assessment, check, data, today, answers=None, par
               'offered_value': None if offered is None else str(offered),
               'rounding_step': None if not step else str(step),
               'offered_default': None if computed is None or offered_default is None else str(offered_default)}
+    # E1: what the customer asked next to the calculated value, the tariff's maximum and the final offer (frozen).
+    negotiation = {
+        'customer_asking': None if assessment.customer_asking_price is None else str(assessment.customer_asking_price),
+        'computed': None if computed is None else str(computed),
+        'maximum': str(tariff_version.max_reception_value),
+        'offered': None if offered is None else str(offered),
+    }
     calculation = {
         **result,
         'totals': totals,
+        'negotiation': negotiation,
         'rules_eligibility': result['eligibility'],
         'eligibility': overall,
         'eligibility_label': LABELS[overall],
@@ -572,7 +640,7 @@ def _tentative_answers(company, assessment, raw) -> dict:
             given.pop(factor.code, None)
             continue
         shape = valuation.Factor(code=factor.code, group='', label=factor.label, input=factor.input,
-                                 options=tuple(factor.options or ()))
+                                 options=tuple(factor.options or ()), number_max=factor.number_max)
         try:
             given[factor.code] = str(valuation.normalise_answer(shape, value))
         except valuation.ValuationError as exc:

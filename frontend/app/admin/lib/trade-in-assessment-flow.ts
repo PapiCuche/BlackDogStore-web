@@ -139,6 +139,8 @@ export type SummaryLine = {
   amount: string;
   /** The server's share of the base («10.00»), or null (an old snapshot, a zero base). */
   percent: string | null;
+  /** E1: the rule's cap, when it bit. */
+  cap: string | null;
   reason?: string;
 };
 
@@ -174,11 +176,12 @@ export function summaryOf(calculation: Calculation, questions: Question[]): Summ
   const label = (code: string) => byCode.get(code)?.label ?? code;
   const outcome = (code: string, value: string) => {
     const question = byCode.get(code);
+    if (question?.input === "number") return question.unit ? `${value} ${question.unit}` : value;
     return question ? outcomeLabel(question.input as FactorInput, value) : value;
   };
   const line = (raw: Calculation["lines"][number]): SummaryLine => ({
     factor: raw.factor, label: label(raw.factor), group: byCode.get(raw.factor)?.group ?? "",
-    outcome: outcome(raw.factor, raw.outcome), amount: raw.amount, percent: raw.percent ?? null,
+    outcome: outcome(raw.factor, raw.outcome), amount: raw.amount, percent: raw.percent ?? null, cap: raw.cap ?? null,
   });
   const applied = calculation.lines.filter((raw) => !raw.suppressed_by && Number(raw.amount) > 0).map(line);
   const suppressed = calculation.lines.filter((raw) => raw.suppressed_by).map((raw) => ({

@@ -63,6 +63,13 @@ def progress_of(company, a, version=None) -> dict:
     return {'answered': len(asked & answers), 'total': len(asked)}
 
 
+def without_asking(calculation, may_negotiate: bool):
+    """E1: the customer's asking price is internal to whoever values; a reader gets the snapshot without it."""
+    if not calculation or may_negotiate or 'negotiation' not in calculation:
+        return calculation or None
+    return {**calculation, 'negotiation': {k: v for k, v in calculation['negotiation'].items() if k != 'customer_asking'}}
+
+
 def assessment_payload(user, company, a, *, full=True) -> dict:
     check = a.device_check
     body = {
@@ -72,6 +79,8 @@ def assessment_payload(user, company, a, *, full=True) -> dict:
                                                     if p),
         'imei': eligibility.masked(check.imei_last4), 'serial': eligibility.masked(check.serial_last4),
         'tariff_entry': a.tariff_entry_id, 'customer': a.customer_id,
+        # E1: the catalogue model of the tariff entry (its palette is where the colour is chosen) and the choice.
+        'product_model': a.tariff_entry.product_model_id, 'device_options': list(a.device_options or []),
         'eligibility': a.eligibility, 'eligibility_label': assessments.LABELS.get(a.eligibility, ''),
         'computed_value': _money(a.computed_value), 'offered_value': _money(a.offered_value),
         'needs_approval': a.needs_approval, 'created_at': a.created_at,
@@ -84,13 +93,18 @@ def assessment_payload(user, company, a, *, full=True) -> dict:
     calculated = a.status == TradeInAssessment.STATUS_CALCULATED
     # A sales quote's total is that quote's business: only whoever may compose quotes reads it here.
     shows_price = not a.target_sales_quote_id or has_capability(user, company, assessments.CAP_QUOTES_MANAGE)
+    if can_value:
+        # E1: asked vs calculated vs the tariff's maximum vs the final offer — internal, the valuer's.
+        body['customer_asking_price'] = _money(a.customer_asking_price)
+        body['negotiation'] = (a.calculation or {}).get('negotiation') or {
+            'customer_asking': _money(a.customer_asking_price), 'computed': None, 'maximum': None, 'offered': None}
     body.update({
         'target_product': a.target_product_id, 'target_sales_quote': a.target_sales_quote_id,
         'target_price': _money(a.target_price) if shows_price else None,
         'difference': _money(a.difference) if shows_price else None,
         'adjustment_reason': a.adjustment_reason,
         'answers': {ans.factor.code: ans.value for ans in a.answers.select_related('factor')},
-        'calculation': a.calculation or None,
+        'calculation': without_asking(a.calculation, can_value),
         # NO APTO PARA RECEPCIÓN: each cause, with what can be done about it (owner's decision, 2026-12-05).
         'blocking': (assessments.reasons_of(a.calculation, check)[0]
                      if a.eligibility == assessments.NOT_ELIGIBLE and a.calculation else []),
@@ -317,6 +331,55 @@ class AdminTradeInAssessmentCalculateView(_Base):
         return _act(request, pk, assessments.CAP_VALUE,
                     lambda company, a: assessments.calculate(actor=request.user, company=company, assessment=a,
                                                              data=_body(request), request=request))
+
+
+def configuration_payload(a) -> dict:
+    """
+    E1 — what «Configuración» draws: the palette of the tariff entry's catalogue model (only its options), the
+    combinations that exist, the option the tariff's words fix for capacity, SIM and region, and the choice so far.
+    Pictures are ONLY licence-verified ones (the counter may face a customer, like the till): a colour without one has
+    no picture, never another colour's. No variant, product, price or stock.
+    """
+    from . import finish_media, model_palette
+
+    model = a.tariff_entry.product_model
+    chosen = list(a.device_options or [])
+    if model is None:
+        return {'product_model': None, 'attributes': [], 'combinations': [], 'fixed': {}, 'chosen': chosen}
+    data = model_palette.payload(model)
+    verified = finish_media.chip_pictures(model, verified_only=True)
+    words = assessments._parts(a.brand, a.model_name, a.capacity, a.sim, a.region)
+    attributes, fixed = [], {}
+    for attribute in data.get('attributes') or []:
+        options = []
+        for option in attribute['options']:
+            if not option.get('in_palette'):
+                continue
+            options.append({'id': option['id'], 'label': option['label'],
+                            'swatch_hex': option.get('shown_swatch_hex') or option.get('swatch_hex') or '',
+                            'thumbnail': verified.get(option['id']) if 'thumbnail' in option else None})
+            slot = assessments._FIXED_ROLES.get(attribute['role'])
+            if slot is not None and words[slot] and assessments._parts(*([''] * slot), option['label'])[slot] == words[slot]:
+                fixed[str(attribute['id'])] = option['id']
+        if options:
+            attributes.append({'id': attribute['id'], 'name': attribute['name'], 'role': attribute['role'],
+                               'kind': attribute['kind'], 'options': options})
+    combinations = [{'key': combo['key'], 'option_ids': combo['option_ids']} for combo in data.get('combinations') or []]
+    return {'product_model': model.pk, 'attributes': attributes, 'combinations': combinations, 'fixed': fixed,
+            'chosen': chosen}
+
+
+class AdminTradeInAssessmentConfigurationView(_Base):
+    """GET — the palette «Configuración» chooses from (E1), with verified pictures only. Same reach as reading."""
+
+    def get(self, request, pk):
+        company, error = _company(request, assessments.CAP_VIEW, assessments.CAP_VALUE)
+        if error:
+            return error
+        found = _assessments(request.user, company).select_related('tariff_entry__product_model').filter(pk=pk).first()
+        if found is None:
+            return _not_found()
+        return Response(configuration_payload(found))
 
 
 class AdminTradeInAssessmentPreviewView(_Base):

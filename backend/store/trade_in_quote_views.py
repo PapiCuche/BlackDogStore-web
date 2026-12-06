@@ -25,6 +25,7 @@ from . import trade_in_tariff as tariff
 from .models import TradeInAssessment, TradeInQuote
 from .tenancy import has_capability, visible_branches
 from .throttles import AdminSalesQuotesThrottle, AdminSalesQuoteWriteThrottle, TradeInQuoteStatusThrottle
+from .trade_in_assessment_views import without_asking
 from .trade_in_tariff_views import _body, _company, _error, _not_found, _person
 
 
@@ -89,7 +90,8 @@ def quote_payload(user, company, q, *, full=True) -> dict:
         'max_reception_value': _money(q.max_reception_value),
         'target_price': _money(q.target_price) if shows_price else None,
         'difference': _money(q.difference) if shows_price else None,
-        'conditions': q.conditions, 'calculation': q.calculation,
+        'conditions': q.conditions,
+        'calculation': without_asking(q.calculation, can_value),
         'revision_reason': q.revision_reason, 'source_quote': q.source_quote_id,
         'approval_kind': q.approval_kind, 'approved_by': _person(q.approved_by), 'approved_at': q.approved_at,
         'issued_by': _person(q.issued_by), 'decided_by': _person(q.decided_by), 'decided_at': q.decided_at,
@@ -109,6 +111,10 @@ def quote_payload(user, company, q, *, full=True) -> dict:
             'revise': can_value and (q.status in TradeInQuote.REVISABLE),
         },
     })
+    if can_value:
+        # E1: asked vs calculated vs maximum vs final, from this revision's own frozen columns.
+        body['negotiation'] = {'customer_asking': _money(q.customer_asking_price), 'computed': _money(q.computed_value),
+                               'maximum': _money(q.max_reception_value), 'offered': _money(q.offered_value)}
     if internal:
         body['internal'] = {'refurbishment_cost': _money(q.refurbishment_cost), 'resale_value': _money(q.resale_value),
                             'target_margin': _money(q.target_margin)}

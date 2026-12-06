@@ -88,6 +88,18 @@ def _choice(data, key, choices, label, *, default=None) -> str:
     return value
 
 
+def _number(raw, key, label, *, required=False) -> Decimal | None:
+    """A non-negative amount without the percentage ceiling (a number question's range or maximum)."""
+    try:
+        value = tariff.parse_money(raw, label, required=required)
+    except TariffError as exc:
+        exc.field = key
+        raise
+    if value is not None and value > valuation.NUMBER_CEILING:
+        raise TariffError(f'{label[0].upper()}{label[1:]} va hasta 1 000 000.', field=key)
+    return value
+
+
 def _percent(raw, key, label, *, required=False) -> Decimal | None:
     try:
         value = tariff.parse_money(raw, label, required=required)
@@ -246,6 +258,21 @@ def _factor_fields(company, data, *, partial=False, input_kind=None) -> dict:
             out['applies_product_model'] = model
     if not partial or 'requires_photo' in data:
         out['requires_photo'] = _bool(data.get('requires_photo'))
+    # E1: a NUMBER question's unit and maximum (and nothing else carries them).
+    if not partial or {'unit', 'number_max'} & set(data):
+        unit = _text(data, 'unit', 20, 'La unidad') if (not partial or 'unit' in data) else None
+        raw_max = data.get('number_max') if (not partial or 'number_max' in data) else None
+        number_max = None
+        if raw_max not in (None, ''):
+            number_max = _number(raw_max, 'number_max', 'el máximo')
+            if number_max <= 0 or number_max > valuation.NUMBER_CEILING:
+                raise TariffError('El máximo va de más de 0 a 1 000 000.', field='number_max')
+        if kind != TradeInFactor.INPUT_NUMBER and (unit or number_max is not None):
+            raise TariffError('Sólo una pregunta numérica lleva unidad y máximo.', field='unit' if unit else 'number_max')
+        if unit is not None:
+            out['unit'] = unit
+        if not partial or 'number_max' in data:
+            out['number_max'] = number_max
     if not partial or 'sort_order' in data:
         out['sort_order'] = _int(data.get('sort_order'), 'sort_order', 'El orden', minimum=0)
     if partial and 'is_active' in data:
@@ -362,7 +389,7 @@ def create_draft(*, actor, company, data=None, request=None) -> TradeInRuleSetVe
                     company=company, version=draft, factor_id=rule.factor_id, when_outcome=rule.when_outcome,
                     when_percent_gte=rule.when_percent_gte, when_percent_lt=rule.when_percent_lt,
                     effect=rule.effect, amount=rule.amount, percent=rule.percent, priority=rule.priority,
-                    owner_id=rule.owner_id, notes=rule.notes)
+                    max_amount=rule.max_amount, owner_id=rule.owner_id, notes=rule.notes)
         draft.contributor_ids = _add_contributors(draft, _catalogue_editors(company, draft))
         draft.save(update_fields=['contributor_ids'])
         _version_audit('trade_in_rule_set_draft_created', actor=actor, company=company, version=draft,
@@ -382,10 +409,12 @@ def _draft(company, version) -> TradeInRuleSetVersion:
 
 def check_condition(input_kind: str, options, outcome: str, gte, lt) -> None:
     """Whether a rule's condition can ever match an answer to a question of this kind (and these options)."""
-    if input_kind == TradeInFactor.INPUT_PERCENT:
+    if input_kind in (TradeInFactor.INPUT_PERCENT, TradeInFactor.INPUT_NUMBER):
         if outcome or (gte is None and lt is None):
-            raise TariffError('Una pregunta de porcentaje se condiciona con un rango (desde / hasta).',
+            raise TariffError('Una pregunta de porcentaje o numérica se condiciona con un rango (desde / hasta).',
                               field='when_percent_gte')
+        if input_kind == TradeInFactor.INPUT_PERCENT and any(v is not None and v > 100 for v in (gte, lt)):
+            raise TariffError('Un porcentaje va de 0 a 100.', field='when_percent_gte')
         if gte is not None and lt is not None and lt <= gte:
             raise TariffError('El rango termina antes de empezar.', field='when_percent_lt')
         return
@@ -414,19 +443,20 @@ def _rule_fields(company, data, *, partial=False, rule=None) -> dict:
         # A partial edit names only what changes: the other parts of the condition stay as stored.
         outcome = (_text(data, 'when_outcome', 60, 'El resultado') if not partial or 'when_outcome' in data
                    else rule.when_outcome)
-        gte = (_percent(data.get('when_percent_gte'), 'when_percent_gte', 'el porcentaje mínimo')
+        # The bounds of a range: a percentage (0-100, checked with the question's kind) or a number (E1).
+        gte = (_number(data.get('when_percent_gte'), 'when_percent_gte', 'el desde')
                if not partial or 'when_percent_gte' in data else rule.when_percent_gte)
-        lt = (_percent(data.get('when_percent_lt'), 'when_percent_lt', 'el porcentaje máximo')
+        lt = (_number(data.get('when_percent_lt'), 'when_percent_lt', 'el hasta')
               if not partial or 'when_percent_lt' in data else rule.when_percent_lt)
         check_condition(factor.input, factor.options, outcome, gte, lt)
         out.update(when_outcome=outcome, when_percent_gte=gte, when_percent_lt=lt)
     elif 'factor' in out:
         # Another question, the same condition: it must still make sense for the new question.
         check_condition(factor.input, factor.options, rule.when_outcome, rule.when_percent_gte, rule.when_percent_lt)
-    if not partial or {'effect', 'amount', 'percent'} & set(data):
+    if not partial or {'effect', 'amount', 'percent', 'max_amount'} & set(data):
         effect = _choice(data, 'effect', TradeInRule.EFFECT_CHOICES, 'Efecto') if (not partial or 'effect' in data) \
             else rule.effect
-        amount = percent = None
+        amount = percent = max_amount = None
         if effect in (TradeInRule.EFFECT_FIXED, TradeInRule.EFFECT_REPAIR_COST):
             try:
                 amount = tariff.parse_money(data.get('amount'), 'el importe', required=True)
@@ -435,7 +465,17 @@ def _rule_fields(company, data, *, partial=False, rule=None) -> dict:
                 raise
         elif effect == TradeInRule.EFFECT_PERCENT:
             percent = _percent(data.get('percent'), 'percent', 'el porcentaje', required=True)
-        out.update(effect=effect, amount=amount, percent=percent)
+        raw_cap = data.get('max_amount')
+        if raw_cap not in (None, ''):
+            # E1: only a percentage rule has a cap.
+            if effect != TradeInRule.EFFECT_PERCENT:
+                raise TariffError('Sólo una regla de porcentaje lleva tope.', field='max_amount')
+            try:
+                max_amount = tariff.parse_money(raw_cap, 'el tope', required=True)
+            except TariffError as exc:
+                exc.field = 'max_amount'
+                raise
+        out.update(effect=effect, amount=amount, percent=percent, max_amount=max_amount)
     if not partial or 'priority' in data:
         out['priority'] = _int(data.get('priority'), 'priority', 'La prioridad')
     if not partial or 'notes' in data:
@@ -542,6 +582,7 @@ def snapshot_of(company, version) -> dict:
             'applies_brand': factor.applies_brand, 'applies_model_name': factor.applies_model_name,
             'applies_product_model': factor.applies_product_model_id, 'requires_photo': factor.requires_photo,
             'is_active': factor.is_active, 'sort_order': factor.sort_order,
+            'unit': factor.unit, 'number_max': None if factor.number_max is None else str(factor.number_max),
         }
     return {'groups': groups, 'factors': out_factors}
 
@@ -705,13 +746,14 @@ def inputs_of(company, version) -> tuple[dict, dict, list]:
     factors = {code: valuation.Factor(code=code, group=f['group'], label=f['label'], input=f['input'],
                                       component=f['component'], options=tuple(f['options']),
                                       applies_brand=f['applies_brand'], applies_model_name=f['applies_model_name'],
-                                      applies_product_model=f['applies_product_model'])
+                                      applies_product_model=f['applies_product_model'],
+                                      number_max=None if f.get('number_max') is None else Decimal(f['number_max']))
                for code, f in (snap.get('factors') or {}).items()}
     codes = {f['id']: code for code, f in (snap.get('factors') or {}).items()}
     rules = [valuation.Rule(id=rule.pk, factor=codes.get(rule.factor_id, ''), effect=rule.effect,
                             when_outcome=rule.when_outcome, when_percent_gte=rule.when_percent_gte,
                             when_percent_lt=rule.when_percent_lt, amount=rule.amount, percent=rule.percent,
-                            priority=rule.priority)
+                            priority=rule.priority, max_amount=rule.max_amount)
              for rule in version.rules.all()]
     return groups, factors, rules
 

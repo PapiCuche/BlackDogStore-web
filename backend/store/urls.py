@@ -811,6 +811,8 @@ urlpatterns = [
          name='admin-trade-in-assessment-answers'),
     path('admin/trade-in/assessments/<int:pk>/calculate/', tia.AdminTradeInAssessmentCalculateView.as_view(),
          name='admin-trade-in-assessment-calculate'),
+    path('admin/trade-in/assessments/<int:pk>/configuration/', tia.AdminTradeInAssessmentConfigurationView.as_view(),
+         name='admin-trade-in-assessment-configuration'),
     path('admin/trade-in/assessments/<int:pk>/preview/', tia.AdminTradeInAssessmentPreviewView.as_view(),
          name='admin-trade-in-assessment-preview'),
     path('admin/trade-in/assessments/<int:pk>/approve/', tia.AdminTradeInAssessmentApproveView.as_view(),

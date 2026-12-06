@@ -34,7 +34,8 @@ def factor_payload(factor) -> dict:
             'input': factor.input, 'options': list(factor.options or []), 'component': factor.component,
             'applies_brand': factor.applies_brand, 'applies_model_name': factor.applies_model_name,
             'applies_product_model': factor.applies_product_model_id, 'requires_photo': factor.requires_photo,
-            'sort_order': factor.sort_order, 'is_active': factor.is_active}
+            'sort_order': factor.sort_order, 'is_active': factor.is_active,
+            'unit': factor.unit, 'number_max': None if factor.number_max is None else str(factor.number_max)}
 
 
 def rule_payload(rule) -> dict:
@@ -44,7 +45,8 @@ def rule_payload(rule) -> dict:
     return {'id': rule.pk, 'factor': rule.factor_id, 'factor_code': rule.factor.code,
             'when_outcome': rule.when_outcome, 'when_percent_gte': text(rule.when_percent_gte),
             'when_percent_lt': text(rule.when_percent_lt), 'effect': rule.effect, 'amount': text(rule.amount),
-            'percent': text(rule.percent), 'priority': rule.priority, 'owner': rule.owner_id,
+            'percent': text(rule.percent), 'max_amount': text(rule.max_amount), 'priority': rule.priority,
+            'owner': rule.owner_id,
             'owner_name': _person(rule.owner), 'notes': rule.notes}
 
 

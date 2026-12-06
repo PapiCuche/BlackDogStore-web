@@ -176,6 +176,8 @@ export type CalculationLine = {
   amount: string;
   /** The line's share of the base (the rule's own % for a percent rule); null on a zero base or an old snapshot. */
   percent?: string | null;
+  /** E1: the rule's cap when it bit (the deduction is the cap). */
+  cap?: string | null;
   suppressed_by: string | null;
 };
 
@@ -205,6 +207,9 @@ export type Stage =
   | "draft" | "pending_inspection" | "valued" | "pending_approval" | "approved" | "rejected" | "expired" | "cancelled";
 
 export type StageFields = { stage?: Stage; stage_label?: string; stage_detail?: string };
+
+/** E1: asked vs calculated vs the tariff's maximum vs the final offer (all the server's, as text). */
+export type Negotiation = { customer_asking?: string | null; computed: string | null; maximum: string | null; offered: string | null };
 
 export type AssessmentActions = { edit: boolean; calculate: boolean; approve: boolean; cancel: boolean; quote: boolean };
 
@@ -249,6 +254,12 @@ export type Assessment = AssessmentRow & {
   cancel_reason: string;
   /** NO APTO PARA RECEPCIÓN: each cause with what can be done about it (empty otherwise). */
   blocking?: PreviewReason[];
+  /** E1 (only to whoever values): what the customer asks, and the negotiation frozen with the calculation. */
+  customer_asking_price?: string | null;
+  negotiation?: Negotiation;
+  /** E1: the catalogue model of the tariff entry and the palette options chosen in «Configuración». */
+  product_model?: number | null;
+  device_options?: number[];
   /** A quoted assessment's quote (its latest revision); null otherwise. */
   quote: number | null;
   actions: AssessmentActions;
@@ -257,9 +268,12 @@ export type Assessment = AssessmentRow & {
 export type Question = {
   code: string;
   label: string;
-  input: "check" | "percent" | "choice" | "boolean";
+  input: "check" | "percent" | "choice" | "boolean" | "number";
   options: string[];
   group: string;
+  /** E1: a number question's unit and its own maximum (as frozen in the rule set). */
+  unit?: string;
+  number_max?: string | null;
   /** The group's closed kind (battery, cosmetic, functional, repairs, accessories, custom): it decides the step. */
   group_kind?: string;
   requires_photo: boolean;
@@ -290,9 +304,30 @@ export function fetchAssessment(id: number): Promise<Assessment> {
   return json(`${BASE}assessments/${id}/`, undefined, "No se pudo cargar la evaluación.");
 }
 
-export function updateAssessment(id: number, body: { customer?: number | null; purpose?: string; target_product?: number | null }):
+export function updateAssessment(id: number, body: {
+  customer?: number | null; purpose?: string; target_product?: number | null;
+  customer_asking_price?: string; device_options?: number[];
+}):
   Promise<Assessment> {
   return json(`${BASE}assessments/${id}/`, send("PATCH", body), "No se pudo guardar la evaluación.");
+}
+
+/**
+ * E1 — what «Configuración» draws: the palette of the entry's catalogue model, the options the tariff's words fix,
+ * the choice so far. Pictures are licence-verified ones only (null: none; never another colour's).
+ */
+export type AssessmentConfiguration = {
+  product_model: number | null;
+  attributes: { id: number; name: string; role: string; kind: string;
+    options: { id: number; label: string; swatch_hex: string; thumbnail: string | null }[] }[];
+  combinations: { key: string; option_ids: number[] }[];
+  /** attribute id (as text) → the option the tariff's words fix. */
+  fixed: Record<string, number>;
+  chosen: number[];
+};
+
+export function fetchAssessmentConfiguration(id: number): Promise<AssessmentConfiguration> {
+  return json(`${BASE}assessments/${id}/configuration/`, undefined, "No se pudo cargar la configuración del equipo.");
 }
 
 export function fetchQuestions(id: number): Promise<{ results: Question[] }> {
@@ -385,6 +420,8 @@ export type QuoteRow = {
 export type QuoteActions = { approve: boolean; reject: boolean; issue: boolean; decide: boolean; cancel: boolean; revise: boolean };
 
 export type Quote = QuoteRow & {
+  /** E1 (only to whoever values): asked vs calculated vs maximum vs final, from this revision. */
+  negotiation?: Negotiation;
   computed_value: string | null;
   adjustment_reason: string;
   max_reception_value: string | null;

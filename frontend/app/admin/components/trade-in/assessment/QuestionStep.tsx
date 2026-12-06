@@ -56,10 +56,14 @@ function PercentQuestion({ question, value, onChange, disabled, problem }: {
   problem: string;
 }) {
   const id = useId();
+  // E1: a number question (battery cycles…) says its unit and its maximum; a percentage, 0 to 100.
+  const number = question.input === "number";
+  const unit = number ? question.unit || "" : "%";
+  const max = number ? (question.number_max ? Number(question.number_max) : undefined) : 100;
   return (
     <div>
-      <label htmlFor={id} className={labelClass}>{`${question.label} (%)`}</label>
-      <input id={id} type="number" inputMode="decimal" min={0} max={100} step="0.01" value={value} disabled={disabled}
+      <label htmlFor={id} className={labelClass}>{unit ? `${question.label} (${unit})` : question.label}</label>
+      <input id={id} type="number" inputMode="decimal" min={0} max={max} step={number ? "1" : "0.01"} value={value} disabled={disabled}
         onChange={(event) => onChange(event.target.value)} aria-invalid={problem ? "true" : undefined}
         aria-describedby={problem ? `${id}-problem` : undefined} className={`${fieldClass} max-w-40`} />
       {problem ? <p id={`${id}-problem`} className="mt-1 text-xs text-danger">{problem}</p> : null}
@@ -90,7 +94,7 @@ export function QuestionStep({ questions, answers, onAnswer, editable, missing, 
             const problem = problems[question.code] ?? (missing.has(question.code) ? "Sin responder." : "");
             return (
               <div key={question.code} className="space-y-1" data-question={question.code}>
-                {question.input === "percent" ? (
+                {question.input === "percent" || question.input === "number" ? (
                   <PercentQuestion question={question} value={value} disabled={!editable} problem={problem}
                     onChange={(next) => onAnswer(question.code, next)} />
                 ) : (
