@@ -73,7 +73,7 @@ function ImpactBody({ preview, questions }: { preview: AssessmentPreview; questi
           {(summary?.applied ?? []).map((line) => (
             <div key={line.factor} className="contents">
               <dt className="min-w-0 break-words">{`${line.label}: ${line.outcome}`}</dt>
-              <dd className="text-right font-mono">{`− ${formatMoney(line.amount, currency)}${percentText(line.percent)}`}</dd>
+              <dd className="text-right font-mono">{`− ${formatMoney(line.amount, currency)}${percentText(line.percent)}${line.cap ? " · tope" : ""}`}</dd>
             </div>
           ))}
           {(summary?.suppressed ?? []).map((line) => (

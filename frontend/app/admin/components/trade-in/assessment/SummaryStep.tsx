@@ -66,7 +66,7 @@ export function CalculationSummary({ assessment, questions, blockerLabels }: {
                 {summary.applied.map((line) => (
                   <li key={line.factor} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
                     <span>{`${line.label}: ${line.outcome}`}{line.group ? <span className="text-xs text-muted">{` · ${line.group}`}</span> : null}</span>
-                    <span className="font-mono">{`− ${money(line.amount)}${percentText(line.percent)}`}</span>
+                    <span className="font-mono">{`− ${money(line.amount)}${percentText(line.percent)}${line.cap ? ` · tope de la regla` : ""}`}</span>
                   </li>
                 ))}
               </ul>

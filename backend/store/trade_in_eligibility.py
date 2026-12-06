@@ -74,6 +74,8 @@ BLOCKERS = {
     'ownership_unproven': 'Propiedad no acreditada',
     'identifiers_mismatch': 'Los identificadores no coinciden con el equipo',
     'dangerous_condition': 'Condición física peligrosa',
+    # E1: required by default, not in the mandatory floor (a company that never meets it may mark it not applicable).
+    'carrier_lock': 'Bloqueo de operador',
 }
 #: Required for every company: no policy switches these off (the two computed ones included: review of #463).
 MANDATORY = frozenset({'theft_or_loss_report', 'imei_invalid', 'imei_duplicate', 'activation_lock',
@@ -112,6 +114,8 @@ BLOCKER_ACTIONS = {
                             'caja; si no coinciden, no se recibe.',
     'dangerous_condition': 'El equipo está en una condición física peligrosa (p. ej. batería hinchada): no se recibe '
                            'ni se manipula.',
+    'carrier_lock': 'El equipo está bloqueado a un operador: el cliente debe pedir el desbloqueo a su operador (o '
+                    'acreditarlo) y probar el equipo con otra SIM; después, volver a comprobar.',
 }
 #: A company's own blocker without an action of its own.
 EXTRA_BLOCKER_ACTION = 'Resuélvelo como indica el procedimiento de la empresa y vuelve a comprobar.'

@@ -12,6 +12,7 @@ import { STEPS, stepOfQuestion, type Explained, type StepId } from "../../../lib
 import type { Assessment, Question } from "../../../lib/trade-in-assessment-api";
 import { internalButtonClass, internalPrimaryButtonClass } from "../../internal-ui";
 import { ExplainedNotice } from "./assessment-ui";
+import { NegotiationPanel } from "./NegotiationPanel";
 import { SummaryStep } from "./SummaryStep";
 
 const FROZEN = new Set(["calculated", "approved", "quoted"]);
@@ -33,14 +34,18 @@ export function ValuationStep({ assessment, questions, answers, dirty, busy, exp
 }) {
   if (FROZEN.has(assessment.status) && !dirty) {
     return (
-      <SummaryStep assessment={assessment} blockerLabels={blockerLabels} onCalculated={onCalculated}
-        onContinue={onContinue} onGoTo={onGoTo} />
+      <div className="space-y-5">
+        <NegotiationPanel key={`${assessment.id}-${assessment.customer_asking_price ?? ""}`} assessment={assessment} onAssessment={onCalculated} />
+        <SummaryStep assessment={assessment} blockerLabels={blockerLabels} onCalculated={onCalculated}
+          onContinue={onContinue} onGoTo={onGoTo} />
+      </div>
     );
   }
   const open = questions.filter((question) => (answers[question.code] ?? "").trim() === "");
   const editable = assessment.actions.calculate;
   return (
     <div className="space-y-4">
+      <NegotiationPanel key={`${assessment.id}-${assessment.customer_asking_price ?? ""}`} assessment={assessment} onAssessment={onCalculated} />
       {open.length ? (
         <div className="space-y-2">
           <p className="text-sm text-foreground">{`Faltan ${open.length} de ${questions.length} preguntas por responder.`}</p>

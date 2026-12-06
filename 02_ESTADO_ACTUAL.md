@@ -3,6 +3,12 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-06 — Parte de pago v2 · E1 (rama `feat/tradein-engine-e1`, sobre D; sin fusionar ni desplegar)
+
+- Preguntas numéricas, tope por regla, `carrier_lock`, precio que pide el cliente con la negociación congelada y
+  opciones del equipo guardadas con foto verificada. Migración `0211` (aditiva, tras la 0210 del tarifario).
+  La parte de pago sigue referencial. Sigue pendiente: excepción por encima del máximo (decisión del propietario).
+
 ## 2026-12-06 — R19 `6cc8080f` DESPLEGADA en prod-02 · esquema 0203 · primera boleta real B001-193 informada
 
 - **Despliegue:** GO del propietario «GO despliegue 6cc8080 prod-02».

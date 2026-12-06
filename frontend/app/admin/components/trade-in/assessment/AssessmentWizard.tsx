@@ -530,7 +530,7 @@ export function AssessmentWizard() {
             </div>
           ) : null}
           {current === "configuration" && assessment ? (
-            <ConfigurationStep assessment={assessment} onContinue={() => goNext("configuration")} />
+            <ConfigurationStep assessment={assessment} onAssessment={setAssessment} onContinue={() => goNext("configuration")} />
           ) : null}
           {QUESTION_STEPS.includes(current) && assessment ? (
             questions ? (

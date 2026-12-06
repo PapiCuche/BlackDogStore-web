@@ -159,6 +159,8 @@ function FactorForm({ factor, groups, onSaved, onCancel }: {
   const [brand, setBrand] = useState(factor?.applies_brand ?? "");
   const [model, setModel] = useState(factor?.applies_model_name ?? "");
   const [photo, setPhoto] = useState(factor?.requires_photo ?? false);
+  const [unit, setUnit] = useState(factor?.unit ?? "");
+  const [numberMax, setNumberMax] = useState(factor?.number_max ?? "");
   const [order, setOrder] = useState(factor ? String(factor.sort_order) : "");
   const [active, setActive] = useState(factor?.is_active ?? true);
   const [busy, setBusy] = useState(false);
@@ -181,6 +183,10 @@ function FactorForm({ factor, groups, onSaved, onCancel }: {
       body.is_active = active;
     }
     if (input === "choice") body.options = options.split("\n").map((o) => o.trim()).filter(Boolean);
+    if (input === "number") {
+      body.unit = unit.trim();
+      body.number_max = numberMax.trim();
+    }
     if (order.trim()) body.sort_order = order.trim();
     try {
       onSaved(factor ? await updateFactor(factor.id, body) : await createFactor(body));
@@ -226,6 +232,20 @@ function FactorForm({ factor, groups, onSaved, onCancel }: {
         ) : (
           <p className="self-end text-xs text-muted">Código «{factor.code}» · {INPUT_LABELS[factor.input]} (no cambian)</p>
         )}
+        {input === "number" ? (
+          <>
+            <div>
+              <label htmlFor={`${id}-unit`} className={labelClass}>Unidad</label>
+              <input id={`${id}-unit`} value={unit} onChange={(e) => setUnit(e.target.value)} maxLength={20}
+                placeholder="ciclos" aria-invalid={invalid("unit")} className={fieldClass} />
+            </div>
+            <div>
+              <label htmlFor={`${id}-max`} className={labelClass}>Máximo aceptado</label>
+              <input id={`${id}-max`} inputMode="decimal" value={numberMax} onChange={(e) => setNumberMax(e.target.value)}
+                aria-invalid={invalid("number_max")} className={fieldClass} />
+            </div>
+          </>
+        ) : null}
         {input === "choice" ? (
           <div className="sm:col-span-2 lg:col-span-3">
             <label htmlFor={`${id}-options`} className={labelClass}>Opciones (una por línea)</label>
@@ -381,15 +401,18 @@ function CatalogueSection({ catalogue, onChanged }: { catalogue: Catalogue; onCh
 
 function conditionText(rule: Rule, factor: Factor | undefined): string {
   if (rule.when_percent_gte !== null || rule.when_percent_lt !== null) {
-    const from = rule.when_percent_gte !== null ? `desde ${rule.when_percent_gte} %` : "";
-    const to = rule.when_percent_lt !== null ? `menos de ${rule.when_percent_lt} %` : "";
+    const unit = factor?.input === "number" ? (factor.unit ? ` ${factor.unit}` : "") : " %";
+    const from = rule.when_percent_gte !== null ? `desde ${rule.when_percent_gte}${unit}` : "";
+    const to = rule.when_percent_lt !== null ? `menos de ${rule.when_percent_lt}${unit}` : "";
     return [from, to].filter(Boolean).join(" y ");
   }
   return factor ? outcomeLabel(factor.input, rule.when_outcome) : rule.when_outcome;
 }
 
-function effectText(rule: Pick<Rule, "effect" | "amount" | "percent">): string {
-  if (rule.effect === "percent") return `${rule.percent} % del valor base`;
+function effectText(rule: Pick<Rule, "effect" | "amount" | "percent" | "max_amount">): string {
+  if (rule.effect === "percent") {
+    return `${rule.percent} % del valor base${rule.max_amount ? `, con tope de ${formatAmount(rule.max_amount)}` : ""}`;
+  }
   if (rule.effect === "fixed") return `Resta ${formatAmount(rule.amount)}`;
   if (rule.effect === "repair_cost") return `Costo de reparación ${formatAmount(rule.amount)}`;
   return EFFECT_LABELS[rule.effect] ?? rule.effect;
@@ -415,6 +438,7 @@ function RuleForm({ version, factors, outcomes, onAdded }: {
   const [effect, setEffect] = useState<RuleEffect>("percent");
   const [amount, setAmount] = useState("");
   const [percent, setPercent] = useState("");
+  const [cap, setCap] = useState("");
   const [priority, setPriority] = useState("0");
   const [notes, setNotes] = useState("");
   const [busy, setBusy] = useState(false);
@@ -430,7 +454,7 @@ function RuleForm({ version, factors, outcomes, onAdded }: {
       return;
     }
     const body: Record<string, unknown> = { factor: factor.id };
-    if (factor.input === "percent") {
+    if (factor.input === "percent" || factor.input === "number") {
       if (gte.trim()) body.when_percent_gte = gte.trim();
       if (lt.trim()) body.when_percent_lt = lt.trim();
     } else {
@@ -439,6 +463,7 @@ function RuleForm({ version, factors, outcomes, onAdded }: {
     body.effect = effect;
     if (MONEY_EFFECTS.includes(effect)) body.amount = amount.trim();
     if (effect === "percent") body.percent = percent.trim();
+    if (effect === "percent" && cap.trim()) body.max_amount = cap.trim();
     // As typed: an integer travels as a number, anything else as text for the server to refuse on its field.
     const typed = priority.trim();
     body.priority = /^-?\d+$/.test(typed) ? Number(typed) : typed || 0;
@@ -451,6 +476,7 @@ function RuleForm({ version, factors, outcomes, onAdded }: {
       setOutcome("");
       setAmount("");
       setPercent("");
+      setCap("");
       setNotes("");
       onAdded();
     } catch (err) {
@@ -474,21 +500,21 @@ function RuleForm({ version, factors, outcomes, onAdded }: {
             {factors.filter((f) => f.is_active).map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
           </select>
         </div>
-        {factor && factor.input === "percent" ? (
+        {factor && (factor.input === "percent" || factor.input === "number") ? (
           <>
             <div>
-              <label htmlFor={`${id}-gte`} className={labelClass}>Desde (%)</label>
+              <label htmlFor={`${id}-gte`} className={labelClass}>{`Desde (${factor.input === "number" ? factor.unit || "número" : "%"})`}</label>
               <input id={`${id}-gte`} inputMode="decimal" value={gte} onChange={(e) => setGte(e.target.value)}
                 aria-invalid={invalid("when_percent_gte")} className={fieldClass} />
             </div>
             <div>
-              <label htmlFor={`${id}-lt`} className={labelClass}>Hasta, sin incluir (%)</label>
+              <label htmlFor={`${id}-lt`} className={labelClass}>{`Hasta, sin incluir (${factor.input === "number" ? factor.unit || "número" : "%"})`}</label>
               <input id={`${id}-lt`} inputMode="decimal" value={lt} onChange={(e) => setLt(e.target.value)}
                 aria-invalid={invalid("when_percent_lt")} className={fieldClass} />
             </div>
           </>
         ) : null}
-        {factor && factor.input !== "percent" ? (
+        {factor && factor.input !== "percent" && factor.input !== "number" ? (
           <div>
             <label htmlFor={`${id}-outcome`} className={labelClass}>Cuando el resultado es</label>
             <select id={`${id}-outcome`} value={outcome} onChange={(e) => setOutcome(e.target.value)}
@@ -517,6 +543,13 @@ function RuleForm({ version, factors, outcomes, onAdded }: {
             <label htmlFor={`${id}-percent`} className={labelClass}>Porcentaje del valor base</label>
             <input id={`${id}-percent`} inputMode="decimal" value={percent} onChange={(e) => setPercent(e.target.value)}
               aria-invalid={invalid("percent")} className={fieldClass} />
+          </div>
+        ) : null}
+        {effect === "percent" ? (
+          <div>
+            <label htmlFor={`${id}-cap`} className={labelClass}>Tope de la regla (opcional)</label>
+            <input id={`${id}-cap`} inputMode="decimal" value={cap} onChange={(e) => setCap(e.target.value)}
+              aria-invalid={invalid("max_amount")} className={fieldClass} />
           </div>
         ) : null}
         <div>
@@ -836,7 +869,7 @@ function TryCase({ catalogue, sets, inForce }: { catalogue: Catalogue; sets: Rul
               return (
                 <div key={f.id}>
                   <label htmlFor={fieldId} className={labelClass}>Respuesta a «{f.label}»</label>
-                  {f.input === "percent" ? (
+                  {f.input === "percent" || f.input === "number" ? (
                     <input id={fieldId} inputMode="decimal" value={value} onChange={(e) => set(e.target.value)} className={fieldClass} />
                   ) : (
                     <select id={fieldId} value={value} onChange={(e) => set(e.target.value)} className={fieldClass}>

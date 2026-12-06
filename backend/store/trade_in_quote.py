@@ -140,6 +140,8 @@ def _snapshot_fields(company, *, assessment, tariff_version, rules_version, calc
         'refurbishment_cost': tariff_version.refurbishment_cost, 'resale_value': tariff_version.resale_value,
         'target_margin': tariff_version.target_margin, 'conditions': policy.quote_conditions,
         'public_uid': secrets.token_hex(16),
+        # E1: internal, copied with the offer (never printed, never public).
+        'customer_asking_price': assessment.customer_asking_price,
     }
 
 

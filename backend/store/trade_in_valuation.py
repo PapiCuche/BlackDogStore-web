@@ -79,6 +79,12 @@ class Factor:
     applies_brand: str = ''
     applies_model_name: str = ''
     applies_product_model: int | None = None
+    #: E1: a `number` question's own maximum (None: the platform's).
+    number_max: Decimal | None = None
+
+
+#: E1: the largest number any `number` question accepts when it names no maximum of its own.
+NUMBER_CEILING = Decimal('1000000')
 
 
 @dataclass(frozen=True)
@@ -92,6 +98,8 @@ class Rule:
     amount: Decimal | None = None
     percent: Decimal | None = None
     priority: int = 0
+    #: E1: a `percent` rule's cap (its deduction never exceeds it).
+    max_amount: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -115,6 +123,8 @@ class _Line:
     notes: list = field(default_factory=list)
     #: The rule's own percentage (a `percent` rule), or None: the share of the base is computed from the amount.
     rule_percent: Decimal | None = None
+    #: E1: the rule's cap when it bit (the deduction is the cap, not base × percent).
+    cap: Decimal | None = None
 
 
 def _cents(value: Decimal) -> Decimal:
@@ -144,6 +154,15 @@ def normalise_answer(factor: Factor, raw):
             raise ValuationError(f'«{factor.label}» es un porcentaje de 0 a 100.', field=factor.code) from None
         if not value.is_finite() or value < 0 or value > HUNDRED:
             raise ValuationError(f'«{factor.label}» es un porcentaje de 0 a 100.', field=factor.code)
+        return value
+    if factor.input == 'number':
+        ceiling = factor.number_max if factor.number_max is not None else NUMBER_CEILING
+        try:
+            value = Decimal(str(raw).strip())
+        except Exception:  # noqa: BLE001 — any unreadable value is the same refusal
+            raise ValuationError(f'«{factor.label}» es un número de 0 a {ceiling}.', field=factor.code) from None
+        if not value.is_finite() or value < 0 or value > ceiling:
+            raise ValuationError(f'«{factor.label}» es un número de 0 a {ceiling}.', field=factor.code)
         return value
     if factor.input == 'boolean':
         if isinstance(raw, bool):
@@ -178,8 +197,16 @@ def deduction(rule: Rule, base: Decimal) -> Decimal:
     if rule.effect in ('fixed', 'repair_cost'):
         return _cents(rule.amount or Decimal('0'))
     if rule.effect == 'percent':
-        return _cents(base * (rule.percent or Decimal('0')) / HUNDRED)
+        share = _cents(base * (rule.percent or Decimal('0')) / HUNDRED)
+        # E1: a percentage rule never takes more than its cap.
+        return share if rule.max_amount is None else min(share, _cents(Decimal(rule.max_amount)))
     return Decimal('0.00')
+
+
+def _capped(rule: Rule, base: Decimal) -> bool:
+    """Whether a percentage rule's cap bit: its deduction is the cap, not base × percent."""
+    return (rule.effect == 'percent' and rule.max_amount is not None
+            and _cents(base * (rule.percent or Decimal('0')) / HUNDRED) > _cents(Decimal(rule.max_amount)))
 
 
 def _money_rule(candidates: list[Rule], base: Decimal) -> Rule | None:
@@ -222,7 +249,9 @@ def calculate(*, base: Decimal, maximum: Decimal, answers: dict, groups: dict[st
             lines.append(_Line(factor=code, group=factor.group, component=fold(factor.component),
                                outcome=str(answer), rule_id=chosen.id, effect=chosen.effect,
                                amount=deduction(chosen, base), priority=chosen.priority,
-                               rule_percent=chosen.percent if chosen.effect == 'percent' else None))
+                               rule_percent=(chosen.percent if chosen.effect == 'percent' and not _capped(chosen, base)
+                                             else None),
+                               cap=_cents(Decimal(chosen.max_amount)) if _capped(chosen, base) else None))
 
     # 5 — one deterministic greedy selection (owner's decisions on the reviews of #462). At each step, among the lines
     # that may still count — their component is not taken yet, and their group sums or their `max` group has not
@@ -305,6 +334,7 @@ def calculate(*, base: Decimal, maximum: Decimal, answers: dict, groups: dict[st
     return {
         'lines': [{'factor': l.factor, 'group': l.group, 'component': l.component, 'outcome': l.outcome,
                    'rule_id': l.rule_id, 'effect': l.effect, 'amount': str(l.amount), 'percent': share(l),
+                   'cap': None if l.cap is None else str(l.cap),
                    'suppressed_by': l.suppressed_by or None} for l in lines],
         'status_rules': status_rules,
         'groups': {key: str(total) for key, total in group_totals.items()},

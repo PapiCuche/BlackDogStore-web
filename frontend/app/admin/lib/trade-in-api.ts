@@ -430,7 +430,7 @@ export type FactorGroup = {
   is_active: boolean;
 };
 
-export type FactorInput = "check" | "percent" | "choice" | "boolean";
+export type FactorInput = "check" | "percent" | "choice" | "boolean" | "number";
 
 export type Factor = {
   id: number;
@@ -446,6 +446,9 @@ export type Factor = {
   requires_photo: boolean;
   sort_order: number;
   is_active: boolean;
+  /** E1: a number question's unit («ciclos») and its own maximum. */
+  unit?: string;
+  number_max?: string | null;
 };
 
 export type RuleEffect =
@@ -461,6 +464,8 @@ export type Rule = {
   effect: RuleEffect;
   amount: string | null;
   percent: string | null;
+  /** E1: a percentage rule's cap. */
+  max_amount?: string | null;
   priority: number;
   owner: number | null;
   owner_name: string | null;
@@ -498,6 +503,7 @@ export const INPUT_LABELS: Record<FactorInput, string> = {
   percent: "Porcentaje",
   choice: "Opciones de la empresa",
   boolean: "Sí / No",
+  number: "Número",
 };
 
 export const COMBINE_LABELS: Record<FactorGroup["combine"], string> = {

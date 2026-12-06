@@ -112,6 +112,8 @@ function handlers(over: Record<string, Handler> = {}, current = assessment()): R
     'POST trade-in/assessments/11/preview/': () => reply(200, preview()),
     'PUT trade-in/assessments/11/answers/': (init) => reply(200, assessment({ answers: bodyOf(init).answers })),
     'GET trade-in/tariff/choices/': () => reply(200, { results: [{ id: 5, brand: 'Marca Uno', model_name: 'Modelo X 12', capacity: '128 GB', sim: 'eSIM', region: '' }] }),
+    // An entry without a catalogue model: «Configuración» shows the tariff's words (trade-in-e1 covers the palette).
+    'GET trade-in/assessments/11/configuration/': () => reply(200, { product_model: null, attributes: [], combinations: [], fixed: {}, chosen: [] }),
     ...over,
   };
 }
