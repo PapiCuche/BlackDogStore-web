@@ -1,0 +1,425 @@
+"""
+FISCAL-ANNUL-01 · PR-2 — the annulment engine (docs/adr-fiscal-anulaciones-ajustes.md §3–§7).
+
+Never against SUNAT: every provider here is a fake. The pure matrix is tested table by table; the API end to end
+with the existing services underneath (RA and credit note), the frozen decision, idempotency, no double annulment,
+permissions and scope, and that nothing commercial moves.
+"""
+from dataclasses import replace
+from datetime import date, timedelta
+from decimal import Decimal
+from importlib import import_module
+from unittest import mock
+
+from django.test import SimpleTestCase, override_settings
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from store import fiscal_annulment_rules as rules
+from store.fiscal.provider import ProviderOutcome, ProviderResult, SummaryOutcome, SummarySubmissionResult
+from store.models import (
+    AdminAuditLog, FiscalAnnulmentEvent, FiscalAnnulmentRequest, FiscalDocument, FiscalDocumentStatus,
+    FiscalDocumentType, FiscalSeries, FiscalVoidCommunication, Order, OrderRefund, StockMovement,
+)
+from store.tests import Fiscal5aNoteBase, _accepted, _FakeProvider, _p2d_member, _p3_company, _ticket_result
+
+TODAY = date(2026, 12, 3)
+BASE = rules.Facts(
+    document_type='01', series='F001', environment='beta', state='accepted', intent=rules.INTENT_ANNUL,
+    issue_date=TODAY, today=TODAY, void_deadline=TODAY + timedelta(days=7), granted=False,
+    attested_not_granted=True, has_accepted_note=False)
+
+
+class DecisionMatrixTest(SimpleTestCase):
+    def check(self, expected_mechanism, expected, **changes):
+        decision = rules.decide(replace(BASE, **changes))
+        self.assertEqual(decision.mechanism, expected_mechanism, (changes, decision))
+        if expected_mechanism == rules.MECHANISM_BLOCKED:
+            self.assertEqual(decision.blocker_code, expected, (changes, decision))
+            self.assertTrue(decision.detail)
+        else:
+            self.assertEqual(decision.rule, expected, (changes, decision))
+        return decision
+
+    def test_an_undelivered_invoice_in_time_is_voided(self):
+        self.check('ra', 'M7')
+        self.check('ra', 'M7', today=TODAY + timedelta(days=7))          # day 7 still in time
+
+    def test_otherwise_a_full_credit_note_with_the_right_reason(self):
+        for changes in ({'granted': True, 'attested_not_granted': False},           # owner: a ticket is delivered
+                        {'attested_not_granted': False},                             # delivery unknown
+                        {'today': TODAY + timedelta(days=8)},                        # past the deadline
+                        {'void_deadline': None},                                     # no provable deadline
+                        {'has_accepted_note': True}):
+            with self.subTest(**{k: str(v) for k, v in changes.items()}):
+                self.check('credit_note', 'M8', **changes)
+        for intent, code in ((rules.INTENT_ANNUL, '01'), (rules.INTENT_WRONG_RUC, '02'),
+                             (rules.INTENT_FULL_RETURN, '06')):
+            decision = self.check('credit_note', 'M8', intent=intent, granted=True, attested_not_granted=False)
+            self.assertEqual(decision.note_reason_code, code)
+
+    def test_the_blocks(self):
+        cases = [
+            ({'intent': 'inventada'}, 'unknown_intent'),
+            ({'state': 'voided'}, 'already_voided'),
+            ({'state': 'void_in_progress'}, 'void_in_progress'),
+            ({'state': 'submission_uncertain'}, 'state_uncertain'),
+            ({'state': 'summary_uncertain'}, 'state_uncertain'),
+            ({'state': 'rejected'}, 'rejected_needs_nothing'),
+            ({'document_type': '03', 'series': 'B001', 'state': 'reported_by_summary'}, 'boleta_pending'),
+            ({'document_type': '07', 'series': 'BC01'}, 'boleta_pending'),
+            ({'state': 'signed_not_sent'}, 'not_sent_yet'),
+            ({'state': 'submission_error'}, 'not_sent_yet'),
+            ({'intent': rules.INTENT_CREDIT_TERMS}, 'credit_terms_not_applicable'),
+            ({'intent': rules.INTENT_PARTIAL_RETURN}, 'partial_credit_note_pending'),
+            ({'intent': rules.INTENT_WRONG_DESCRIPTION}, 'partial_credit_note_pending'),
+            ({'live_credit_note': 'FC01-1'}, 'already_credited'),
+            ({'live_credit_note': 'FC01-1', 'live_credit_note_unsigned': True}, 'credit_note_pending_signature'),
+            ({'granted': True, 'attested_not_granted': False, 'global_discount': True},
+             'nc_global_discount_pending'),
+            ({'document_type': '07', 'series': 'FC01', 'granted': True}, 'note_reversal_needs_accountant'),
+            ({'document_type': '08', 'series': 'FD01', 'intent': rules.INTENT_FULL_RETURN},
+             'note_reversal_needs_accountant'),
+        ]
+        for changes, code in cases:
+            with self.subTest(code=code, **{k: str(v) for k, v in changes.items()}):
+                self.check('blocked', code, **changes)
+
+    def test_an_undelivered_f_note_in_time_is_voided(self):
+        self.check('ra', 'M12', document_type='07', series='FC01')
+
+    def test_a_debit_note_never_annuls_and_a_void_wins_over_a_credit_note(self):
+        # A void, when possible, is preferred to a note: the numbering disappears and nothing is left to deliver.
+        self.assertEqual(rules.decide(BASE).mechanism, 'ra')
+        self.assertEqual(rules.decide(replace(BASE, intent=rules.INTENT_FULL_RETURN)).mechanism, 'ra')
+
+
+class StatusTableTest(SimpleTestCase):
+    def test_every_artifact_status_has_a_request_status(self):
+        from store import fiscal_annulment_services as engine
+        from store.models import FiscalDocumentStatus, FiscalVoidStatus
+
+        self.assertEqual(set(engine.STATUS_FROM_VOID), set(FiscalVoidStatus.values))
+        self.assertEqual(set(engine.STATUS_FROM_NOTE), set(FiscalDocumentStatus.values))
+
+    def test_only_an_accepted_request_reads_as_annulled(self):
+        from store.models import FiscalAnnulmentStatus
+
+        labels = dict(FiscalAnnulmentStatus.choices)
+        for value, label in labels.items():
+            if value != FiscalAnnulmentStatus.ACCEPTED:
+                self.assertNotIn('anulad', label.lower())
+
+
+class CapabilityTest(SimpleTestCase):
+    def test_it_is_an_explicit_grant_no_preset_holds(self):
+        from store.capabilities import DEFAULT_ADMIN_CAPABILITY_CODES, EXPLICIT_GRANT_CODES, MASTER_GRANT_ONLY_CODES
+        from store.company_provisioning import PRESET_ROLES
+
+        self.assertIn('sales.fiscal.annul', EXPLICIT_GRANT_CODES)
+        self.assertNotIn('sales.fiscal.annul', DEFAULT_ADMIN_CAPABILITY_CODES)
+        self.assertNotIn('sales.fiscal.annul', MASTER_GRANT_ONLY_CODES, 'quien la tiene puede delegarla')
+        for _name, slug, _description, codes in PRESET_ROLES:
+            self.assertNotIn('sales.fiscal.annul', codes, slug)
+
+
+class MigrationTest(SimpleTestCase):
+    NODE = '0205_fiscal_annulment_request'
+
+    def module(self):
+        return import_module(f'store.migrations.{self.NODE}')
+
+    def test_one_leaf_and_the_chain_guards_in_order(self):
+        from django.db.migrations.loader import MigrationLoader
+
+        leaves = MigrationLoader(None, ignore_no_migrations=True).graph.leaf_nodes('store')
+        self.assertEqual(len(leaves), 1, leaves)
+        names = [getattr(op.reverse_code, '__name__', '') for op in self.module().Migration.operations[-7:]]
+        self.assertEqual(names, ['refuse_reverse_with_annulments', 'refuse_reverse_with_copies',
+                                 'refuse_reverse_with_reviews', 'refuse_reverse_with_discarded_cdrs',
+                                 'refuse_reverse_with_fiscal_credentials', 'refuse_reverse_with_trade_in_tickets',
+                                 'refuse_reverse_with_quote_tickets'])
+
+    def test_the_reverse_refuses_while_a_request_exists(self):
+        model = mock.Mock()
+        model.objects.count.return_value = 1
+        apps = mock.Mock()
+        apps.get_model.return_value = model
+        with self.assertRaises(RuntimeError) as caught:
+            self.module().refuse_reverse_with_annulments(apps, None)
+        self.assertIn('0205', str(caught.exception))
+        model.objects.count.return_value = 0
+        self.assertIsNone(self.module().refuse_reverse_with_annulments(apps, None))
+
+    def test_a_fresh_install_administrador_loses_the_code_and_a_used_database_keeps_it(self):
+        role = mock.Mock(capabilities=['sales.fiscal.annul', 'sales.fiscal.view'])
+        roles, memberships = mock.Mock(), mock.Mock()
+        roles.objects.filter.return_value.iterator.return_value = [role]
+        apps = mock.Mock()
+        apps.get_model.side_effect = lambda app, name: {'CompanyRole': roles, 'Membership': memberships}[name]
+        memberships.objects.exists.return_value = True
+        self.module().strip(apps, None)
+        role.save.assert_not_called()
+        memberships.objects.exists.return_value = False
+        self.module().strip(apps, None)
+        self.assertEqual(role.capabilities, ['sales.fiscal.view'])
+
+
+class _TicketProvider:
+    """sendSummary gives a ticket; getStatus answers for whatever RA the database holds."""
+
+    def __init__(self, *, outcome=ProviderOutcome.ACCEPTED, code='0'):
+        self.outcome, self.code = outcome, code
+        self.sent = 0
+
+    def send_summary(self, *, filename, zip_bytes):
+        self.sent += 1
+        return SummarySubmissionResult(outcome=SummaryOutcome.TICKET, ticket='1700000000099')
+
+    def get_ticket_status(self, *, ticket):
+        void = FiscalVoidCommunication.objects.get(ticket=ticket)
+        return _ticket_result(ref_id=void.identifier, outcome=self.outcome, response_code=self.code)
+
+
+@override_settings(FISCAL_ENABLED=True, FISCAL_SOL_RUC='20100066603',
+                   FISCAL_SOL_USER='MODDATOS', FISCAL_SOL_PASSWORD='moddatos')
+class AnnulmentApiTest(Fiscal5aNoteBase):
+    def setUp(self):
+        super().setUp()
+        self.annuller, _ = _p2d_member(self.company, 'annul_ok',
+                                       ['company.view', 'sales.fiscal.view', 'sales.fiscal.issue',
+                                        'sales.fiscal.annul'])
+        self.issuer, _ = _p2d_member(self.company, 'annul_issuer_only',
+                                     ['company.view', 'sales.fiscal.view', 'sales.fiscal.issue'])
+        self.viewer, _ = _p2d_member(self.company, 'annul_viewer', ['company.view', 'sales.fiscal.view'])
+
+    def api(self, user):
+        api = APIClient()
+        api.force_authenticate(user=user)
+        return api
+
+    def call(self, method, path, body=None, *, user=None, provider=None):
+        target = 'store.fiscal_annulment_views.resolve_provider'
+        with override_settings(FISCAL_CERT_PEM=self._cert.decode(), FISCAL_KEY_PEM=self._key.decode()), \
+                mock.patch(target, return_value=provider or _FakeProvider(_accepted())):
+            client = self.api(user or self.annuller)
+            url = f'/api/admin/fiscal-annulments/{path}'
+            return client.get(url) if method == 'get' else client.post(url, body or {}, format='json')
+
+    def delivered_invoice(self):
+        from store.fiscal_void_services import record_grant
+        invoice = self._accepted_invoice()
+        record_grant(invoice, actor=None, method='pos_print')
+        invoice.refresh_from_db()
+        return invoice
+
+    def undelivered_invoice(self):
+        from store.fiscal_void_services import attest_not_granted
+        invoice = self._accepted_invoice()
+        attest_not_granted(invoice, actor=self.annuller, reason='NUNCA SE ENTREGÓ AL ADQUIRENTE')
+        invoice.refresh_from_db()
+        return invoice
+
+    def body(self, document, **extra):
+        return {'document_id': document.pk, 'intent': rules.INTENT_ANNUL, 'reason': 'VENTA NO REALIZADA',
+                'request_key': 'req-1', 'confirm': document.document_id, **extra}
+
+    # -- preview ---------------------------------------------------------------------------------
+
+    def test_the_preview_decides_and_writes_nothing(self):
+        invoice = self.delivered_invoice()
+        res = self.call('post', 'preview/', {'document_id': invoice.pk, 'intent': rules.INTENT_ANNUL},
+                        user=self.viewer)
+        self.assertEqual(res.status_code, 200, res.content)
+        self.assertEqual((res.data['mechanism'], res.data['rule'], res.data['note_reason_code']),
+                         ('credit_note', 'M8', '01'))
+        self.assertIn('entregado', res.data['detail'])
+        self.assertEqual(res.data['confirm_with'], invoice.document_id)
+        self.assertIn('refund', [c['code'] for c in res.data['consequences']])
+        self.assertIn('No devuelve dinero.', res.data['never'])
+        self.assertFalse(FiscalAnnulmentRequest.objects.exists())
+        self.assertFalse(FiscalDocument.objects.filter(document_type=FiscalDocumentType.CREDIT_NOTE).exists())
+
+    def test_an_undelivered_invoice_previews_a_void(self):
+        invoice = self.undelivered_invoice()
+        res = self.call('post', 'preview/', {'document_id': invoice.pk, 'intent': rules.INTENT_ANNUL})
+        self.assertEqual((res.data['mechanism'], res.data['rule']), ('ra', 'M7'))
+
+    # -- permissions and scope -------------------------------------------------------------------
+
+    def test_issuing_is_not_annulling(self):
+        invoice = self.delivered_invoice()
+        self.assertEqual(self.call('post', '', self.body(invoice), user=self.issuer).status_code, 403)
+        self.assertFalse(FiscalAnnulmentRequest.objects.exists())
+
+    def test_another_company_sees_nothing(self):
+        invoice = self.delivered_invoice()
+        other = _p3_company('annul-otra', 'Otra', tax_id='20999999999', legal_name='OTRA SAC')
+        outsider, _ = _p2d_member(other, 'annul_outsider',
+                                  ['company.view', 'sales.fiscal.view', 'sales.fiscal.issue', 'sales.fiscal.annul'])
+        self.assertEqual(self.call('post', '', self.body(invoice), user=outsider).status_code, 404)
+        self.assertEqual(self.call('post', 'preview/', {'document_id': invoice.pk, 'intent': rules.INTENT_ANNUL},
+                                   user=outsider).status_code, 404)
+        created = self.call('post', '', self.body(invoice))
+        self.assertEqual(self.call('get', f'{created.data["id"]}/', user=outsider).status_code, 404)
+        self.assertEqual(self.call('get', '', user=outsider).data['results'], [])
+
+    # -- confirmation ----------------------------------------------------------------------------
+
+    def test_confirmation_and_reason_are_required(self):
+        invoice = self.delivered_invoice()
+        self.assertEqual(self.call('post', '', self.body(invoice, confirm='F001-999')).status_code, 400)
+        self.assertEqual(self.call('post', '', self.body(invoice, reason='')).status_code, 400)
+        self.assertEqual(self.call('post', '', self.body(invoice, request_key='')).status_code, 400)
+        self.assertFalse(FiscalAnnulmentRequest.objects.exists())
+
+    # -- credit note -----------------------------------------------------------------------------
+
+    def test_a_delivered_invoice_is_annulled_by_a_credit_note_and_nothing_commercial_moves(self):
+        invoice = self.delivered_invoice()
+        order = Order.objects.get(pk=invoice.order_id)
+        movements = StockMovement.objects.count()
+
+        res = self.call('post', '', self.body(invoice))
+        self.assertEqual(res.status_code, 201, res.content)
+        self.assertEqual((res.data['mechanism'], res.data['status'], res.data['note_reason_code']),
+                         ('credit_note', 'aceptada', '01'))
+        self.assertTrue(res.data['is_annulled'])
+        note = FiscalDocument.objects.get(pk=res.data['artifact']['id'])
+        self.assertEqual((note.original_document_id, note.note_reason_code, note.status),
+                         (invoice.pk, '01', FiscalDocumentStatus.ACCEPTED))
+        self.assertEqual(note.note_request_key, f'annul-{res.data["id"]}')
+
+        req = FiscalAnnulmentRequest.objects.get(pk=res.data['id'])
+        self.assertEqual(req.decision_inputs['granted'], True)
+        self.assertEqual(req.decision_inputs['matrix_version'], rules.MATRIX_VERSION)
+        self.assertEqual([e.to_status for e in req.events.all()], ['solicitada', 'lista_para_envio', 'aceptada'])
+        audit = AdminAuditLog.objects.get(action='fiscal_annulment_requested')
+        self.assertEqual(audit.company, self.company)
+
+        self.assertEqual(Order.objects.get(pk=order.pk).status, order.status)
+        self.assertFalse(OrderRefund.objects.exists())
+        self.assertEqual(StockMovement.objects.count(), movements)
+
+    def test_the_same_key_is_idempotent_and_another_intent_conflicts(self):
+        invoice = self.delivered_invoice()
+        first = self.call('post', '', self.body(invoice))
+        again = self.call('post', '', self.body(invoice))
+        self.assertEqual((first.status_code, again.status_code), (201, 200))
+        self.assertEqual(first.data['id'], again.data['id'])
+        self.assertEqual(FiscalDocument.objects.filter(document_type=FiscalDocumentType.CREDIT_NOTE).count(), 1)
+        other = self.call('post', '', self.body(invoice, intent=rules.INTENT_FULL_RETURN))
+        self.assertEqual(other.status_code, 409)
+
+    def test_no_double_annulment(self):
+        invoice = self.delivered_invoice()
+        self.call('post', '', self.body(invoice))
+        second = self.call('post', '', self.body(invoice, request_key='req-2'))
+        self.assertEqual(second.status_code, 201)
+        self.assertEqual((second.data['mechanism'], second.data['blocker_code'], second.data['status']),
+                         ('blocked', 'already_credited', 'requiere_intervencion'))
+        self.assertEqual(FiscalDocument.objects.filter(document_type=FiscalDocumentType.CREDIT_NOTE).count(), 1)
+
+    def test_a_transport_error_is_resent_the_same_note_and_never_a_second(self):
+        invoice = self.delivered_invoice()
+        down = _FakeProvider(ProviderResult(outcome=ProviderOutcome.TRANSPORT_ERROR, safe_message='timeout'))
+        res = self.call('post', '', self.body(invoice), provider=down)
+        self.assertEqual(res.data['status'], 'lista_para_envio')
+        checked = self.call('post', f'{res.data["id"]}/check/')
+        self.assertEqual(checked.status_code, 200, checked.content)
+        self.assertEqual(checked.data['status'], 'aceptada')
+        self.assertEqual(FiscalDocument.objects.filter(document_type=FiscalDocumentType.CREDIT_NOTE).count(), 1)
+
+    def test_an_open_request_refuses_a_second_one(self):
+        invoice = self.undelivered_invoice()
+        first = self.call('post', '', self.body(invoice), provider=_TicketProvider())
+        self.assertEqual(first.data['status'], 'pendiente_respuesta')
+        second = self.call('post', '', self.body(invoice, request_key='req-2'), provider=_TicketProvider())
+        self.assertEqual(second.status_code, 409)
+        self.assertEqual(second.data['existing_id'], first.data['id'])
+
+    # -- void (RA) -------------------------------------------------------------------------------
+
+    def test_an_undelivered_invoice_is_voided_by_ra_and_confirmed_by_its_ticket(self):
+        invoice = self.undelivered_invoice()
+        res = self.call('post', '', self.body(invoice), provider=_TicketProvider())
+        self.assertEqual(res.status_code, 201, res.content)
+        self.assertEqual((res.data['mechanism'], res.data['status']), ('ra', 'pendiente_respuesta'))
+        self.assertFalse(res.data['is_annulled'], 'un ticket no es una aceptación')
+        checked = self.call('post', f'{res.data["id"]}/check/', provider=_TicketProvider())
+        self.assertEqual(checked.data['status'], 'aceptada')
+        self.assertTrue(checked.data['is_annulled'])
+        from store.fiscal_void_services import is_voided
+        self.assertTrue(is_voided(invoice))
+
+    def test_a_rejected_void_closes_the_request_and_frees_the_document(self):
+        invoice = self.undelivered_invoice()
+        res = self.call('post', '', self.body(invoice), provider=_TicketProvider())
+        rejected = self.call('post', f'{res.data["id"]}/check/',
+                             provider=_TicketProvider(outcome=ProviderOutcome.REJECTED, code='2957'))
+        self.assertEqual((rejected.data['status'], rejected.data['sunat_code']), ('rechazada', '2957'))
+        preview = self.call('post', 'preview/', {'document_id': invoice.pk, 'intent': rules.INTENT_ANNUL})
+        self.assertNotEqual(preview.data['blocker_code'], 'void_in_progress')
+
+    def test_a_delivery_after_the_preview_never_switches_the_mechanism_silently(self):
+        from store.fiscal_void_services import record_grant
+        invoice = self.undelivered_invoice()
+        with mock.patch('store.fiscal_annulment_services.rules.decide',
+                        return_value=rules.Decision('ra', 'M7')):
+            FiscalDocument.objects.filter(pk=invoice.pk).update(not_granted_at=None, not_granted_reason='')
+            record_grant(FiscalDocument.objects.get(pk=invoice.pk), actor=None, method='pos_print')
+            res = self.call('post', '', self.body(invoice), provider=_TicketProvider())
+        self.assertEqual(res.status_code, 201, res.content)
+        self.assertEqual((res.data['mechanism'], res.data['status']), ('ra', 'requiere_intervencion'))
+        self.assertIn('OTORGADO', res.data['blocker_detail'])
+        self.assertFalse(FiscalVoidCommunication.objects.exists())
+        self.assertFalse(FiscalDocument.objects.filter(document_type=FiscalDocumentType.CREDIT_NOTE).exists())
+
+    # -- blocked ---------------------------------------------------------------------------------
+
+    def test_a_boleta_is_blocked_with_its_reason_and_nothing_is_emitted(self):
+        from store.models import OrderItem
+        FiscalSeries.objects.create(company=self.company, document_type=FiscalDocumentType.RECEIPT, series='B001')
+        order = Order.objects.create(
+            company=self.company, customer_name='Rosa Quispe', document_type='dni', document_number='45678912',
+            receipt_type='boleta', total=Decimal('118.00'), discount_amount=Decimal('0.00'),
+            subtotal_amount=Decimal('118.00'), taxable_amount=Decimal('100.00'), tax_amount=Decimal('18.00'),
+            tax_rate=Decimal('0.18'), tax_treatment='taxed', currency='PEN', status=Order.Status.PAID, paid=True,
+            paid_at=timezone.now(), fulfillment_branch=self.company.default_inventory_branch)
+        OrderItem.objects.create(order=order, product=self.product, quantity=1, price=Decimal('118.00'))
+        from store.fiscal.testing import self_signed_pem
+        from store.fiscal_services import get_or_create_fiscal_document, sign_fiscal_document
+        boleta, _ = get_or_create_fiscal_document(order, expected_environment='beta')
+        key, cert = self_signed_pem('20100066603')
+        boleta = sign_fiscal_document(boleta, key_pem=key, cert_pem=cert)
+        self._key, self._cert = key, cert
+        res = self.call('post', '', self.body(boleta))
+        self.assertEqual(res.status_code, 201, res.content)
+        self.assertEqual((res.data['mechanism'], res.data['status'], res.data['blocker_code']),
+                         ('blocked', 'requiere_intervencion', 'boleta_pending'))
+        self.assertEqual(FiscalAnnulmentEvent.objects.filter(request_id=res.data['id']).count(), 1)
+
+    # -- list ------------------------------------------------------------------------------------
+
+    def test_the_list_filters_and_searches(self):
+        invoice = self.delivered_invoice()
+        created = self.call('post', '', self.body(invoice))
+        rows = self.call('get', '?status=aceptada', user=self.viewer).data['results']
+        self.assertEqual([r['id'] for r in rows], [created.data['id']])
+        self.assertEqual(self.call('get', f'?q={invoice.document_id}', user=self.viewer).data['results'][0]['id'],
+                         created.data['id'])
+        self.assertEqual(self.call('get', '?mechanism=ra', user=self.viewer).data['results'], [])
+        detail = self.call('get', f'{created.data["id"]}/', user=self.viewer)
+        self.assertEqual(len(detail.data['events']), 3)
+
+    def test_events_are_append_only(self):
+        invoice = self.delivered_invoice()
+        created = self.call('post', '', self.body(invoice))
+        event = FiscalAnnulmentEvent.objects.filter(request_id=created.data['id']).first()
+        with self.assertRaises(ValueError):
+            event.save()
+        with self.assertRaises(ValueError):
+            event.delete()
+        with self.assertRaises(ValueError):
+            FiscalAnnulmentEvent.objects.filter(pk=event.pk).update(to_status='x')
+

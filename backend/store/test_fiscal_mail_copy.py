@@ -677,7 +677,10 @@ class MigrationTest(SimpleTestCase):
         from django.db.migrations.loader import MigrationLoader
 
         loader = MigrationLoader(None, ignore_no_migrations=True)
-        self.assertEqual(loader.graph.leaf_nodes('store'), [('store', self.NODE)])
+        # One leaf, and this node under it (later nodes depend on it).
+        leaves = loader.graph.leaf_nodes('store')
+        self.assertEqual(len(leaves), 1, leaves)
+        self.assertIn(('store', self.NODE), loader.graph.forwards_plan(leaves[0]))
         module = import_module(f'store.migrations.{self.NODE}')
         names = [getattr(op.reverse_code, '__name__', '') for op in module.Migration.operations[-6:]]
         self.assertEqual(names, ['refuse_reverse_with_copies', 'refuse_reverse_with_reviews',
