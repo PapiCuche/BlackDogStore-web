@@ -225,7 +225,7 @@ export const INTERNAL_MODULES: InternalModule[] = [
   {
     // NAV-SALES-01: the paid sales with no electronic receipt recorded (NOTE-NOT-SUBSTITUTE), the orders list
     // filtered. The receipts themselves are issued and reprinted from each order; there is no list of them yet
-    // (`sales.invoicing`, partial).
+    // (`sales.invoicing` has only its annulments screen).
     id: "sales.receipts_pending",
     group: "sales",
     label: "Ventas sin comprobante",
@@ -337,13 +337,16 @@ export const INTERNAL_MODULES: InternalModule[] = [
   },
   { id: "sales.receivables", group: "sales", label: "Cuentas por cobrar", description: "Saldos pendientes de cobro.", status: "pending" },
   {
-    // Partial and without `href`: there is no screen of its own. The electronic
-    // receipt is issued and followed from the order (and the till); the daily
-    // summary and the void communications have no screen yet.
+    // FISCAL-ANNUL-01 · PR-3: its first screen is «Anulaciones y ajustes SUNAT» (docs/adr-fiscal-anulaciones-ajustes.md
+    // §9), drawn in the sidebar as Ventas › Facturación. Still partial: the receipt is issued and followed from the
+    // order (and the till), and the daily summary has no screen yet. `sales.fiscal.view` opens it, as the server's
+    // list does; asking for an annulment needs `sales.fiscal.annul` on top, checked inside the screen.
     id: "sales.invoicing",
     group: "sales",
     label: "Facturación electrónica",
-    description: "Boletas y facturas se emiten y consultan desde el pedido. El Resumen Diario y las comunicaciones de baja todavía no tienen pantalla.",
+    description: "Anulaciones y ajustes SUNAT de comprobantes ya emitidos. Boletas y facturas se emiten desde el pedido; el Resumen Diario todavía no tiene pantalla.",
+    href: "/admin/sales/fiscal-adjustments",
+    requiredCapabilities: ["sales.fiscal.view"],
     status: "partial",
   },
 
@@ -1112,6 +1115,12 @@ const SIDEBAR_DESTINATIONS: Partial<Record<ModuleGroupId, Destination[]>> = {
       id: "nav.sales.documents",
       label: "Documentos",
       members: [m("sales.notes"), m("sales.receipts_pending")],
+    },
+    // FISCAL-ANNUL-01 · PR-3 — the electronic documents' own place. Its first screen: «Anulaciones y ajustes SUNAT».
+    {
+      id: "nav.sales.invoicing",
+      label: "Facturación",
+      members: [m("sales.invoicing", "Anulaciones y ajustes SUNAT")],
     },
     { id: "nav.sales.promotions", label: "Promociones", members: [m("sales.promotions")] },
     { id: "nav.sales.commissions", label: "Comisiones", members: [m("sales.commissions")] },
