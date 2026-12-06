@@ -31,7 +31,7 @@ from .fiscal_config import FiscalConfigError, resolve_consult_provider, resolve_
 from .fiscal_services import FiscalError
 from .fiscal_views import (
     CAP_FISCAL_VIEW, _NO_LEGACY_BRIDGE, _fiscal_document, config_refusal, issuing_credentials,
-    provider_or_refusal,
+    may_attest_not_granted, provider_or_refusal,
 )
 from .inventory_views import _company_context
 from .fiscal_void_services import FiscalVoidInProgress
@@ -137,10 +137,20 @@ def _poll(request, req):
     return engine.poll(req, provider, actor=request.user, request=request), None
 
 
-def _answer(req, *, code=status.HTTP_200_OK):
+def _for_caller(request, data: dict, document) -> dict:
+    """The caller's own hint on a payload: whether `not-granted/` would accept them (review of #512)."""
+    can_attest = may_attest_not_granted(request.user, document)
+    if 'actions' in data:
+        data['actions'] = {**data['actions'], 'can_attest': can_attest}
+    else:
+        data['can_attest'] = can_attest
+    return data
+
+
+def _answer(request, req, *, code=status.HTTP_200_OK):
     req = FiscalAnnulmentRequest.objects.select_related('document', 'void_communication', 'credit_note').get(
         pk=req.pk)
-    return Response(engine.payload(req), status=code)
+    return Response(_for_caller(request, engine.payload(req), req.document), status=code)
 
 
 class AdminFiscalAnnulmentPreviewView(APIView):
@@ -155,7 +165,7 @@ class AdminFiscalAnnulmentPreviewView(APIView):
         if intent not in INTENTS:
             return Response({'detail': 'Indique qué pasó con la venta.', 'intents': INTENTS},
                             status=status.HTTP_400_BAD_REQUEST)
-        return Response(engine.preview(document, intent=intent))
+        return Response(_for_caller(request, engine.preview(document, intent=intent), document))
 
 
 class AdminFiscalAnnulmentListView(APIView):
@@ -202,7 +212,17 @@ class AdminFiscalAnnulmentListView(APIView):
             if query.isdigit():
                 match |= Q(document__order_id=int(query))
             rows = rows.filter(match)
-        return Response({'results': [engine.payload(r) for r in rows[:100]]})
+        # The attestation hint depends only on the caller and the environment: asked once per environment.
+        hints: dict = {}
+
+        def row(req):
+            data = engine.payload(req)
+            if req.environment not in hints:
+                hints[req.environment] = may_attest_not_granted(request.user, req.document)
+            data['actions'] = {**data['actions'], 'can_attest': hints[req.environment]}
+            return data
+
+        return Response({'results': [row(r) for r in rows[:100]]})
 
     def post(self, request):
         document, error = _document_from_body(request, CAP_FISCAL_ANNUL)
@@ -213,7 +233,13 @@ class AdminFiscalAnnulmentListView(APIView):
             req, created = engine.create_request(
                 document, intent=str(body.get('intent', '')).strip(), reason=body.get('reason', ''),
                 request_key=body.get('request_key', ''), confirm=body.get('confirm', ''),
+                expected=body.get('expected'),
                 actor=request.user, request=request)
+        except engine.DecisionChanged as exc:
+            # Nothing was created: the person sees the fresh decision and confirms again (review of #512).
+            return Response({'detail': str(exc), 'code': 'decision_changed',
+                             'preview': _for_caller(request, exc.preview, document)},
+                            status=status.HTTP_409_CONFLICT)
         except engine.AnnulmentConflict as exc:
             data = {'detail': str(exc), 'code': 'annulment_conflict'}
             if exc.existing is not None:
@@ -222,9 +248,9 @@ class AdminFiscalAnnulmentListView(APIView):
         except FiscalError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         if not created:
-            return _answer(req)
+            return _answer(request, req)
         if req.mechanism == 'blocked':
-            return _answer(req, code=status.HTTP_201_CREATED)
+            return _answer(request, req, code=status.HTTP_201_CREATED)
 
         try:
             req, refused = _advance(request, req)
@@ -232,12 +258,13 @@ class AdminFiscalAnnulmentListView(APIView):
             return config_refusal(request, req.company, exc, endpoint=ENDPOINT,
                                   target_type='fiscal_annulment_request', target_id=req.pk)
         except (FiscalError, FiscalVoidInProgress) as exc:
-            data = engine.payload(FiscalAnnulmentRequest.objects.get(pk=req.pk))
+            fresh = FiscalAnnulmentRequest.objects.get(pk=req.pk)
+            data = _for_caller(request, engine.payload(fresh), fresh.document)
             data['detail'] = str(exc)
             return Response(data, status=status.HTTP_201_CREATED)
         if refused is not None:
             return refused
-        return _answer(req, code=status.HTTP_201_CREATED)
+        return _answer(request, req, code=status.HTTP_201_CREATED)
 
 
 class AdminFiscalAnnulmentDetailView(APIView):
@@ -248,7 +275,7 @@ class AdminFiscalAnnulmentDetailView(APIView):
         req, error = _scoped(request, pk, CAP_FISCAL_VIEW)
         if error:
             return error
-        return _answer(req)
+        return _answer(request, req)
 
 
 class AdminFiscalAnnulmentWithdrawView(APIView):
@@ -271,7 +298,7 @@ class AdminFiscalAnnulmentWithdrawView(APIView):
             return Response({'detail': str(exc), 'code': 'annulment_conflict'}, status=status.HTTP_409_CONFLICT)
         except FiscalError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        return _answer(req)
+        return _answer(request, req)
 
 
 class AdminFiscalAnnulmentCheckView(APIView):
@@ -293,5 +320,5 @@ class AdminFiscalAnnulmentCheckView(APIView):
             return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
         if refused is not None:
             return refused
-        return _answer(req)
+        return _answer(request, req)
 

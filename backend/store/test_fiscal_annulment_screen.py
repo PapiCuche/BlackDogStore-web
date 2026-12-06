@@ -12,13 +12,17 @@ from django.test import SimpleTestCase, override_settings
 from django.utils import timezone
 
 from store import fiscal_annulment_rules as rules
-from store.models import FiscalAnnulmentRequest
+from store.models import FiscalAnnulmentRequest, FiscalDocument, FiscalDocumentType, FiscalVoidCommunication
 from store.test_fiscal_annulment_engine import BASE, TODAY, _AnnulmentApiBase, _Down, _TicketProvider
 
 
 @override_settings(FISCAL_ENABLED=True, FISCAL_SOL_RUC='20100066603',
                    FISCAL_SOL_USER='MODDATOS', FISCAL_SOL_PASSWORD='moddatos')
 class AnnulmentScreenPayloadTest(_AnnulmentApiBase):
+    @staticmethod
+    def flags(res):
+        return {k: res.data['actions'][k] for k in ('can_check', 'can_withdraw')}
+
     def test_the_payload_carries_the_original_document_and_the_artifact(self):
         invoice = self.delivered_invoice()
         res = self.call('post', '', self.body(invoice))
@@ -45,14 +49,14 @@ class AnnulmentScreenPayloadTest(_AnnulmentApiBase):
         invoice = self.delivered_invoice()
         res = self.call('post', '', self.body(invoice))
         self.assertEqual(res.data['status'], 'aceptada')
-        self.assertEqual(res.data['actions'], {'can_check': False, 'can_withdraw': False})
+        self.assertEqual(self.flags(res), {'can_check': False, 'can_withdraw': False})
 
     def test_a_void_never_sent_can_be_checked_and_withdrawn(self):
         invoice = self.undelivered_invoice()
         _Down.calls = 0
         res = self.call('post', '', self.body(invoice), provider=_Down())
         self.assertEqual(res.data['status'], 'lista_para_envio', res.data)
-        self.assertEqual(res.data['actions'], {'can_check': True, 'can_withdraw': True})
+        self.assertEqual(self.flags(res), {'can_check': True, 'can_withdraw': True})
         self.assertEqual(res.data['artifact']['type'], 'ra')
         self.assertTrue(res.data['artifact']['status_label'])
 
@@ -60,19 +64,38 @@ class AnnulmentScreenPayloadTest(_AnnulmentApiBase):
         invoice = self.undelivered_invoice()
         res = self.call('post', '', self.body(invoice), provider=_TicketProvider())
         self.assertEqual(res.data['status'], 'pendiente_respuesta')
-        self.assertEqual(res.data['actions'], {'can_check': True, 'can_withdraw': False})
+        self.assertEqual(self.flags(res), {'can_check': True, 'can_withdraw': False})
         # The flag says what the endpoint does.
         self.assertEqual(self.call('post', f'{res.data["id"]}/withdraw/', {'reason': 'YA NO'}).status_code, 409)
 
-    def test_a_blocked_request_is_not_checked_but_may_be_withdrawn(self):
+    def test_a_blocked_request_is_closed_nothing_to_check_or_withdraw(self):
         invoice = self.delivered_invoice()
         self.call('post', '', self.body(invoice))
         blocked = self.call('post', '', self.body(invoice, request_key='req-2'))
-        self.assertEqual(blocked.data['mechanism'], 'blocked')
-        self.assertEqual(blocked.data['actions'], {'can_check': False, 'can_withdraw': True})
-        withdrawn = self.call('post', f'{blocked.data["id"]}/withdraw/', {'reason': 'REVISADO CON EL CONTADOR'})
+        self.assertEqual((blocked.data['mechanism'], blocked.data['status']), ('blocked', 'requiere_intervencion'))
+        self.assertEqual(self.flags(blocked), {'can_check': False, 'can_withdraw': False})
+        refused = self.call('post', f'{blocked.data["id"]}/withdraw/', {'reason': 'REVISADO CON EL CONTADOR'})
+        self.assertEqual(refused.status_code, 409)
+        self.assertEqual(FiscalAnnulmentRequest.objects.get(pk=blocked.data['id']).status, 'requiere_intervencion')
+
+    def test_a_stop_without_an_artifact_is_closed_too(self):
+        invoice = self.undelivered_invoice()
+        _Down.calls = 0
+        res = self.call('post', '', self.body(invoice), provider=_Down())
+        req = FiscalAnnulmentRequest.objects.get(pk=res.data['id'])
+        FiscalAnnulmentRequest.objects.filter(pk=req.pk).update(void_communication=None, status='requiere_intervencion',
+                                                               intervention_code='credentials_refused')
+        detail = self.call('get', f'{req.pk}/')
+        self.assertFalse(detail.data['actions']['can_withdraw'])
+        self.assertEqual(self.call('post', f'{req.pk}/withdraw/', {'reason': 'YA NO'}).status_code, 409)
+
+    def test_a_withdrawn_request_offers_nothing(self):
+        invoice = self.undelivered_invoice()
+        _Down.calls = 0
+        res = self.call('post', '', self.body(invoice), provider=_Down())
+        withdrawn = self.call('post', f'{res.data["id"]}/withdraw/', {'reason': 'REVISADO CON EL CONTADOR'})
         self.assertEqual(withdrawn.status_code, 200, withdrawn.content)
-        self.assertEqual(withdrawn.data['actions'], {'can_check': False, 'can_withdraw': False})
+        self.assertEqual(self.flags(withdrawn), {'can_check': False, 'can_withdraw': False})
 
     def test_the_list_and_the_detail_carry_the_same_payload(self):
         invoice = self.delivered_invoice()
@@ -147,3 +170,112 @@ class PreviewVoidIfAttestedTest(_AnnulmentApiBase):
                                                {'reason': 'NO SE ENTREGÓ'}, format='json')
         self.assertEqual(refused.status_code, 400)
         self.assertIn('OTORGADO', refused.data['detail'])
+
+
+@override_settings(FISCAL_ENABLED=True, FISCAL_SOL_RUC='20100066603',
+                   FISCAL_SOL_USER='MODDATOS', FISCAL_SOL_PASSWORD='moddatos')
+class DecisionChangedTest(_AnnulmentApiBase):
+    """
+    Review of #512 (HIGH): the confirmation carries what the person SAW (mechanism, rule, matrix version). The server
+    decides again under the document's lock; if the fresh decision differs, 409 `decision_changed` with the new
+    preview, and nothing is created, numbered or sent.
+    """
+
+    def raw_body(self, document, preview, **extra):
+        body = {'document_id': document.pk, 'intent': rules.INTENT_ANNUL, 'reason': 'VENTA NO REALIZADA',
+                'request_key': 'req-1', 'confirm': document.document_id,
+                'expected': {'mechanism': preview['mechanism'], 'rule': preview['rule'],
+                             'matrix_version': preview['matrix_version']}}
+        body.update(extra)
+        return body
+
+    def preview(self, document):
+        res = self.call('post', 'preview/', {'document_id': document.pk, 'intent': rules.INTENT_ANNUL})
+        self.assertEqual(res.status_code, 200, res.content)
+        return res.data
+
+    def assert_nothing_emitted(self):
+        self.assertFalse(FiscalAnnulmentRequest.objects.exists())
+        self.assertFalse(FiscalVoidCommunication.objects.exists())
+        self.assertFalse(FiscalDocument.objects.filter(document_type=FiscalDocumentType.CREDIT_NOTE).exists())
+
+    def test_the_deadline_passed_between_preview_and_confirmation(self):
+        invoice = self.undelivered_invoice()
+        seen = self.preview(invoice)
+        self.assertEqual((seen['mechanism'], seen['rule']), ('ra', 'M7'))
+        old = timezone.now() - timedelta(days=10)
+        FiscalDocument.objects.filter(pk=invoice.pk).update(issued_at=old, cdr_accepted_at=old)
+        res = self.call('post', '', self.raw_body(invoice, seen), provider=_TicketProvider())
+        self.assertEqual(res.status_code, 409, res.content)
+        self.assertEqual(res.data['code'], 'decision_changed')
+        self.assertEqual((res.data['preview']['mechanism'], res.data['preview']['rule']), ('credit_note', 'M8'))
+        self.assert_nothing_emitted()
+
+    def test_an_attestation_recorded_between_preview_and_confirmation(self):
+        invoice = self._accepted_invoice()
+        seen = self.preview(invoice)
+        self.assertEqual(seen['mechanism'], 'credit_note')
+        attested = self.api(self.annuller).post(f'/api/admin/fiscal-documents/{invoice.pk}/not-granted/',
+                                                {'reason': 'NO SE ENTREGÓ'}, format='json')
+        self.assertEqual(attested.status_code, 200, attested.content)
+        res = self.call('post', '', self.raw_body(invoice, seen))
+        self.assertEqual(res.status_code, 409, res.content)
+        self.assertEqual((res.data['code'], res.data['preview']['mechanism']), ('decision_changed', 'ra'))
+        self.assert_nothing_emitted()
+
+    def test_another_matrix_version_is_a_changed_decision(self):
+        invoice = self.delivered_invoice()
+        seen = {**self.preview(invoice), 'matrix_version': '2000-01-01.0'}
+        self.assertEqual(self.call('post', '', self.raw_body(invoice, seen)).status_code, 409)
+        self.assert_nothing_emitted()
+
+    def test_a_matching_expectation_is_created(self):
+        invoice = self.delivered_invoice()
+        res = self.call('post', '', self.raw_body(invoice, self.preview(invoice)))
+        self.assertEqual(res.status_code, 201, res.content)
+        self.assertEqual((res.data['mechanism'], res.data['status']), ('credit_note', 'aceptada'))
+
+    def test_without_an_expectation_nothing_is_created(self):
+        invoice = self.delivered_invoice()
+        body = self.raw_body(invoice, self.preview(invoice))
+        del body['expected']
+        res = self.call('post', '', body)
+        self.assertEqual(res.status_code, 400, res.content)
+        self.assert_nothing_emitted()
+
+
+@override_settings(FISCAL_ENABLED=True, FISCAL_SOL_RUC='20100066603',
+                   FISCAL_SOL_USER='MODDATOS', FISCAL_SOL_PASSWORD='moddatos')
+class CanAttestTest(_AnnulmentApiBase):
+    """Review of #512 (MEDIUM): the screen offers «no entregado» only to whoever `not-granted/` would accept."""
+
+    def attest_status(self, user, document):
+        return self.api(user).post(f'/api/admin/fiscal-documents/{document.pk}/not-granted/',
+                                   {'reason': 'NO SE ENTREGÓ'}, format='json').status_code
+
+    def can_attest(self, user, document):
+        res = self.call('post', 'preview/', {'document_id': document.pk, 'intent': rules.INTENT_ANNUL}, user=user)
+        self.assertEqual(res.status_code, 200, res.content)
+        return res.data['can_attest']
+
+    def test_beta_needs_the_issue_capability(self):
+        invoice = self._accepted_invoice()
+        self.assertFalse(self.can_attest(self.viewer, invoice))
+        self.assertEqual(self.attest_status(self.viewer, invoice), 403)
+        self.assertTrue(self.can_attest(self.issuer, invoice))
+        self.assertTrue(self.can_attest(self.annuller, invoice))
+
+    def test_production_needs_the_annul_capability_too(self):
+        invoice = self._accepted_invoice()
+        FiscalDocument.objects.filter(pk=invoice.pk).update(environment='production')
+        self.assertFalse(self.can_attest(self.issuer, invoice))
+        self.assertEqual(self.attest_status(self.issuer, invoice), 403)
+        self.assertTrue(self.can_attest(self.annuller, invoice))
+
+    def test_the_request_actions_carry_it_for_the_caller(self):
+        invoice = self.delivered_invoice()
+        created = self.call('post', '', self.body(invoice))
+        pk = created.data['id']
+        self.assertTrue(self.call('get', f'{pk}/', user=self.annuller).data['actions']['can_attest'])
+        self.assertFalse(self.call('get', f'{pk}/', user=self.viewer).data['actions']['can_attest'])
+        self.assertFalse(self.call('get', '', user=self.viewer).data['results'][0]['actions']['can_attest'])
