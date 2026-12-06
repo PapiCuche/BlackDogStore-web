@@ -91,7 +91,14 @@ def mask_document(doc_type: str, number: str) -> str:
 
 
 def is_resumable(summary) -> bool:
-    return summary.status in _RESUMABLE and summary.submitting_since is None
+    """
+    Signed (or proven not transmitted) and never claimed: a summary run may send it. NOT a boleta's baja
+    (condition 3, FISCAL-ANNUL-01 PR-5): only its annulment request sends it, after re-checking the void's conditions
+    under the boleta's lock — a summary run never would.
+    """
+    from store.fiscal_summary_services import is_void_summary
+
+    return summary.status in _RESUMABLE and summary.submitting_since is None and not is_void_summary(summary)
 
 
 def is_interrupted(summary) -> bool:
@@ -554,6 +561,7 @@ class Command(BaseCommand):
     def _uncertain(company, environment):
         return (FiscalDailySummary.objects.filter(company=company, environment=environment,
                                                   status=FiscalSummaryStatus.SUBMISSION_UNKNOWN)
+                .exclude(lines__condition_code='3')     # a boleta's baja is its request's: never blocks a run
                 .defer('cdr_raw', 'cdr_zip').order_by('pk'))
 
     @staticmethod
@@ -565,6 +573,7 @@ class Command(BaseCommand):
         """Claims older than the window that never finalized (the same rule as `claim_state`)."""
         return (FiscalDailySummary.objects.filter(company=company, environment=environment, status__in=_RESUMABLE,
                                                   ticket='', submitting_since__lt=cls._stale_limit())
+                .exclude(lines__condition_code='3')     # a boleta's baja is its request's: never blocks a run
                 .defer('cdr_raw', 'cdr_zip').order_by('pk'))
 
     @classmethod
@@ -572,6 +581,7 @@ class Command(BaseCommand):
         """Claims inside the window: a send somebody else is making right now."""
         return (FiscalDailySummary.objects.filter(company=company, environment=environment, status__in=_RESUMABLE,
                                                   ticket='', submitting_since__gte=cls._stale_limit())
+                .exclude(lines__condition_code='3')     # a boleta's baja is its request's: never blocks a run
                 .defer('cdr_raw', 'cdr_zip').order_by('pk'))
 
     @staticmethod

@@ -2,7 +2,7 @@
 FISCAL-ANNUL-01 — «Facturación → Anulaciones y ajustes SUNAT», the API (docs/adr-fiscal-anulaciones-ajustes.md §8–§9).
 
     POST admin/fiscal-annulments/preview/        the decision and its consequences          sales.fiscal.view
-    GET  admin/fiscal-annulments/                list (status, mechanism, search)            sales.fiscal.view
+    GET  admin/fiscal-annulments/                list (status, mechanism, search, dates)     sales.fiscal.view
     GET  admin/fiscal-annulments/{pk}/           detail with its events                      sales.fiscal.view
     POST admin/fiscal-annulments/                confirm: create, prepare and send           sales.fiscal.annul
     POST admin/fiscal-annulments/{pk}/check/     resume a safe step or ask SUNAT              sales.fiscal.annul
@@ -18,8 +18,9 @@ before any number is reserved.
 from __future__ import annotations
 
 import logging
+from datetime import date
 
-from django.db.models import Q
+from django.db.models import Prefetch, Q
 from rest_framework import permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -30,11 +31,14 @@ from .fiscal_config import FiscalConfigError, resolve_consult_provider, resolve_
 from .fiscal_services import FiscalError
 from .fiscal_views import (
     CAP_FISCAL_VIEW, _NO_LEGACY_BRIDGE, _fiscal_document, config_refusal, issuing_credentials,
-    provider_or_refusal,
+    may_attest_not_granted, provider_or_refusal,
 )
 from .inventory_views import _company_context
 from .fiscal_void_services import FiscalVoidInProgress
-from .models import FiscalAnnulmentRequest, FiscalAnnulmentStatus as S
+from .models import (
+    FiscalAnnulmentRequest, FiscalAnnulmentStatus as S, FiscalDailySummaryDocument,
+    FiscalVoidCommunicationDocument,
+)
 from .tenancy import visible_orders
 from .throttles import FiscalIssueThrottle, FiscalReadThrottle
 
@@ -42,6 +46,13 @@ logger = logging.getLogger(__name__)
 
 CAP_FISCAL_ANNUL = 'sales.fiscal.annul'
 ENDPOINT = 'fiscal_annulment'
+
+
+def _iso_date(value):
+    try:
+        return date.fromisoformat(str(value or '').strip()) if value else None
+    except ValueError:
+        return None
 
 
 def _body(request) -> dict:
@@ -64,7 +75,7 @@ def _scoped(request, pk, capability):
         return None, error
     req = (FiscalAnnulmentRequest.objects
            .filter(company=company, pk=pk, document__order__in=visible_orders(request.user, company))
-           .select_related('document', 'void_communication', 'credit_note').first())
+           .select_related('document', 'void_communication', 'credit_note', 'summary_line__summary').first())
     if req is None:
         return None, Response({'detail': 'No se encontró la solicitud.'}, status=status.HTTP_404_NOT_FOUND)
     return req, None
@@ -112,7 +123,7 @@ def _advance(request, req, *, credentials=None):
 
 def _poll(request, req):
     """Ask SUNAT about a sent artifact: the RA's ticket, or the note's CDR. Never resends."""
-    if req.void_communication_id:
+    if req.void_communication_id or req.summary_line_id:   # an RA or a summary: their ticket, by sendSummary's provider
         provider, refused = _send_provider(request, req)
         if refused:
             return req, refused
@@ -126,10 +137,20 @@ def _poll(request, req):
     return engine.poll(req, provider, actor=request.user, request=request), None
 
 
-def _answer(req, *, code=status.HTTP_200_OK):
-    req = FiscalAnnulmentRequest.objects.select_related('document', 'void_communication', 'credit_note').get(
+def _for_caller(request, data: dict, document) -> dict:
+    """The caller's own hint on a payload: whether `not-granted/` would accept them (review of #512)."""
+    can_attest = may_attest_not_granted(request.user, document)
+    if 'actions' in data:
+        data['actions'] = {**data['actions'], 'can_attest': can_attest}
+    else:
+        data['can_attest'] = can_attest
+    return data
+
+
+def _answer(request, req, *, code=status.HTTP_200_OK):
+    req = FiscalAnnulmentRequest.objects.select_related('document', 'void_communication', 'credit_note', 'summary_line__summary').get(
         pk=req.pk)
-    return Response(engine.payload(req), status=code)
+    return Response(_for_caller(request, engine.payload(req), req.document), status=code)
 
 
 class AdminFiscalAnnulmentPreviewView(APIView):
@@ -144,7 +165,7 @@ class AdminFiscalAnnulmentPreviewView(APIView):
         if intent not in INTENTS:
             return Response({'detail': 'Indique qué pasó con la venta.', 'intents': INTENTS},
                             status=status.HTTP_400_BAD_REQUEST)
-        return Response(engine.preview(document, intent=intent))
+        return Response(_for_caller(request, engine.preview(document, intent=intent), document))
 
 
 class AdminFiscalAnnulmentListView(APIView):
@@ -161,12 +182,27 @@ class AdminFiscalAnnulmentListView(APIView):
             return error
         rows = (FiscalAnnulmentRequest.objects
                 .filter(company=company, document__order__in=visible_orders(request.user, company))
-                .select_related('document', 'void_communication', 'credit_note'))
+                .select_related('document', 'void_communication', 'credit_note', 'summary_line__summary')
+                # What `fiscal_states.state` derives the original's SUNAT state from, and the history: a fixed
+                # number of queries for the page, whatever its length.
+                .prefetch_related(
+                    Prefetch('document__summary_inclusions',
+                             queryset=FiscalDailySummaryDocument.objects.select_related('summary').order_by('pk')),
+                    Prefetch('document__void_inclusions',
+                             queryset=FiscalVoidCommunicationDocument.objects.select_related('void_communication')
+                             .order_by('pk')),
+                    'events'))
         params = request.query_params
         if params.get('status'):
             rows = rows.filter(status=params['status'])
         if params.get('mechanism'):
             rows = rows.filter(mechanism=params['mechanism'])
+        # The day the request was made, in the company's local time (TIME_ZONE). A malformed date is ignored.
+        since, until = _iso_date(params.get('date_from')), _iso_date(params.get('date_to'))
+        if since:
+            rows = rows.filter(created_at__date__gte=since)
+        if until:
+            rows = rows.filter(created_at__date__lte=until)
         query = (params.get('q') or '').strip()
         if query:
             series, _dash, number = query.partition('-')
@@ -176,7 +212,17 @@ class AdminFiscalAnnulmentListView(APIView):
             if query.isdigit():
                 match |= Q(document__order_id=int(query))
             rows = rows.filter(match)
-        return Response({'results': [engine.payload(r) for r in rows[:100]]})
+        # The attestation hint depends only on the caller and the environment: asked once per environment.
+        hints: dict = {}
+
+        def row(req):
+            data = engine.payload(req)
+            if req.environment not in hints:
+                hints[req.environment] = may_attest_not_granted(request.user, req.document)
+            data['actions'] = {**data['actions'], 'can_attest': hints[req.environment]}
+            return data
+
+        return Response({'results': [row(r) for r in rows[:100]]})
 
     def post(self, request):
         document, error = _document_from_body(request, CAP_FISCAL_ANNUL)
@@ -187,7 +233,13 @@ class AdminFiscalAnnulmentListView(APIView):
             req, created = engine.create_request(
                 document, intent=str(body.get('intent', '')).strip(), reason=body.get('reason', ''),
                 request_key=body.get('request_key', ''), confirm=body.get('confirm', ''),
+                expected=body.get('expected'),
                 actor=request.user, request=request)
+        except engine.DecisionChanged as exc:
+            # Nothing was created: the person sees the fresh decision and confirms again (review of #512).
+            return Response({'detail': str(exc), 'code': 'decision_changed',
+                             'preview': _for_caller(request, exc.preview, document)},
+                            status=status.HTTP_409_CONFLICT)
         except engine.AnnulmentConflict as exc:
             data = {'detail': str(exc), 'code': 'annulment_conflict'}
             if exc.existing is not None:
@@ -196,9 +248,9 @@ class AdminFiscalAnnulmentListView(APIView):
         except FiscalError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         if not created:
-            return _answer(req)
+            return _answer(request, req)
         if req.mechanism == 'blocked':
-            return _answer(req, code=status.HTTP_201_CREATED)
+            return _answer(request, req, code=status.HTTP_201_CREATED)
 
         try:
             req, refused = _advance(request, req)
@@ -206,12 +258,13 @@ class AdminFiscalAnnulmentListView(APIView):
             return config_refusal(request, req.company, exc, endpoint=ENDPOINT,
                                   target_type='fiscal_annulment_request', target_id=req.pk)
         except (FiscalError, FiscalVoidInProgress) as exc:
-            data = engine.payload(FiscalAnnulmentRequest.objects.get(pk=req.pk))
+            fresh = FiscalAnnulmentRequest.objects.get(pk=req.pk)
+            data = _for_caller(request, engine.payload(fresh), fresh.document)
             data['detail'] = str(exc)
             return Response(data, status=status.HTTP_201_CREATED)
         if refused is not None:
             return refused
-        return _answer(req, code=status.HTTP_201_CREATED)
+        return _answer(request, req, code=status.HTTP_201_CREATED)
 
 
 class AdminFiscalAnnulmentDetailView(APIView):
@@ -222,7 +275,7 @@ class AdminFiscalAnnulmentDetailView(APIView):
         req, error = _scoped(request, pk, CAP_FISCAL_VIEW)
         if error:
             return error
-        return _answer(req)
+        return _answer(request, req)
 
 
 class AdminFiscalAnnulmentWithdrawView(APIView):
@@ -245,7 +298,7 @@ class AdminFiscalAnnulmentWithdrawView(APIView):
             return Response({'detail': str(exc), 'code': 'annulment_conflict'}, status=status.HTTP_409_CONFLICT)
         except FiscalError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        return _answer(req)
+        return _answer(request, req)
 
 
 class AdminFiscalAnnulmentCheckView(APIView):
@@ -267,5 +320,5 @@ class AdminFiscalAnnulmentCheckView(APIView):
             return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
         if refused is not None:
             return refused
-        return _answer(req)
+        return _answer(request, req)
 

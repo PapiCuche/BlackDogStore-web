@@ -6038,11 +6038,11 @@ class TradeInPolicy(models.Model):
     #: conditions printed with it. `db_default` for the previous release.
     quote_validity_hours = models.PositiveIntegerField(default=96, db_default=96)
     quote_conditions = models.TextField(max_length=2000, blank=True, default='', db_default='')
-    #: Trade-in v2 · D1 (0204). The offered value by default is rounded DOWN to this step (docs/adr-trade-in-v2-
+    #: Trade-in v2 · D1 (0210). The offered value by default is rounded DOWN to this step (docs/adr-trade-in-v2-
     #: cotizador.md §4.2 step 12). Empty = no rounding. Never rounds a manual offer, never rounds up.
     value_rounding_step = models.DecimalField(max_digits=8, decimal_places=2, null=True, blank=True, default=None,
                                               db_default=None)
-    #: Trade-in v2 · F (0207). Whether a calculation needs the required condition photos (front, back, edges, screen
+    #: Trade-in v2 · F (0212). Whether a calculation needs the required condition photos (front, back, edges, screen
     #: on, and damage evidence when an answer reports damage). Off by default: the owner decides when it applies.
     require_condition_photos = models.BooleanField(default=False, db_default=False)
     updated_by = models.ForeignKey(
@@ -6083,7 +6083,7 @@ class TradeInTariffImport(models.Model):
     STATUS_APPLIED = 'applied'
     STATUS_CHOICES = [(STATUS_PREVIEWED, 'Previsualizado'), (STATUS_APPLIED, 'Aplicado')]
 
-    #: Trade-in v2 · D1 (0204): an Excel file, a bulk % change or a duplicate of the tariff with a new validity. All
+    #: Trade-in v2 · D1 (0210): an Excel file, a bulk % change or a duplicate of the tariff with a new validity. All
     #: three are the same preview → all-or-nothing apply, and every version they write goes through the approval.
     KIND_EXCEL = 'excel'
     KIND_BULK = 'bulk'
@@ -6365,7 +6365,7 @@ class TradeInFactor(models.Model):
     INPUT_PERCENT = 'percent'
     INPUT_CHOICE = 'choice'
     INPUT_BOOLEAN = 'boolean'
-    #: Trade-in v2 · E1 (0206): a number ≥ 0 up to the question's own maximum (battery cycles…), ruled by ranges.
+    #: Trade-in v2 · E1 (0211): a number ≥ 0 up to the question's own maximum (battery cycles…), ruled by ranges.
     INPUT_NUMBER = 'number'
     INPUT_CHOICES = [
         (INPUT_CHECK, 'Resultado de prueba'), (INPUT_PERCENT, 'Porcentaje'), (INPUT_CHOICE, 'Opciones de la empresa'),
@@ -6389,7 +6389,7 @@ class TradeInFactor(models.Model):
     applies_product_model = models.ForeignKey(
         'ProductModel', on_delete=models.PROTECT, null=True, blank=True, related_name='+')
     requires_photo = models.BooleanField(default=False)
-    #: E1 (0206). A NUMBER question's unit, in the company's words («ciclos»), and its own maximum.
+    #: E1 (0211). A NUMBER question's unit, in the company's words («ciclos»), and its own maximum.
     unit = models.CharField(max_length=20, blank=True, default='', db_default='')
     number_max = models.DecimalField(max_digits=9, decimal_places=2, null=True, blank=True, default=None,
                                      db_default=None)
@@ -6555,14 +6555,14 @@ class TradeInRule(models.Model):
     version = models.ForeignKey(TradeInRuleSetVersion, on_delete=models.PROTECT, related_name='rules')
     factor = models.ForeignKey(TradeInFactor, on_delete=models.PROTECT, related_name='rules')
     #: WHEN: an outcome (check, choice, boolean as «true»/«false») or a range [gte, lt) of a percentage or (E1) a
-    #: number. At least one. Widened in 0206 so a number question (battery cycles) has its ranges too.
+    #: number. At least one. Widened in 0211 so a number question (battery cycles) has its ranges too.
     when_outcome = models.CharField(max_length=60, blank=True, default='')
     when_percent_gte = models.DecimalField(max_digits=9, decimal_places=2, null=True, blank=True)
     when_percent_lt = models.DecimalField(max_digits=9, decimal_places=2, null=True, blank=True)
     effect = models.CharField(max_length=24, choices=EFFECT_CHOICES)
     amount = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
     percent = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
-    #: E1 (0206). A percentage rule's cap: its deduction is min(base × percent / 100, this). Only on `percent`.
+    #: E1 (0211). A percentage rule's cap: its deduction is min(base × percent / 100, this). Only on `percent`.
     max_amount = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True, default=None,
                                      db_default=None)
     priority = models.IntegerField(default=0)
@@ -6885,10 +6885,10 @@ class TradeInAssessment(models.Model):
     needs_approval = models.BooleanField(default=False)
     target_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
     difference = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
-    #: E1 (0206). INTERNAL: what the customer asks for the device. Never printed, never in the audit, never a cap.
+    #: E1 (0211). INTERNAL: what the customer asks for the device. Never printed, never in the audit, never a cap.
     customer_asking_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True, default=None,
                                                 db_default=None)
-    #: E1 (0206). The palette options chosen in «Configuración» (colour included): sorted option ids of the model of
+    #: E1 (0211). The palette options chosen in «Configuración» (colour included): sorted option ids of the model of
     #: the tariff entry. They describe the device; they never change its value.
     device_options = models.JSONField(default=list, blank=True, db_default=[])
     calculated_by = models.ForeignKey(
@@ -7057,7 +7057,7 @@ class TradeInQuote(models.Model):
     currency = models.CharField(max_length=3, default='PEN')
     target_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
     difference = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
-    #: E1 (0206). INTERNAL: what the customer asked, copied with the offer; shown to the valuer, never printed.
+    #: E1 (0211). INTERNAL: what the customer asked, copied with the offer; shown to the valuer, never printed.
     customer_asking_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True, default=None,
                                                 db_default=None)
     #: INTERNAL (adr §4): only with `sales.tradein.tariff.view` or `costs.view`; never printed or public.
@@ -11715,10 +11715,14 @@ class FiscalDailySummaryDocument(models.Model):
     documentos anulados. La pertenencia se guarda cuando se arma el resumen y no
     se recalcula.
 
-    UNA BOLETA NO ENTRA VIVA EN DOS RESÚMENES (§13). La restricción única parcial
-    sobre `document` (mientras no esté `superseded`) lo impide en la base. Cuando
-    un resumen se rechaza, sus filas se marcan `superseded` y sus boletas pueden
-    volver a incluirse en un resumen nuevo.
+    UNA BOLETA NO SE INFORMA VIVA DOS VECES (§13), NI SE DA DE BAJA DOS VECES
+    (FISCAL-ANNUL-01 PR-5). Como mucho UNA línea viva que la informa (estado 1, o 2)
+    y como mucho UNA línea viva que la anula (estado 3, «baja» por resumen diario,
+    RS 097-2012 art. 14.2). Que la de baja sólo exista cuando la que la informa está
+    en un resumen ACEPTADO no se puede decir en una restricción (es el estado de otra
+    tabla): lo exige el servicio, bajo el bloqueo de la boleta
+    (`fiscal_summary_services.create_void_summary`). Cuando un resumen se rechaza, sus
+    filas se marcan `superseded` y la boleta queda libre para otro.
     """
 
     summary = models.ForeignKey(
@@ -11730,7 +11734,7 @@ class FiscalDailySummaryDocument(models.Model):
     #: El `cbc:LineID` de esta boleta dentro del resumen.
     line_id = models.PositiveIntegerField()
     #: Catálogo N.º 19. `1` = Adicionar (una boleta que se informa por primera
-    #: vez). `2` Modificar y `3` Anular son flujos propios, fuera de esta fase.
+    #: vez); `3` = Anulado (su baja, FISCAL-ANNUL-01 PR-5). `2` Modificar no se emite.
     condition_code = models.CharField(max_length=1, default='1')
     #: Verdadero cuando su resumen quedó rechazado: libera a la boleta para poder
     #: incluirse en otro resumen sin violar la unicidad activa.
@@ -11749,12 +11753,22 @@ class FiscalDailySummaryDocument(models.Model):
                 fields=['summary', 'line_id'],
                 name='fiscal_summary_line_id_unique',
             ),
-            # Una boleta en, como mucho, un resumen NO superado. Es la garantía de
-            # base contra la doble inclusión activa.
+            # Una boleta INFORMADA, como mucho, en un resumen NO superado. Es la
+            # garantía de base contra la doble inclusión activa.
             models.UniqueConstraint(
                 fields=['document'],
-                condition=models.Q(superseded=False),
-                name='fiscal_summary_one_active_per_document',
+                condition=models.Q(superseded=False) & models.Q(condition_code__in=['1', '2']),
+                name='fiscal_summary_one_active_report_per_document',
+            ),
+            # Y DADA DE BAJA, como mucho, en un resumen NO superado (FISCAL-ANNUL-01 PR-5).
+            models.UniqueConstraint(
+                fields=['document'],
+                condition=models.Q(superseded=False) & models.Q(condition_code='3'),
+                name='fiscal_summary_one_active_void_per_document',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(condition_code__in=['1', '2', '3']),
+                name='fiscal_summary_condition_code_valid',
             ),
         ]
 
@@ -12015,10 +12029,12 @@ class FiscalAnnulmentRequest(models.Model):
     """
 
     MECHANISM_RA = 'ra'
+    MECHANISM_SUMMARY_VOID = 'rc_void'
     MECHANISM_CREDIT_NOTE = 'credit_note'
     MECHANISM_BLOCKED = 'blocked'
     MECHANISM_CHOICES = [
         (MECHANISM_RA, 'Comunicación de baja'),
+        (MECHANISM_SUMMARY_VOID, 'Baja por resumen diario'),
         (MECHANISM_CREDIT_NOTE, 'Nota de crédito'),
         (MECHANISM_BLOCKED, 'Sin ruta automática'),
     ]
@@ -12046,6 +12062,10 @@ class FiscalAnnulmentRequest(models.Model):
         FiscalVoidCommunication, on_delete=models.PROTECT, null=True, blank=True, related_name='annulment_requests')
     credit_note = models.ForeignKey(
         FiscalDocument, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    #: PR-5: the boleta's «anulado» line (condition 3) in the daily summary that voids it.
+    summary_line = models.ForeignKey(
+        'FiscalDailySummaryDocument', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='annulment_requests')
     sunat_code = models.CharField(max_length=10, blank=True, default='')
     sunat_message = models.CharField(max_length=500, blank=True, default='')
     requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
@@ -12076,7 +12096,9 @@ class FiscalAnnulmentRequest(models.Model):
                 | (~models.Q(mechanism='blocked') & models.Q(blocker_code='')),
                 name='fiscal_annulment_blocked_has_a_reason'),
             models.CheckConstraint(
-                condition=~(models.Q(void_communication__isnull=False) & models.Q(credit_note__isnull=False)),
+                condition=~(models.Q(void_communication__isnull=False) & models.Q(credit_note__isnull=False))
+                & ~(models.Q(void_communication__isnull=False) & models.Q(summary_line__isnull=False))
+                & ~(models.Q(credit_note__isnull=False) & models.Q(summary_line__isnull=False)),
                 name='fiscal_annulment_one_artifact'),
             models.CheckConstraint(condition=~models.Q(request_key='') & ~models.Q(reason_text=''),
                                    name='fiscal_annulment_key_and_reason_required'),

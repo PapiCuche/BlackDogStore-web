@@ -5,7 +5,7 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
 
 ## 2026-12-06 — Parte de pago v2 · F: fotos privadas del estado del equipo
 
-**Backend** (migración `0208_trade_in_photos`, aditiva, tras la 0207 de E1)
+**Backend** (migración `0212_trade_in_photos`, aditiva, tras la 0211 de E1)
 - `TradeInAssessmentPhoto`: cada foto se decodifica en el servidor (el decodificador decide el tipo), se vuelve a
   codificar desde los píxeles sin EXIF ni GPS, se reduce y comprime (`evidence_images`) y se guarda en el almacén
   PRIVADO de evidencias (`evidence_storage`) con una clave que hace el servidor. Tope 960 KB por foto (bajo el límite
@@ -30,7 +30,7 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
 
 ## 2026-12-06 — Parte de pago v2 · E1: preguntas numéricas, tope por regla, bloqueo de operador, negociación y opciones del equipo
 
-**Backend** (migración `0207_trade_in_engine_e1`, aditiva, tras la 0206 del tarifario)
+**Backend** (migración `0211_trade_in_engine_e1`, aditiva, tras la 0210 del tarifario)
 - Preguntas `number` (p. ej. ciclos de batería) con unidad y máximo propio; las reglas se condicionan por rangos de
   cualquier tamaño (los límites se ensanchan a Decimal(9,2)); una respuesta fuera de rango es un 400 con su campo.
 - Tope por regla de porcentaje (`max_amount`): la deducción es min(base × %, tope); la instantánea dice el tope
@@ -87,7 +87,8 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
 tarifario; el precio por sucursal de D2 queda fuera de esta fase). «NO ELEGIBLE» se muestra como «NO APTO PARA
 RECEPCIÓN», siempre con la causa concreta y lo que se puede hacer.
 
-**Backend** (migración `0206_trade_in_tariff_ops`, aditiva, con las guardas de vuelta atrás de la cadena)
+**Backend** (migración `0210_trade_in_tariff_ops` tras la `0209` de bajas de boletas, aditiva, con las guardas
+de vuelta atrás de toda la cadena fiscal)
 - Etiqueta «NO APTO PARA RECEPCIÓN» en el cálculo, la comprobación, la evaluación y la vista previa; el código
   `not_eligible` no cambia. Mapa causa → acción en `trade_in_eligibility.BLOCKER_ACTIONS` (genérico: sin fabricante ni
   tienda); un bloqueo propio de la empresa lleva la acción que la empresa escriba (o una genérica); una regla de la

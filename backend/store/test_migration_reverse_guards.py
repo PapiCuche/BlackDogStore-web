@@ -10,7 +10,7 @@ from unittest import mock
 from django.db import migrations
 from django.test import SimpleTestCase
 
-NODES = ('0208_trade_in_photos', '0207_trade_in_engine_e1', '0206_trade_in_tariff_ops', '0205_fiscal_annulment_request', '0203_fiscal_mail_copy', '0202_fiscal_administrative_review', '0201_fiscal_credential', '0200_fiscal_submission_unknown', '0199_trade_in_quote_print', '0198_trade_in_quote', '0197_trade_in_assessment', '0196_trade_in_eligibility', '0195_trade_in_rules', '0194_trade_in_tariff', '0193_unit_import_terms_approval', '0192_unit_photo_provenance', '0191_trade_in_quote',
+NODES = ('0212_trade_in_photos', '0211_trade_in_engine_e1', '0210_trade_in_tariff_ops', '0209_fiscal_summary_void_lines', '0205_fiscal_annulment_request', '0203_fiscal_mail_copy', '0202_fiscal_administrative_review', '0201_fiscal_credential', '0200_fiscal_submission_unknown', '0199_trade_in_quote_print', '0198_trade_in_quote', '0197_trade_in_assessment', '0196_trade_in_eligibility', '0195_trade_in_rules', '0194_trade_in_tariff', '0193_unit_import_terms_approval', '0192_unit_photo_provenance', '0191_trade_in_quote',
          '0190_supplier_margin', '0189_sales_quote')
 
 
@@ -76,7 +76,8 @@ class EveryNodeSinceTheQuotesCarriesTheGuardTest(SimpleTestCase):
 #: TRADE-IN VALUATION PRO · 5b: from 0199 on, `_v2` refuses trade-in quote tickets too.
 TRADE_IN_NODES = ('0199_trade_in_quote_print', '0200_fiscal_submission_unknown', '0201_fiscal_credential',
                   '0202_fiscal_administrative_review', '0203_fiscal_mail_copy', '0205_fiscal_annulment_request',
-                  '0206_trade_in_tariff_ops', '0207_trade_in_engine_e1', '0208_trade_in_photos')
+                  '0209_fiscal_summary_void_lines', '0210_trade_in_tariff_ops',
+                  '0211_trade_in_engine_e1', '0212_trade_in_photos')
 TRADE_IN_ROOT = ('store', TRADE_IN_NODES[0])
 
 
@@ -139,3 +140,45 @@ class TradeInTicketGuardTest(SimpleTestCase):
                 self.assertIn("DELETE FROM store_printjob WHERE kind='trade_in_quote_ticket'", str(caught.exception))
                 apps, _ = _apps_with(0)
                 self.assertIsNone(_module(node).refuse_reverse_with_trade_in_tickets(apps, None))
+
+
+#: #514: 0209 (boleta voids) heads the fiscal chain; every node that depends on it repeats its guards.
+VOID_ROOT = ('store', '0209_fiscal_summary_void_lines')
+VOID_CHAIN = ('refuse_reverse_with_void_lines', 'refuse_reverse_with_annulments', 'refuse_reverse_with_copies',
+              'refuse_reverse_with_reviews', 'refuse_reverse_with_discarded_cdrs',
+              'refuse_reverse_with_fiscal_credentials', 'refuse_reverse_with_trade_in_tickets',
+              'refuse_reverse_with_quote_tickets')
+
+
+class FiscalChainBelow0209Test(SimpleTestCase):
+    """Every node below 0209 ends with 0209's guards, in 0209's order, so a reverse that stops part-way still refuses
+    BEFORE anything is undone while a void line (or anything else in the chain) lives."""
+
+    def test_every_node_below_0209_ends_with_its_chain_in_order(self):
+        from django.db.migrations.loader import MigrationLoader
+
+        loader = MigrationLoader(None, ignore_no_migrations=True)
+        nodes = trade_in_guarded_nodes(loader.graph, root=VOID_ROOT)
+        self.assertTrue({'0210_trade_in_tariff_ops', '0211_trade_in_engine_e1', '0212_trade_in_photos'} <= set(nodes))
+        for node in nodes:
+            with self.subTest(node=node):
+                tail = loader.disk_migrations[('store', node)].operations[-len(VOID_CHAIN):]
+                self.assertTrue(all(isinstance(op, migrations.RunPython) for op in tail))
+                self.assertTrue(all(op.code is migrations.RunPython.noop for op in tail))
+                self.assertEqual(tuple(getattr(op.reverse_code, '__name__', '') for op in tail), VOID_CHAIN)
+
+    def test_each_copy_of_the_void_guard_refuses_and_names_its_node(self):
+        from django.db.migrations.loader import MigrationLoader
+
+        loader = MigrationLoader(None, ignore_no_migrations=True)
+        for node in trade_in_guarded_nodes(loader.graph, root=VOID_ROOT):
+            with self.subTest(node=node):
+                model = mock.Mock()
+                model.objects.filter.return_value.count.return_value = 1
+                apps = mock.Mock()
+                apps.get_model.return_value = model
+                with self.assertRaises(RuntimeError) as caught:
+                    _module(node).refuse_reverse_with_void_lines(apps, None)
+                self.assertIn(f'{node[:4]}:', str(caught.exception))
+                model.objects.filter.return_value.count.return_value = 0
+                self.assertIsNone(_module(node).refuse_reverse_with_void_lines(apps, None))
