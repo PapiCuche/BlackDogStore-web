@@ -48,7 +48,8 @@ from __future__ import annotations
 from django.db.models import Exists, OuterRef, Q, QuerySet
 
 from .models import (
-    FISCAL_ORIGINAL_TYPES, ExternalFiscalReceipt, FiscalDocument, FiscalDocumentStatus, FiscalDocumentType, FiscalEnvironment,
+    FISCAL_ORIGINAL_TYPES, ExternalFiscalReceipt, FiscalDailySummaryDocument, FiscalDocument, FiscalDocumentStatus,
+    FiscalDocumentType, FiscalEnvironment,
     FiscalSummaryStatus, FiscalVoidStatus, Order, PaymentTransaction, SalesChannel,
 )
 
@@ -111,6 +112,10 @@ def settled_system_receipts() -> QuerySet:
             void_inclusions__superseded=False,
             void_inclusions__void_communication__status__in=_VOID_ACCEPTED,
         )
+        # FISCAL-ANNUL-01 PR-5: a boleta voided by an ACCEPTED daily summary (condition 3). Never before acceptance.
+        .exclude(Exists(FiscalDailySummaryDocument.objects.filter(
+            document_id=OuterRef('pk'), superseded=False, condition_code='3',
+            summary__status__in=_SUMMARY_ACCEPTED)))
     )
 
 

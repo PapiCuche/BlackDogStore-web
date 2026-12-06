@@ -64,7 +64,7 @@ def _scoped(request, pk, capability):
         return None, error
     req = (FiscalAnnulmentRequest.objects
            .filter(company=company, pk=pk, document__order__in=visible_orders(request.user, company))
-           .select_related('document', 'void_communication', 'credit_note').first())
+           .select_related('document', 'void_communication', 'credit_note', 'summary_line__summary').first())
     if req is None:
         return None, Response({'detail': 'No se encontró la solicitud.'}, status=status.HTTP_404_NOT_FOUND)
     return req, None
@@ -112,7 +112,7 @@ def _advance(request, req, *, credentials=None):
 
 def _poll(request, req):
     """Ask SUNAT about a sent artifact: the RA's ticket, or the note's CDR. Never resends."""
-    if req.void_communication_id:
+    if req.void_communication_id or req.summary_line_id:   # an RA or a summary: their ticket, by sendSummary's provider
         provider, refused = _send_provider(request, req)
         if refused:
             return req, refused
@@ -127,7 +127,7 @@ def _poll(request, req):
 
 
 def _answer(req, *, code=status.HTTP_200_OK):
-    req = FiscalAnnulmentRequest.objects.select_related('document', 'void_communication', 'credit_note').get(
+    req = FiscalAnnulmentRequest.objects.select_related('document', 'void_communication', 'credit_note', 'summary_line__summary').get(
         pk=req.pk)
     return Response(engine.payload(req), status=code)
 
@@ -161,7 +161,7 @@ class AdminFiscalAnnulmentListView(APIView):
             return error
         rows = (FiscalAnnulmentRequest.objects
                 .filter(company=company, document__order__in=visible_orders(request.user, company))
-                .select_related('document', 'void_communication', 'credit_note'))
+                .select_related('document', 'void_communication', 'credit_note', 'summary_line__summary'))
         params = request.query_params
         if params.get('status'):
             rows = rows.filter(status=params['status'])

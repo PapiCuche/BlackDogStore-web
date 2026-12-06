@@ -68,8 +68,9 @@ class DecisionMatrixTest(SimpleTestCase):
             ({'state': 'submission_uncertain'}, 'state_uncertain'),
             ({'state': 'summary_uncertain'}, 'state_uncertain'),
             ({'state': 'rejected'}, 'rejected_needs_nothing'),
-            ({'document_type': '03', 'series': 'B001', 'state': 'reported_by_summary'}, 'boleta_pending'),
-            ({'document_type': '07', 'series': 'BC01'}, 'boleta_pending'),
+            # PR-5: a boleta not informed yet is informed first; a B-series note waits for PR-6.
+            ({'document_type': '03', 'series': 'B001', 'state': 'pending_summary'}, 'inform_first'),
+            ({'document_type': '07', 'series': 'BC01'}, 'boleta_note_pending'),
             ({'state': 'signed_not_sent'}, 'not_sent_yet'),
             ({'state': 'submission_error'}, 'not_sent_yet'),
             ({'intent': rules.INTENT_CREDIT_TERMS}, 'credit_terms_not_applicable'),
@@ -403,7 +404,7 @@ class AnnulmentApiTest(_AnnulmentApiBase):
         res = self.call('post', '', self.body(boleta))
         self.assertEqual(res.status_code, 201, res.content)
         self.assertEqual((res.data['mechanism'], res.data['status'], res.data['blocker_code']),
-                         ('blocked', 'requiere_intervencion', 'boleta_pending'))
+                         ('blocked', 'requiere_intervencion', 'inform_first'))
         self.assertEqual(FiscalAnnulmentEvent.objects.filter(request_id=res.data['id']).count(), 1)
 
     # -- list ------------------------------------------------------------------------------------

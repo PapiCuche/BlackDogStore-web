@@ -91,7 +91,14 @@ def mask_document(doc_type: str, number: str) -> str:
 
 
 def is_resumable(summary) -> bool:
-    return summary.status in _RESUMABLE and summary.submitting_since is None
+    """
+    Signed (or proven not transmitted) and never claimed: a summary run may send it. NOT a boleta's baja
+    (condition 3, FISCAL-ANNUL-01 PR-5): only its annulment request sends it, after re-checking the void's conditions
+    under the boleta's lock — a summary run never would.
+    """
+    from store.fiscal_summary_services import is_void_summary
+
+    return summary.status in _RESUMABLE and summary.submitting_since is None and not is_void_summary(summary)
 
 
 def is_interrupted(summary) -> bool:

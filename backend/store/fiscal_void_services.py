@@ -860,9 +860,18 @@ def is_voided(document: FiscalDocument) -> bool:
     sigue diciendo que fue aceptado el día que lo fue, y la baja es un hecho
     posterior que se suma — que es lo que permite auditar ambas cosas.
     """
-    return FiscalVoidCommunicationDocument.objects.filter(
-        document=document, superseded=False,
-        void_communication__status__in=(
-            FiscalVoidStatus.ACCEPTED,
-            FiscalVoidStatus.ACCEPTED_WITH_OBSERVATION),
+    if FiscalVoidCommunicationDocument.objects.filter(
+            document=document, superseded=False,
+            void_communication__status__in=(
+                FiscalVoidStatus.ACCEPTED,
+                FiscalVoidStatus.ACCEPTED_WITH_OBSERVATION),
+    ).exists():
+        return True
+    # FISCAL-ANNUL-01 PR-5: una boleta se da de baja por el resumen diario (estado 3), y sólo cuenta cuando ese
+    # resumen fue ACEPTADO. Uno en curso, incierto o rechazado no la da de baja.
+    from .models import FiscalDailySummaryDocument, FiscalSummaryStatus
+
+    return FiscalDailySummaryDocument.objects.filter(
+        document=document, superseded=False, condition_code='3',
+        summary__status__in=(FiscalSummaryStatus.ACCEPTED, FiscalSummaryStatus.ACCEPTED_WITH_OBSERVATION),
     ).exists()
