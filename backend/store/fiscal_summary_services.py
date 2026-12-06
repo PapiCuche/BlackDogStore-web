@@ -90,53 +90,96 @@ class SummaryPollResult:
 _DOCUMENT_BLOBS = ('document__cdr_raw', 'document__cdr_zip')
 
 
+#: FISCAL-ANNUL-01 PR-6: the two kinds of daily summary a run builds. A boleta's notes travel in their OWN
+#: summary, never with the day's boletas (coordinator, 2026-12-06): SUNAT accepts or rejects a summary whole
+#: (§52), so a rejection — or an uncertain send — caused by a note must never reject or strand the real boletas,
+#: nor the reverse. Each kind is planned, sent, polled and blocked on its own. A boleta's baja (condition 3) is a
+#: third, separate case (`create_void_summary`), sent only by its annulment request.
+KIND_BOLETAS = 'boletas'
+KIND_NOTES = 'notas'
+KINDS = (KIND_BOLETAS, KIND_NOTES)
+_NOTE_TYPES = (FiscalDocumentType.CREDIT_NOTE, FiscalDocumentType.DEBIT_NOTE)
+
+
 def select_eligible_boletas(company, reference_date: date, environment: str
                             ) -> list[FiscalDocument]:
     """
-    Las boletas —y las notas de boleta (FISCAL-ANNUL-01 PR-6)— de esa empresa/ambiente
-    emitidas en `reference_date` que aún no fueron informadas. Orden ESTABLE por pk
-    (§60), para que dos generaciones den el mismo reparto.
+    Las boletas de esa empresa/ambiente emitidas en `reference_date` que aún no
+    fueron informadas. Orden ESTABLE por pk (§60), para que dos generaciones den
+    el mismo reparto.
 
     «Emitidas en `reference_date`» se mide por la fecha de la fila (`issued_at`),
     que en el flujo normal —emitir al cobrar— coincide con la fecha legal del XML.
     Ya informadas = con una fila de inclusión NO superada (§13).
-
-    UNA NOTA DE BOLETA (07/08 serie B) va en el resumen del día en que se emitió, en
-    su propia línea con la boleta que modifica (`cac:BillingReference`). Sólo entra
-    si esa boleta YA está informada por un resumen ACEPTADO (si no, SUNAT rechaza el
-    resumen entero: 2989) y no tiene una baja (estado 3) viva o aceptada (2990). Si
-    no, espera: la emisión ya lo exige, y esto lo vuelve a leer al armar. Nunca va
-    con un estado 3: las bajas viajan en su propio resumen (`create_void_summary`).
     """
-    from django.db.models import Exists, OuterRef, Q
-
-    ya_informadas = FiscalDailySummaryDocument.objects.filter(
-        superseded=False).values_list('document_id', flat=True)
-    original_settled = FiscalDailySummaryDocument.objects.filter(
-        document_id=OuterRef('original_document_id'), superseded=False, condition_code__in=('1', '2'),
-        summary__status__in=(FiscalSummaryStatus.ACCEPTED, FiscalSummaryStatus.ACCEPTED_WITH_OBSERVATION))
-    original_voiding = FiscalDailySummaryDocument.objects.filter(
-        document_id=OuterRef('original_document_id'), superseded=False, condition_code=CONDITION_VOID)
-    boleta_note = (Q(document_type__in=(FiscalDocumentType.CREDIT_NOTE, FiscalDocumentType.DEBIT_NOTE),
-                     series__startswith='B', original_document__document_type=FiscalDocumentType.RECEIPT)
-                   & Exists(original_settled) & ~Exists(original_voiding))
     return list(
-        FiscalDocument.objects.filter(
-            company=company, environment=environment,
-            status__in=_ELIGIBLE_BOLETA_STATES,
-            issued_at__date=reference_date,
-        )
-        .filter(Q(document_type=FiscalDocumentType.RECEIPT) | boleta_note)
-        .exclude(pk__in=ya_informadas)
+        _not_yet_informed(company, reference_date, environment)
+        .filter(document_type=FiscalDocumentType.RECEIPT)
         # La evidencia de SUNAT no hace falta para armar un resumen (revisión de #179).
         .defer('cdr_raw', 'cdr_zip')
         .order_by('pk')
     )
 
 
+def select_eligible_notes(company, reference_date: date, environment: str) -> list[FiscalDocument]:
+    """
+    FISCAL-ANNUL-01 PR-6 — las notas de boleta (07/08 serie B) firmadas en `reference_date` y no informadas, para
+    SU PROPIO resumen del día, cada una en su línea con la boleta que modifica (`cac:BillingReference`).
+
+    Sólo entra una nota cuya boleta YA está informada por un resumen ACEPTADO (si no, SUNAT rechaza el resumen:
+    2989) y no tiene una baja (estado 3) viva o aceptada (2990). Si no, espera: la emisión ya lo exige, y esto lo
+    vuelve a leer al armar.
+    """
+    from django.db.models import Exists, OuterRef
+
+    original_settled = FiscalDailySummaryDocument.objects.filter(
+        document_id=OuterRef('original_document_id'), superseded=False, condition_code__in=('1', '2'),
+        summary__status__in=(FiscalSummaryStatus.ACCEPTED, FiscalSummaryStatus.ACCEPTED_WITH_OBSERVATION))
+    original_voiding = FiscalDailySummaryDocument.objects.filter(
+        document_id=OuterRef('original_document_id'), superseded=False, condition_code=CONDITION_VOID)
+    return list(
+        _not_yet_informed(company, reference_date, environment)
+        .filter(document_type__in=_NOTE_TYPES, series__startswith='B',
+                original_document__document_type=FiscalDocumentType.RECEIPT)
+        .filter(Exists(original_settled)).exclude(Exists(original_voiding))
+        .defer('cdr_raw', 'cdr_zip')
+        .order_by('pk')
+    )
+
+
+def select_eligible(company, reference_date: date, environment: str, kind: str) -> list[FiscalDocument]:
+    """The documents of `kind` (`KIND_BOLETAS` or `KIND_NOTES`) a summary of that day would carry."""
+    if kind == KIND_NOTES:
+        return select_eligible_notes(company, reference_date, environment)
+    return select_eligible_boletas(company, reference_date, environment)
+
+
+def _not_yet_informed(company, reference_date, environment):
+    ya_informadas = FiscalDailySummaryDocument.objects.filter(
+        superseded=False).values_list('document_id', flat=True)
+    return FiscalDocument.objects.filter(
+        company=company, environment=environment, status__in=_ELIGIBLE_BOLETA_STATES,
+        issued_at__date=reference_date,
+    ).exclude(pk__in=ya_informadas)
+
+
+def summary_kind(summary) -> str:
+    """`KIND_NOTES` for a summary that informs notes of a boleta, else `KIND_BOLETAS` (a baja summary included)."""
+    return KIND_NOTES if summary.lines.filter(document__document_type__in=_NOTE_TYPES).exists() else KIND_BOLETAS
+
+
+def of_kind(queryset, kind: str):
+    """The summaries of `queryset` of that kind, in the database (the per-kind blocking of the summary runs)."""
+    from django.db.models import Exists, OuterRef
+
+    notes = Exists(FiscalDailySummaryDocument.objects.filter(
+        summary=OuterRef('pk'), document__document_type__in=_NOTE_TYPES))
+    return queryset.filter(notes) if kind == KIND_NOTES else queryset.exclude(notes)
+
+
 def generate_and_sign_daily_summaries(company, reference_date: date, environment: str, *,
-                                      key_pem: bytes, cert_pem: bytes, credentials_environment: str | None = None
-                                      ) -> list[FiscalDailySummary]:
+                                      key_pem: bytes, cert_pem: bytes, credentials_environment: str | None = None,
+                                      kinds=KINDS) -> list[FiscalDailySummary]:
     """
     Arma y firma los resúmenes del día COMO UN SOLO ACTO. (FISCAL-PROD-02)
 
@@ -144,47 +187,50 @@ def generate_and_sign_daily_summaries(company, reference_date: date, environment
     boletas sin camino para firmarlo (revisión de #176), y su correlativo vuelve,
     porque se calcula sobre los RC existentes (`_create_summary`). Firmar es
     local —no hay red dentro de la transacción (ADR-9)—; enviar es otro paso.
+    Primero el de las boletas y después, aparte, el de las notas de boleta (PR-6).
     """
     with transaction.atomic():
-        summaries = generate_daily_summaries(company, reference_date, environment)
+        summaries = generate_daily_summaries(company, reference_date, environment, kinds=kinds)
         return [sign_daily_summary(s, key_pem=key_pem, cert_pem=cert_pem,
                                    credentials_environment=credentials_environment) for s in summaries]
 
 
 def generate_daily_summaries(company, reference_date: date, environment: str, *,
-                             issue_date: date | None = None
+                             issue_date: date | None = None, kinds=KINDS
                              ) -> list[FiscalDailySummary]:
     """
-    Arma uno o más resúmenes (bloques de 500, §61) con las boletas elegibles.
+    Arma uno o más resúmenes (bloques de 500, §61) con los documentos elegibles: los
+    de las boletas y, aparte, los de las notas de boleta (PR-6). Nunca los mezcla.
 
     Determinista: el orden por pk hace que el reparto en bloques sea reproducible.
     El correlativo se reserva bajo bloqueo y la restricción única lo respalda ante
-    concurrencia (§16); al re-seleccionar tras un conflicto, las boletas que otro
-    proceso ya tomó quedan excluidas.
+    concurrencia (§16); al re-seleccionar tras un conflicto, los documentos que otro
+    proceso ya tomó quedan excluidos.
     """
     # `issue_date` es la fecha de GENERACIÓN del resumen (hoy), no la de las
     # boletas. `cbc:IssueDate` = generación; `cbc:ReferenceDate` = emisión de las
     # boletas. Se exige `issue_date >= reference_date` en `SummaryData.check`.
     issue_date = issue_date or timezone.localdate()
     summaries: list[FiscalDailySummary] = []
-    # Se corta por FALTA DE PROGRESO, no por número total de iteraciones: un
-    # volumen grande y legítimo (muchos bloques de 500) NO debe truncarse. Sólo
-    # una racha de conflictos sin crear nada indica un problema real.
-    sin_progreso = 0
-    while sin_progreso < 20:
-        eligible = select_eligible_boletas(company, reference_date, environment)
-        if not eligible:
-            break
-        chunk = eligible[:MAX_SUMMARY_LINES]
-        try:
-            summaries.append(_create_summary(
-                company, environment, reference_date, issue_date, chunk))
-            sin_progreso = 0
-        except IntegrityError:
-            # Carrera: otro proceso tomó el correlativo o alguna boleta. Se
-            # re-selecciona (excluye lo tomado) y se reintenta el bloque.
-            sin_progreso += 1
-            continue
+    for kind in kinds:
+        # Se corta por FALTA DE PROGRESO, no por número total de iteraciones: un
+        # volumen grande y legítimo (muchos bloques de 500) NO debe truncarse. Sólo
+        # una racha de conflictos sin crear nada indica un problema real.
+        sin_progreso = 0
+        while sin_progreso < 20:
+            eligible = select_eligible(company, reference_date, environment, kind)
+            if not eligible:
+                break
+            chunk = eligible[:MAX_SUMMARY_LINES]
+            try:
+                summaries.append(_create_summary(
+                    company, environment, reference_date, issue_date, chunk))
+                sin_progreso = 0
+            except IntegrityError:
+                # Carrera: otro proceso tomó el correlativo o algún documento. Se
+                # re-selecciona (excluye lo tomado) y se reintenta el bloque.
+                sin_progreso += 1
+                continue
 
     if not summaries:
         raise FiscalError(

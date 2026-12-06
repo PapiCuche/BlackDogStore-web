@@ -38,9 +38,10 @@ import store.test_fiscal_daily_summary_command as manual
 import store.test_fiscal_mail_copy as mailcopy
 from store import fiscal_annulment_rules as rules
 from store.fiscal_services import FiscalError
+from store.fiscal.provider import ProviderOutcome, TicketStatus
 from store.fiscal_summary_services import (
     create_void_summary, generate_and_sign_daily_summaries, generate_daily_summaries, poll_daily_summary,
-    select_eligible_boletas, submit_daily_summary,
+    select_eligible_boletas, select_eligible_notes, submit_daily_summary, summary_kind,
 )
 from store.models import (
     FiscalAnnulmentRequest, FiscalDailySummary, FiscalDailySummaryDocument, FiscalDocument, FiscalDocumentStatus,
@@ -48,7 +49,7 @@ from store.models import (
 )
 from store.test_fiscal_boleta_void import BASE, _Boletas
 from store.test_fiscal_daily_summary_auto import _run_auto, _Sunat
-from store.tests import _c1_product, _c1_stock, _p2d_member, _p3_company
+from store.tests import _c1_product, _c1_stock, _p2d_member, _p3_company, _ticket_result
 
 KEY, CERT = manual.KEY, manual.CERT
 CREDENTIALS = {'key_pem': KEY, 'cert_pem': CERT}
@@ -318,25 +319,28 @@ class BoletaNoteServiceTest(_Notes):
 
 
 class SummaryInclusionTest(_Notes):
-    def test_the_days_summary_carries_the_note_with_its_reference(self):
+    def test_the_notes_go_in_their_own_summary_with_their_reference(self):
         boleta = self.settled()
         note = self.credit_note(boleta)
         other = self.real_boleta()
         self.assertEqual([d.pk for d in select_eligible_boletas(self.company, self.today, FiscalEnvironment.BETA)],
-                         sorted([other.pk, note.pk]))
-        [summary] = generate_and_sign_daily_summaries(self.company, self.today, FiscalEnvironment.BETA,
-                                                      key_pem=KEY, cert_pem=CERT)
-        line = summary.lines.get(document=note)
-        self.assertEqual(line.condition_code, '1')
-        xml = etree.fromstring(summary.signed_xml.encode('utf-8'))
-        [node] = [n for n in xml.findall('sac:SummaryDocumentsLine', NS) if n.findtext('cbc:ID', namespaces=NS)
-                  == note.document_id]
+                         [other.pk])
+        self.assertEqual([d.pk for d in select_eligible_notes(self.company, self.today, FiscalEnvironment.BETA)],
+                         [note.pk])
+        boletas, notes = generate_and_sign_daily_summaries(self.company, self.today, FiscalEnvironment.BETA,
+                                                           key_pem=KEY, cert_pem=CERT)
+        self.assertEqual(list(boletas.lines.values_list('document_id', flat=True)), [other.pk])
+        self.assertEqual(list(notes.lines.values_list('document_id', flat=True)), [note.pk])
+        self.assertEqual((summary_kind(boletas), summary_kind(notes)), ('boletas', 'notas'))
+        self.assertNotEqual(boletas.identifier, notes.identifier)           # one RC number each
+        self.assertEqual(notes.lines.get().condition_code, '1')
+        xml = etree.fromstring(notes.signed_xml.encode('utf-8'))
+        [node] = xml.findall('sac:SummaryDocumentsLine', NS)
         self.assertEqual(node.findtext('cbc:DocumentTypeCode', namespaces=NS), '07')
         self.assertEqual(node.findtext('cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID', namespaces=NS),
                          boleta.document_id)
         self.assertEqual(node.findtext('cac:Status/cbc:ConditionCode', namespaces=NS), '1')
-        [plain] = [n for n in xml.findall('sac:SummaryDocumentsLine', NS) if n.findtext('cbc:ID', namespaces=NS)
-                   == other.document_id]
+        plain = etree.fromstring(boletas.signed_xml.encode('utf-8')).find('sac:SummaryDocumentsLine', NS)
         self.assertIsNone(plain.find('cac:BillingReference', NS))
 
     def test_a_note_whose_boleta_is_not_settled_waits(self):
@@ -344,6 +348,7 @@ class SummaryInclusionTest(_Notes):
         note = self.credit_note(boleta)
         line = FiscalDailySummaryDocument.objects.get(document=boleta, superseded=False)
         FiscalDailySummary.objects.filter(pk=line.summary_id).update(status=FiscalSummaryStatus.SUBMITTED)
+        self.assertEqual(select_eligible_notes(self.company, self.today, FiscalEnvironment.BETA), [])
         self.assertNotIn(note.pk, [d.pk for d in select_eligible_boletas(self.company, self.today,
                                                                           FiscalEnvironment.BETA)])
 
@@ -355,6 +360,7 @@ class SummaryInclusionTest(_Notes):
             company=self.company, identifier='RC-20261206-90', correlativo=90, reference_date=self.today,
             issue_date=self.today, environment=FiscalEnvironment.BETA, status=FiscalSummaryStatus.SIGNED)
         FiscalDailySummaryDocument.objects.create(summary=void, document=boleta, line_id=1, condition_code='3')
+        self.assertEqual(select_eligible_notes(self.company, self.today, FiscalEnvironment.BETA), [])
         self.assertNotIn(note.pk, [d.pk for d in select_eligible_boletas(self.company, self.today,
                                                                           FiscalEnvironment.BETA)])
 
@@ -487,7 +493,7 @@ class EngineTest(_Notes):
         self.assertIsNotNone(req.credit_note_id)
         req = engine.withdraw(req, reason='YA NO', actor=self.annuller)
         self.assertEqual(req.status, 'descartada')
-        self.assertNotIn(req.credit_note_id, [d.pk for d in select_eligible_boletas(
+        self.assertNotIn(req.credit_note_id, [d.pk for d in select_eligible_notes(
             self.company, self.today, FiscalEnvironment.BETA)])
 
 
@@ -567,10 +573,9 @@ class CompanyIsolationTest(_Notes):
                       original_document=theirs, note_reason_code='01')
         their_note = FiscalDocument.objects.create(**fields)
         mine = self.credit_note(self.settled())
-        ours = [d.pk for d in select_eligible_boletas(self.company, self.today, FiscalEnvironment.BETA)]
-        self.assertIn(mine.pk, ours)
-        self.assertNotIn(their_note.pk, ours)
-        self.assertEqual([d.pk for d in select_eligible_boletas(other, self.today, FiscalEnvironment.BETA)],
+        ours = [d.pk for d in select_eligible_notes(self.company, self.today, FiscalEnvironment.BETA)]
+        self.assertEqual(ours, [mine.pk])
+        self.assertEqual([d.pk for d in select_eligible_notes(other, self.today, FiscalEnvironment.BETA)],
                          [their_note.pk])
         # A third company without its own note series is blocked, though this one has BC01.
         third = _p3_company('tercera-bol', 'Tercera', tax_id='20100066605', legal_name='TERCERA SAC')
@@ -668,3 +673,168 @@ class AlertsTest(_Notes):
         FiscalDocument.objects.filter(pk=note.pk).update(issued_at=timezone.now() - timedelta(days=9))
         late = [c for c in _queue(self.company, FiscalEnvironment.BETA, timezone.now()) if 'nota(s) de boleta' in c.detail]
         self.assertEqual([c.level for c in late], [NO_GO])
+
+
+
+class _RejectNotes(_Sunat):
+    """SUNAT rejects the summary that carries notes (e.g. 2989) and accepts the boletas’ one."""
+
+    def get_ticket_status(self, *, ticket):
+        summary = FiscalDailySummary.objects.get(ticket=ticket)
+        if summary_kind(summary) == 'notas':
+            self.poll_calls += 1
+            return _ticket_result(ref_id=summary.identifier, receiver=manual.RUC, outcome=ProviderOutcome.REJECTED,
+                                  response_code='2989', ticket_status=TicketStatus.ERROR)
+        return super().get_ticket_status(ticket=ticket)
+
+
+class SeparateNotesSummaryTest(_Notes):
+    """
+    Notes of a boleta travel in their OWN daily summary, never with the day's boletas: a rejection (or an uncertain
+    send) caused by a note can never reject or strand the real boletas, and the reverse. Coordinator, 2026-12-06.
+    """
+
+    def kinds(self, summaries):
+        return sorted(summary_kind(s) for s in summaries)
+
+    def today_summaries(self):
+        return list(FiscalDailySummary.objects.filter(reference_date=self.today, issue_date=self.today)
+                    .exclude(lines__condition_code='3').order_by('pk'))
+
+    def setUp(self):
+        super().setUp()
+        self.boleta_note = self.credit_note(self.settled())       # today: boleta informed, its note signed
+        self.first = list(FiscalDailySummary.objects.values_list('pk', flat=True))
+
+    def new_summaries(self):
+        return list(FiscalDailySummary.objects.exclude(pk__in=self.first).order_by('pk'))
+
+    def test_both_summaries_in_one_scheduled_run(self):
+        self.real_boleta()
+        rc, output = self.auto(_Sunat())
+        self.assertEqual(rc, 0, output)
+        made = self.new_summaries()
+        self.assertEqual(self.kinds(made), ['boletas', 'notas'])
+        self.assertTrue(all(s.status == FiscalSummaryStatus.ACCEPTED for s in made))
+        self.assertEqual(len({s.identifier for s in FiscalDailySummary.objects.all()}),
+                         FiscalDailySummary.objects.count())
+
+    def test_a_rejected_notes_summary_leaves_the_boletas_accepted_and_unblocked(self):
+        boleta = self.real_boleta()
+        rc, output = self.auto(_RejectNotes())
+        self.assertEqual(rc, 2, output)
+        by_kind = {summary_kind(s): s for s in self.new_summaries()}
+        self.assertEqual(by_kind['boletas'].status, FiscalSummaryStatus.ACCEPTED)
+        self.assertEqual(by_kind['notas'].status, FiscalSummaryStatus.REJECTED)
+        self.assertTrue(FiscalDailySummaryDocument.objects.get(document=boleta, superseded=False).summary.is_accepted)
+        # The next boleta of the same day still goes; the rejected note is not resent by the machine.
+        later = self.real_boleta()
+        rc, output = self.auto(_Sunat())
+        self.assertEqual(rc, 2, output)
+        self.assertTrue(FiscalDailySummaryDocument.objects.get(document=later, superseded=False).summary.is_accepted)
+        self.assertFalse(FiscalDailySummaryDocument.objects.filter(document=self.boleta_note,
+                                                                   superseded=False).exists())
+
+    def test_an_uncertain_notes_summary_does_not_block_the_boletas_and_the_reverse(self):
+        self.auto(_Sunat(send='unknown'))                        # the notes summary: uncertain
+        [notes] = [s for s in self.new_summaries() if summary_kind(s) == 'notas']
+        self.assertEqual(notes.status, FiscalSummaryStatus.SUBMISSION_UNKNOWN)
+        boleta = self.real_boleta()
+        rc, output = self.auto(_Sunat())
+        self.assertEqual(rc, 4, output)
+        self.assertTrue(FiscalDailySummaryDocument.objects.get(document=boleta, superseded=False).summary.is_accepted)
+        # The reverse: an uncertain boletas summary of the day never holds a new note back.
+        FiscalDailySummary.objects.filter(pk=notes.pk).update(status=FiscalSummaryStatus.ACCEPTED)  # reconciled
+        stuck = self.real_boleta()
+        self.auto(_Sunat(send='unknown'))
+        self.assertEqual(FiscalDailySummaryDocument.objects.get(document=stuck, superseded=False).summary.status,
+                         FiscalSummaryStatus.SUBMISSION_UNKNOWN)
+        note = self.credit_note(self.settled_again(), key='nc-2')
+        rc, output = self.auto(_Sunat())
+        self.assertTrue(FiscalDailySummaryDocument.objects.get(document=note, superseded=False).summary.is_accepted,
+                        output)
+
+    def settled_again(self):
+        """A boleta informed by its own accepted summary (direct services: today's boletas run is uncertain)."""
+        boleta = self.real_boleta()
+        summary = generate_and_sign_daily_summaries(self.company, self.today, FiscalEnvironment.BETA,
+                                                    key_pem=KEY, cert_pem=CERT, kinds=('boletas',))[0]
+        sunat = _Sunat()
+        submit_daily_summary(summary, sunat)
+        poll_daily_summary(FiscalDailySummary.objects.get(pk=summary.pk), sunat)
+        return FiscalDocument.objects.get(pk=boleta.pk)
+
+    def test_a_notes_only_day(self):
+        rc, output = self.auto(_Sunat())
+        self.assertEqual(rc, 0, output)
+        [made] = self.new_summaries()
+        self.assertEqual(summary_kind(made), 'notas')
+        self.assertEqual(list(made.lines.values_list('document_id', flat=True)), [self.boleta_note.pk])
+        self.assertTrue(made.is_accepted)
+
+    # -- the manual command (fiscal_daily_summary) ------------------------------------------------------------
+
+    def manual(self, *extra, provider=None):
+        return self.run_command('--company', self.company.slug, '--date', self.today.isoformat(), *extra,
+                                provider=provider)
+
+    def manual_apply(self, provider):
+        return self.manual('--apply', '--actor', self.issuer.username, '--interval', '0', provider=provider)
+
+    def test_the_plan_lists_the_notes_apart(self):
+        other = self.real_boleta()
+        rc, output = self.manual()
+        self.assertEqual(rc, 0, output)
+        self.assertIn('Boletas firmadas sin resumen: 1', output)
+        self.assertIn(other.document_id, output)
+        self.assertIn('Notas de boleta firmadas sin resumen: 1', output)
+        self.assertIn(f'{self.boleta_note.document_id}  modifica {self.boleta_note.original_document.document_id}',
+                      output)
+        self.assertIn('un resumen aparte con 1 nota(s) de boleta', output)
+        self.assertIn('boletas=1 notas=1', self.done_line(output))
+        self.assertEqual(self.new_summaries(), [])
+
+    def test_apply_sends_both_and_reports_both(self):
+        self.real_boleta()
+        rc, output = self.manual_apply(_Sunat())
+        self.assertEqual(rc, 0, output)
+        made = self.new_summaries()
+        self.assertEqual(self.kinds(made), ['boletas', 'notas'])
+        self.assertTrue(all(s.is_accepted for s in made))
+        done = self.done_line(output)
+        for summary in made:
+            self.assertIn(summary.identifier, done)
+
+    def test_apply_on_a_notes_only_day(self):
+        rc, output = self.manual_apply(_Sunat())
+        self.assertEqual(rc, 0, output)
+        [made] = self.new_summaries()
+        self.assertEqual(summary_kind(made), 'notas')
+        self.assertIn('boletas=0 notas=1', self.done_line(output))
+
+    def test_apply_an_uncertain_boletas_summary_blocks_only_the_boletas(self):
+        self.real_boleta()
+        [boletas] = generate_and_sign_daily_summaries(self.company, self.today, FiscalEnvironment.BETA,
+                                                      key_pem=KEY, cert_pem=CERT, kinds=('boletas',))
+        FiscalDailySummary.objects.filter(pk=boletas.pk).update(status=FiscalSummaryStatus.SUBMISSION_UNKNOWN)
+        rc, output = self.manual_apply(_Sunat())
+        self.assertEqual(rc, 4, output)
+        self.assertIn('INCIERTO', output)
+        self.assertTrue(FiscalDailySummaryDocument.objects.get(document=self.boleta_note,
+                                                               superseded=False).summary.is_accepted)
+
+    def test_apply_a_rejected_notes_summary_leaves_the_boletas_accepted(self):
+        boleta = self.real_boleta()
+        rc, output = self.manual_apply(_RejectNotes())
+        self.assertEqual(rc, 2, output)
+        self.assertTrue(FiscalDailySummaryDocument.objects.get(document=boleta, superseded=False).summary.is_accepted)
+
+
+class SummaryPayloadKindTest(_Notes):
+    def test_the_panel_reads_each_summarys_kind(self):
+        self.credit_note(self.settled())
+        generate_and_sign_daily_summaries(self.company, self.today, FiscalEnvironment.BETA, key_pem=KEY, cert_pem=CERT)
+        client = APIClient()
+        client.force_authenticate(user=self.issuer)
+        rows = client.get('/api/admin/fiscal-summaries/').json()
+        self.assertEqual(sorted(row['kind'] for row in rows), ['boletas', 'notas'])

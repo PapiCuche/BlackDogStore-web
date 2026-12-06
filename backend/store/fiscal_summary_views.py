@@ -60,7 +60,9 @@ def _listed(queryset):
 
     return queryset.annotate(
         line_count=Count('lines'),
-        void_lines=Exists(FiscalDailySummaryDocument.objects.filter(summary=OuterRef('pk'), condition_code='3')))
+        void_lines=Exists(FiscalDailySummaryDocument.objects.filter(summary=OuterRef('pk'), condition_code='3')),
+        note_lines=Exists(FiscalDailySummaryDocument.objects.filter(
+            summary=OuterRef('pk'), document__document_type__in=('07', '08'))))
 
 
 def summary_payload(summary: FiscalDailySummary) -> dict:
@@ -76,7 +78,9 @@ def summary_payload(summary: FiscalDailySummary) -> dict:
     # Una marca de envío puesta: o hay un envío en curso, o uno murió a mitad y pudo
     # salir (revisión de #497). En ninguno de los dos casos se ofrece enviar.
     # Una marca vieja (envío interrumpido) es incierta: se ofrece revisar, nunca enviar.
-    from .fiscal_summary_services import CLAIM_IN_PROGRESS, CLAIM_INTERRUPTED, claim_state, is_void_summary
+    from .fiscal_summary_services import (
+        CLAIM_IN_PROGRESS, CLAIM_INTERRUPTED, KIND_BOLETAS, KIND_NOTES, claim_state, is_void_summary, summary_kind,
+    )
 
     claim = claim_state(summary) if not summary.ticket else ''
     submission_in_progress = claim == CLAIM_IN_PROGRESS
@@ -85,6 +89,9 @@ def summary_payload(summary: FiscalDailySummary) -> dict:
     # The list annotates both (`_listed`): one query for every row, not one per row (re-review of #514).
     void_summary = summary.void_lines if hasattr(summary, 'void_lines') else is_void_summary(summary)
     line_count = summary.line_count if hasattr(summary, 'line_count') else summary.lines.count()
+    # PR-6: the boletas' summary or the separate one of their notes.
+    kind = ((KIND_NOTES if summary.note_lines else KIND_BOLETAS) if hasattr(summary, 'note_lines')
+            else summary_kind(summary))
     can_submit = summary.status in (
         FiscalSummaryStatus.SIGNED, FiscalSummaryStatus.SUBMISSION_ERROR) and not claim and not void_summary
     can_poll = bool(summary.ticket) and summary.status == FiscalSummaryStatus.SUBMITTED
@@ -101,6 +108,7 @@ def summary_payload(summary: FiscalDailySummary) -> dict:
         'ticket': summary.ticket,
         'lines': line_count,
         'is_void_summary': void_summary,
+        'kind': kind,
         'response_code': summary.sunat_response_code,
         'response_message': summary.sunat_response_message,
         'is_accepted': summary.is_accepted,
