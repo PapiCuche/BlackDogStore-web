@@ -1,6 +1,55 @@
-# NEXT ACTION — 2026-12-04
+# NEXT ACTION — 2026-12-05 (mañana)
 
-## SUNAT tras R18 (2026-12-04) — evidencia BETA autorizada, ensayo de activación, series, NV-300
+## PRODUCCIÓN (prod-02) — R18.1 `6df349dc` desde 2026-12-04 21:57 (Lima); esquema `0201_fiscal_credential`; sana
+R18.1 = R18 `c1f76641` + #493 (tasa del IGV en cada línea del Resumen Diario). Backend `sha256:a5c24316…`, frontend sin
+cambios (`34e0810d…`). Vuelta atrás sólo de código a R18 (`release-c1f7664`) con
+`backups/release-r181/rollback_r181_driver.sh` (GO propio fuera de un fallo del despliegue). Kit `backups/release-r181/`.
+
+## SUNAT — 2026-12-05: una sola integración; credenciales existentes listas para copiar
+| Punto | Estado |
+|---|---|
+| Credenciales de la consola (Integraciones › SUNAT) | Comprobadas en sólo lectura (06:45): certificado vigente hasta el 26/10/2029, no autofirmado, con el RUC de la empresa; empresa dueña del RUC. **No se vuelven a pedir.** |
+| Migración a G6 (kit `backups/sunat-g6-import-r181/`) | Ensayo sobre copia aislada PASS (08:03, evidencia `backups/sunat-g6-import-rehearsal-r181-20261205-080409/`): borradores BETA y PRODUCCIÓN creados y comprobados; reintento sin escrituras; en la copia la versión de PRODUCCIÓN se activa y la emisión usa exactamente ese certificado; preflight de producción GO. **Espera GO.** |
+| #495 SUNAT-UNIFY-01 | Fusionado `e354629f`; sin desplegar; no hace falta para activar |
+| Evidencia BETA R18.1 | PASS (2026-12-04 23:03) |
+| Ensayo de activación R18.1 | PASS (2026-12-05 00:03) |
+| Series de PRODUCCIÓN | F001=60, B001=193, FC01=1, FD01=1, activas, sin usar |
+| Preflight PRODUCCIÓN | NO-GO sólo por interruptor de producción y consulta de CDR apagados |
+
+**GO siguientes, en orden (cada uno separado):**
+1. «GO migración credenciales SUNAT black-dog-store incluye borrador de producción» → `G6_IMPORT_ACK=go-migracion-credenciales-sunat-black-dog-store-incluye-produccion sh backups/sunat-g6-import-r181/g6_import_r181.sh apply` (minuto :03; sólo borradores).
+2. «GO interruptor SUNAT producción prod-02» → `sunat_switch_on.sh` (kit r181).
+3. «GO activación credenciales SUNAT producción black-dog-store» → el MASTER activa el borrador de PRODUCCIÓN en el panel (`PRODUCCION <RUC>`).
+4. «GO interruptor G6 credenciales» → `g6_switch_on.sh`.
+5. «GO activación SUNAT producción black-dog-store» → consola a PRODUCCIÓN (fuera de horario de ventas).
+6. «GO primera emisión real black-dog-store» (propuesto) → una factura y una boleta de ventas legítimas.
+
+**Pendiente del propietario:** confirmar en SOL que el sistema anterior no usaba un OSE (si lo usaba, darlo de baja),
+afiliación SEE – Del contribuyente, usuario SOL secundario con perfil de envío, certificado registrado en SOL;
+confirmaciones del contador (IGV, redondeo, contingencia, responsable del Resumen Diario).
+
+## (histórico) SUNAT — estado al 2026-12-04 23:05
+| Punto | Estado |
+|---|---|
+| Evidencia BETA R18 (18:03) | Facturas, NC, ND y Comunicación de Baja aceptadas por SUNAT BETA; **Resumen Diario rechazado 2992** (faltaba `cbc:Percent`). Causa de R18.1 |
+| Evidencia BETA R18.1 (23:03), «GO evidencia BETA R18.1 copia aislada» | **PASS**: 4 facturas, NC, ND, Resumen Diario (código 0, CDR) y Baja (código 0, CDR) aceptados; numeración sin huecos; idempotencia; C3b. Credenciales de prueba de SUNAT y certificado desechable; XML/CDR cifrados (32 archivos). `backups/sunat-beta-evidence-r18-20261204-230436/` |
+| Ensayo de activación (copia sin red) | PASS sobre R18 (19:04); repetición sobre R18.1 con las series reales programada a las 00:03 |
+| Series de PRODUCCIÓN | **Creadas** el 2026-12-04 ~22:50 por pedido del propietario («toma el control y cámbialo»), desde su sesión MASTER: F001=60, B001=193, FC01=1, FD01=1, empresa, activas. Verificadas en la base; 4 `fiscal_series_created` en auditoría; 0 comprobantes |
+| NV-300 | **Aplicado** 2026-12-04 20:03 (backup `db-20261204-200319`): la próxima nota de venta es NV-000300 |
+| G6 | Apagado; 0 credenciales por empresa. Scripts del interruptor G6 en preparación |
+| Preflight PRODUCCIÓN | NO-GO sólo por: interruptor apagado y consulta de CDR apagada (las series ya existen) |
+
+Kit SUNAT vigente: `backups/sunat-activation-r181/` (fijado a R18.1). Hallazgo del kit corregido: la regla de «minuto
+tranquilo» no encontraba ninguno con la crontab real; ahora sólo el :03 de cada hora.
+
+**Pendiente del propietario:** confirmar en SOL que el sistema anterior no usaba un OSE (si lo usaba, darlo de baja),
+afiliación SEE – Del contribuyente, usuario SOL secundario con perfil de envío, certificado registrado en SOL;
+confirmaciones del contador.
+**GO siguientes, en orden:** «GO migración credenciales SUNAT black-dog-store» → (versión PRODUCCIÓN propia) → «GO
+interruptor SUNAT producción prod-02» → «GO activación credenciales SUNAT producción black-dog-store» + «GO interruptor G6
+credenciales» → «GO activación SUNAT producción black-dog-store» → «GO primera emisión real black-dog-store» (propuesto).
+
+## (histórico, antes de R18.1 y de las series) SUNAT tras R18 (2026-12-04) — evidencia BETA autorizada, ensayo de activación, series, NV-300
 Decisiones del propietario del 2026-12-04 («GO BETA R18 Y DECISIONES DE ACTIVACIÓN SUNAT»), resumidas en
 [docs/sunat-series-g6-pausa-r18.md](sunat-series-g6-pausa-r18.md): series, orden de G6, pausa y primera emisión.
 
@@ -30,7 +79,7 @@ Decisiones del propietario del 2026-12-04 («GO BETA R18 Y DECISIONES DE ACTIVAC
   Lightsail sólo admite la IP del propietario. Los esperadores corren en el servidor igual.
 - **Producción sin cambios:** interruptores apagados, G6 apagado, 0 credenciales por empresa, 0 series.
 
-## PRODUCCIÓN (prod-02) — R18 `c1f76641` desde 2026-12-04 04:10:34 (Lima, cambio de imágenes; despliegue terminado 04:12:40), esquema `0201_fiscal_credential`; sana
+## (histórico) PRODUCCIÓN (prod-02) — R18 `c1f76641` desde 2026-12-04 04:10:34 (Lima, cambio de imágenes; despliegue terminado 04:12:40), esquema `0201_fiscal_credential`; sana
 Imágenes `rc-c1f7664` (backend `sha256:91dfe84e…`, frontend `sha256:34e0810d…`). Vuelta atrás sólo de código preparada
 hacia R17 `d9500293` (`release-d950029`) con `backups/release-r18/rollback_r18_driver.sh` (reintenta si el candado está
 ocupado; detiene el backend de R18, desmarca con `fiscal_submission_unknown --unmark --apply` y arranca R17; el esquema
