@@ -5,7 +5,7 @@
  *
  *   · el cliente, si la política de la empresa lo exige (y la búsqueda, sólo a quien puede buscar clientes);
  *   · los bloqueos, uno por uno: «sin problema», «bloqueado» o «sin verificar». Los que decide el sistema (IMEI
- *     inválido o duplicado) se muestran, no se responden. Un bloqueo marcado termina el flujo en NO ELEGIBLE, sin
+ *     inválido o duplicado) se muestran, no se responden. Un bloqueo marcado termina el flujo en NO APTO PARA RECEPCIÓN, sin
  *     importes: un bloqueo nunca se compensa con un valor menor;
  *   · la verificación asistida de cada identificador (IMEI 1, IMEI 2 si existe, o la serie): se abre la fuente oficial
  *     de la empresa en una pestaña nueva, se consulta a mano y se registra lo que se vio, con fecha y hora. No hay
@@ -387,16 +387,24 @@ function IdentityVerification({ check, sources, onCheck }: {
   );
 }
 
-/** NO ELEGIBLE: what blocks, and closing the check (which takes its assessment with it). Never an amount. */
+/** NO APTO PARA RECEPCIÓN: each cause with what can be done about it (the server's words), and closing the check
+ *  (which takes its assessment with it). Never an amount. */
 function NotEligiblePanel({ check, onCheck }: { check: DeviceCheck; onCheck: (check: DeviceCheck) => void }) {
   const [closing, setClosing] = useState(false);
   const labels = useMemo(() => new Map(check.blockers.map((b) => [b.code, b.label])), [check.blockers]);
   return (
     <div role="alert" className="space-y-3 rounded-xl border border-danger-border bg-danger-surface p-4">
-      <p className="text-lg font-bold text-danger">NO ELEGIBLE</p>
+      <p className="text-lg font-bold text-danger">NO APTO PARA RECEPCIÓN</p>
       <p className="text-sm text-foreground">
         {`Bloqueado por: ${check.blocked.map((code) => labels.get(code) ?? code).join(", ")}. Un bloqueo nunca se compensa con un valor menor ni con una aprobación: no hay importes ni cotización.`}
       </p>
+      {check.blocking?.length ? (
+        <ul aria-label="Qué se puede hacer" className="space-y-1.5 text-sm text-foreground">
+          {check.blocking.map((reason) => (
+            <li key={reason.code}><span className="font-semibold">{reason.label}</span>{reason.action ? ` — ${reason.action}` : ""}</li>
+          ))}
+        </ul>
+      ) : null}
       {check.status === "closed" ? (
         <p className="text-sm text-muted">La comprobación está cerrada y su evaluación, anulada.</p>
       ) : check.actions.close ? (

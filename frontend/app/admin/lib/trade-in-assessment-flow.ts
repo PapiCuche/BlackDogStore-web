@@ -2,7 +2,7 @@
  * TRADE-IN VALUATION PRO · fase 7 — la lógica pura de la evaluación guiada (docs/adr-trade-in-valuation.md §5, §6,
  * §8 punto 4). Sin red ni React.
  *
- *   * qué pasos se abren con lo que el servidor ya tiene (una comprobación con un bloqueo termina en NO ELEGIBLE:
+ *   * qué pasos se abren con lo que el servidor ya tiene (una comprobación con un bloqueo termina en NO APTO PARA RECEPCIÓN:
  *     no hay checklist ni importes);
  *   * el resumen del cálculo tal como lo congeló el servidor: deducciones aplicadas, las que no se cuentan dos veces
  *     y por qué, y los topes de grupo;
@@ -71,7 +71,7 @@ export function stepIndex(step: StepId): number {
 const CALCULATED = new Set(["calculated", "approved", "quoted"]);
 
 /**
- * The steps open now. Without an assessment only «Equipo»; a blocked device stops at its security (NO APTA: no
+ * The steps open now. Without an assessment only «Equipo»; a blocked device stops at its security (NO APTO PARA RECEPCIÓN: no
  * questions, no value); a cancelled one only shows what it was. While it is a draft every question step, the photos
  * and the valuation (where it is calculated) are open; the confirmation waits for a calculation.
  */
@@ -137,6 +137,8 @@ export type SummaryLine = {
   group: string;
   outcome: string;
   amount: string;
+  /** The server's share of the base («10.00»), or null (an old snapshot, a zero base). */
+  percent: string | null;
   reason?: string;
 };
 
@@ -150,8 +152,22 @@ export type Summary = {
 const STATUS_EFFECT_TEXT: Record<string, string> = {
   requires_approval: "Pide aprobación",
   pending_verification: "Deja pendiente de verificación",
-  not_eligible: "Deja el equipo NO ELEGIBLE",
+  not_eligible: "Deja el equipo NO APTO PARA RECEPCIÓN",
 };
+
+/** «Tarifa v3 · Reglas v7»: the versions a value was calculated with (the snapshot's own words). */
+export function versionsText(calculation: Pick<Calculation, "tariff" | "rules"> | null | undefined): string {
+  if (!calculation?.tariff && !calculation?.rules) return "";
+  return [calculation.tariff ? `Tarifa v${calculation.tariff.number}` : "", calculation.rules ? `Reglas v${calculation.rules.number}` : ""]
+    .filter(Boolean).join(" · ");
+}
+
+/** «(10 %)» after an amount, when the server said the share. */
+export function percentText(percent: string | null | undefined): string {
+  if (percent === null || percent === undefined || percent === "") return "";
+  const value = Number(percent);
+  return Number.isFinite(value) ? ` (${value.toLocaleString("es-PE", { maximumFractionDigits: 2 })} %)` : "";
+}
 
 export function summaryOf(calculation: Calculation, questions: Question[]): Summary {
   const byCode = new Map(questions.map((question) => [question.code, question]));
@@ -162,7 +178,7 @@ export function summaryOf(calculation: Calculation, questions: Question[]): Summ
   };
   const line = (raw: Calculation["lines"][number]): SummaryLine => ({
     factor: raw.factor, label: label(raw.factor), group: byCode.get(raw.factor)?.group ?? "",
-    outcome: outcome(raw.factor, raw.outcome), amount: raw.amount,
+    outcome: outcome(raw.factor, raw.outcome), amount: raw.amount, percent: raw.percent ?? null,
   });
   const applied = calculation.lines.filter((raw) => !raw.suppressed_by && Number(raw.amount) > 0).map(line);
   const suppressed = calculation.lines.filter((raw) => raw.suppressed_by).map((raw) => ({
@@ -197,9 +213,9 @@ export function eligibilityExplanation(
     case "not_eligible": {
       const blocked = calculation?.security?.blocked ?? [];
       if (blocked.length) {
-        return `NO ELEGIBLE por: ${blocked.map((code) => blockerLabels[code] ?? code).join(", ")}. Un bloqueo nunca se compensa con un valor menor: no hay importes ni cotización.`;
+        return `NO APTO PARA RECEPCIÓN por: ${blocked.map((code) => blockerLabels[code] ?? code).join(", ")}. Un bloqueo nunca se compensa con un valor menor: no hay importes ni cotización.`;
       }
-      return "NO ELEGIBLE por una regla de valorización de la empresa: no hay importes ni cotización.";
+      return "NO APTO PARA RECEPCIÓN por una regla de valorización de la empresa: no hay importes ni cotización.";
     }
     case "pending_verification":
       return "PENDIENTE DE VERIFICACIÓN: falta responder un bloqueo o registrar una verificación de identidad vigente. El valor es provisional y no se cotiza.";
@@ -246,7 +262,7 @@ const HINTS: Record<string, { step?: StepId; hint: string }> = {
   customer_required: { step: "security", hint: "La empresa pide identificar al cliente: elígelo en «Seguridad y procedencia»." },
   unanswered: { step: "exterior", hint: "Responde todas las preguntas: una sin responder no es «sin deducción»." },
   invalid_answer: { step: "exterior", hint: "Revisa la respuesta marcada." },
-  not_eligible: { step: "security", hint: "El equipo es NO ELEGIBLE: no tiene valor que ajustar y no se cotiza." },
+  not_eligible: { step: "security", hint: "El equipo es NO APTO PARA RECEPCIÓN: no tiene valor que ajustar y no se cotiza." },
   pending_verification: { step: "security", hint: "Completa los bloqueos y las verificaciones de identidad pendientes, y vuelve a calcular." },
   reason_required: { hint: "Escribe el motivo." },
   own_change: { hint: "Participaste en esta valorización: la aprueba otra persona con permiso de aprobación." },

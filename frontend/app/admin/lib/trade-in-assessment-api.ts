@@ -65,6 +65,8 @@ export type CheckBlocker = {
   state: BlockerState;
   source: "answer" | "computed" | "identity_record" | null;
   detail?: string | null;
+  /** What can be done about it (the server's words). */
+  action?: string;
 };
 
 export type IdentityRecord = {
@@ -105,6 +107,8 @@ export type DeviceCheck = {
   blockers: CheckBlocker[];
   identifiers: { slot: IdentifierSlot; state: string; record: number | null; valid_until: string | null }[];
   known_to_company: boolean;
+  /** NO APTO PARA RECEPCIÓN: each blocking cause with what can be done about it. */
+  blocking?: PreviewReason[];
   actions: { answer: boolean; record: boolean; close: boolean };
 };
 
@@ -170,6 +174,8 @@ export type CalculationLine = {
   rule_id: number;
   effect: string;
   amount: string;
+  /** The line's share of the base (the rule's own % for a percent rule); null on a zero base or an old snapshot. */
+  percent?: string | null;
   suppressed_by: string | null;
 };
 
@@ -177,7 +183,11 @@ export type Calculation = {
   lines: CalculationLine[];
   status_rules: { factor: string; rule_id: number; effect: string; outcome?: string }[];
   groups: Record<string, string>;
-  totals: { base: string; maximum: string; deductions: string; computed_value: string | null; offered_value?: string | null };
+  totals: {
+    base: string; maximum: string; deductions: string; computed_value: string | null; offered_value?: string | null;
+    /** The company's rounding step and the offer it gave by default (D1). */
+    rounding_step?: string | null; offered_default?: string | null;
+  };
   flags: string[];
   needs_approval: boolean;
   eligibility: Eligibility;
@@ -237,6 +247,8 @@ export type Assessment = AssessmentRow & {
   approval_note: string;
   created_by: string | null;
   cancel_reason: string;
+  /** NO APTO PARA RECEPCIÓN: each cause with what can be done about it (empty otherwise). */
+  blocking?: PreviewReason[];
   /** A quoted assessment's quote (its latest revision); null otherwise. */
   quote: number | null;
   actions: AssessmentActions;
@@ -302,7 +314,7 @@ export function calculateAssessment(id: number, adjustment: { offered_value?: st
 }
 
 /** Why a device is NOT ELIGIBLE, or what is still to verify: named by the server. */
-export type PreviewReason = { source: "security" | "rule" | "identifier"; code: string; label: string };
+export type PreviewReason = { source: "security" | "rule" | "identifier"; code: string; label: string; action?: string };
 
 /**
  * What «calcular» would freeze NOW (`POST assessments/<id>/preview/`): written nowhere. `provisional` while a question,

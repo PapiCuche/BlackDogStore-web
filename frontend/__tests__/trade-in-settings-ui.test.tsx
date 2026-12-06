@@ -148,6 +148,7 @@ describe('la política', () => {
       quote_validity_hours: 48, require_identified_customer: true, quote_conditions: '',
       optional_blockers: ['mdm_enrolled'],
       extra_blockers: [{ code: 'sin_factura', label: 'Sin comprobante de compra' }, { code: 'equipo_mojado', label: 'Equipo con humedad' }],
+      value_rounding_step: null,
     });
     expect(await screen.findByText('Política guardada.')).toBeInTheDocument();
   });

@@ -9,12 +9,13 @@
  * acciones. Los estimados internos llegan sólo a quien el servidor se los manda.
  */
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { formatMoney } from "../../../lib/trade-in-api";
 import { differenceText } from "../../../lib/trade-in-assessment-flow";
-import { QUOTE_STATUS_LABELS, type Quote } from "../../../lib/trade-in-assessment-api";
+import { QUOTE_STATUS_LABELS, fetchQuestions, type Question, type Quote } from "../../../lib/trade-in-assessment-api";
 import { internalButtonClass } from "../../internal-ui";
 import { EligibilityBadge, Fact, QuoteStatusBadge } from "../assessment/assessment-ui";
+import { CalculationSummary } from "../assessment/SummaryStep";
 import { QuoteActions } from "./QuoteActions";
 
 const APPROVAL_TEXT: Record<string, string> = {
@@ -47,6 +48,13 @@ function PublicLink({ url }: { url: string }) {
 export function TradeInQuoteDetail({ quote, onChange }: { quote: Quote; onChange: (quote: Quote) => void }) {
   const money = (value: string | null) => formatMoney(value, quote.currency);
   const difference = differenceText(quote.target_price, quote.difference, quote.offered_value, quote.currency);
+  const [questions, setQuestions] = useState<Question[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    // Only to NAME the breakdown's lines; without them the server's codes are shown. Never recalculates anything.
+    fetchQuestions(quote.assessment).then((data) => { if (!cancelled) setQuestions(data.results); }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [quote.assessment]);
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center gap-2">
@@ -74,6 +82,18 @@ export function TradeInQuoteDetail({ quote, onChange }: { quote: Quote; onChange
           </>
         ) : null}
       </dl>
+
+      {quote.calculation ? (
+        <section aria-label="Desglose del valor" className="space-y-2 rounded-xl border border-bd-border bg-surface p-4">
+          <h2 className="text-xs font-semibold uppercase tracking-widest text-muted">Desglose del valor (esta revisión)</h2>
+          <CalculationSummary questions={questions} assessment={{
+            eligibility: quote.eligibility, eligibility_label: quote.eligibility_label, calculation: quote.calculation,
+            computed_value: quote.computed_value, offered_value: quote.offered_value,
+            adjustment_reason: quote.adjustment_reason, purpose: quote.target_price !== null ? "trade_towards" : "valuation_only",
+            target_price: quote.target_price, difference: quote.difference,
+          }} />
+        </section>
+      ) : null}
 
       {quote.internal ? (
         <dl className="grid gap-4 rounded-xl border border-bd-border bg-surface p-4 sm:grid-cols-3" aria-label="Estimados internos">

@@ -32,6 +32,7 @@ import hashlib
 import hmac
 import re
 import unicodedata
+from decimal import Decimal, InvalidOperation
 from datetime import timedelta, timezone as dt_timezone
 
 from django.conf import settings
@@ -83,7 +84,41 @@ COMPUTED = frozenset({'imei_invalid', 'imei_duplicate'})
 ELIGIBLE = 'eligible'
 PENDING_VERIFICATION = 'pending_verification'
 NOT_ELIGIBLE = 'not_eligible'
-LABELS = {ELIGIBLE: 'APTO', PENDING_VERIFICATION: 'PENDIENTE DE VERIFICACIÓN', NOT_ELIGIBLE: 'NO ELEGIBLE'}
+LABELS = {ELIGIBLE: 'APTO', PENDING_VERIFICATION: 'PENDIENTE DE VERIFICACIÓN', NOT_ELIGIBLE: 'NO APTO PARA RECEPCIÓN'}
+
+#: What the counter can do about each platform blocker (owner's decision, 2026-12-05): shown next to the cause wherever
+#: «NO APTO PARA RECEPCIÓN» is shown. Generic on purpose: no maker, account service or shop is named here (AGENTS §2).
+BLOCKER_ACTIONS = {
+    'theft_or_loss_report': 'El identificador figura con reporte de robo o pérdida: no se recibe. Si el cliente '
+                            'afirma que el reporte ya se levantó, debe acreditarlo ante la fuente oficial; después, '
+                            'volver a comprobar.',
+    'imei_invalid': 'El IMEI o la serie no son válidos: revisa lo escrito contra lo que muestra el equipo. Si el '
+                    'equipo muestra ese número, no se recibe.',
+    'imei_duplicate': 'Ese identificador ya está en el stock o en otra comprobación abierta: retoma o cierra esa '
+                      'comprobación, o revisa el equipo del stock, y vuelve a comprobar.',
+    'imei_cloned': 'Hay indicios de IMEI clonado: no se recibe. Solicita la revisión de la fuente oficial antes de '
+                   'volver a comprobar.',
+    'imei_tampered': 'El IMEI parece alterado: no se recibe.',
+    'activation_lock': 'Bloqueo de activación activo: el cliente debe cerrar sesión en la cuenta del fabricante y '
+                       'quitar el equipo de esa cuenta; después, volver a comprobar.',
+    'previous_account': 'El equipo sigue vinculado a una cuenta anterior: el cliente debe desvincularlo y restablecer '
+                        'el equipo; después, volver a comprobar.',
+    'mdm_enrolled': 'El equipo está gestionado de forma remota (MDM): la organización dueña debe liberarlo; después, '
+                    'volver a comprobar.',
+    'illicit_signs': 'Hay indicios de origen ilícito: no se recibe y se informa al responsable de la tienda.',
+    'ownership_unproven': 'Falta acreditar la propiedad: pide al cliente la prueba que admite la empresa (comprobante '
+                          'de compra u otra) y vuelve a comprobar.',
+    'identifiers_mismatch': 'Los identificadores no coinciden con los del equipo: revisa la bandeja, los ajustes y la '
+                            'caja; si no coinciden, no se recibe.',
+    'dangerous_condition': 'El equipo está en una condición física peligrosa (p. ej. batería hinchada): no se recibe '
+                           'ni se manipula.',
+}
+#: A company's own blocker without an action of its own.
+EXTRA_BLOCKER_ACTION = 'Resuélvelo como indica el procedimiento de la empresa y vuelve a comprobar.'
+#: A company's valuation rule that leaves the device out.
+RULE_BLOCK_ACTION = ('Una regla de valorización de la empresa deja el equipo fuera: no se recibe. Si la respuesta fue '
+                     'un error, corrígela y vuelve a calcular.')
+MAX_ACTION = 300
 
 #: A clear record; a reported one blocks; an invalid one blocks as `imei_invalid`; the rest leave it pending.
 CLEAR_RESULTS = frozenset({TradeInIdentityRecord.RESULT_NO_REPORT, TradeInIdentityRecord.RESULT_DECLARED_CLEAR})
@@ -296,6 +331,21 @@ def clean_policy(data) -> dict:
         if len(text) > 2000:
             raise TariffError('Las condiciones admiten hasta 2000 caracteres.', field='quote_conditions')
         out['quote_conditions'] = text
+    if 'value_rounding_step' in data:
+        raw = data.get('value_rounding_step')
+        text = '' if raw is None else str(raw).strip().replace(',', '.')
+        if text == '':
+            out['value_rounding_step'] = None
+        else:
+            try:
+                step = Decimal(text)
+            except InvalidOperation:
+                raise TariffError('El redondeo es un importe mayor que 0 (hasta 10 000).',
+                                  field='value_rounding_step') from None
+            if isinstance(raw, bool) or not step.is_finite() or step <= 0 or step > Decimal('10000') \
+                    or step != step.quantize(Decimal('0.01')):
+                raise TariffError('El redondeo es un importe mayor que 0 (hasta 10 000).', field='value_rounding_step')
+            out['value_rounding_step'] = step.quantize(Decimal('0.01'))
     if 'extra_blockers' in data:
         raw = data.get('extra_blockers') or []
         if not isinstance(raw, list) or len(raw) > MAX_EXTRA:
@@ -308,8 +358,12 @@ def clean_policy(data) -> dict:
                 raise TariffError('Cada bloqueo propio tiene un código único (minúsculas, números y _) y un texto.',
                                   field='extra_blockers')
             refuse_identifiers(label, 'extra_blockers')
+            action = ' '.join(str((item or {}).get('action') or '').split())
+            if len(action) > MAX_ACTION:
+                raise TariffError(f'Lo que se puede hacer admite hasta {MAX_ACTION} caracteres.', field='extra_blockers')
+            refuse_identifiers(action, 'extra_blockers')
             seen.add(code)
-            extras.append({'code': code, 'label': label})
+            extras.append({'code': code, 'label': label, **({'action': action} if action else {})})
         out['extra_blockers'] = extras
     return out
 
@@ -659,6 +713,22 @@ def close_check(*, actor, company, check, reason, request=None):
 # The verdict
 # ---------------------------------------------------------------------------
 
+def blocker_action(code: str, policy=None) -> str:
+    """What can be done about a blocker: the platform's text, or the company's own for its own blocker."""
+    if code in BLOCKER_ACTIONS:
+        return BLOCKER_ACTIONS[code]
+    for extra in (getattr(policy, 'extra_blockers', None) or []):
+        if isinstance(extra, dict) and extra.get('code') == code and extra.get('action'):
+            return extra['action']
+    return EXTRA_BLOCKER_ACTION
+
+
+def blocking_reasons(codes, labels: dict, policy=None) -> list[dict]:
+    """Each security cause of NO APTO PARA RECEPCIÓN, named, with its action."""
+    return [{'source': 'security', 'code': code, 'label': labels.get(code, BLOCKERS.get(code, code)),
+             'action': blocker_action(code, policy)} for code in codes]
+
+
 def due_blockers(check) -> dict[str, str]:
     """The blockers this check answers: the mandatory floor ALWAYS, plus the ones frozen when it opened. An empty or
     damaged frozen set never makes a check eligible."""
@@ -721,9 +791,15 @@ def evaluate(check, *, now=None) -> dict:
         verdict = PENDING_VERIFICATION
     else:
         verdict = ELIGIBLE
+    # The policy is read only when a company's own blocker needs its action (a list of checks pays nothing for it).
+    policy = tariff.policy_of(check.company) if set(states) - set(BLOCKER_ACTIONS) else None
+    for code, row in states.items():
+        row['action'] = blocker_action(code, policy)
+    labels = {code: row['label'] for code, row in states.items()}
     return {'eligibility': verdict, 'label': LABELS[verdict], 'blocked': blocked, 'unverified': unverified,
             'unchecked_identifiers': unchecked, 'blockers': list(states.values()), 'identifiers': slots,
-            'known_to_company': check.known_to_company}
+            'known_to_company': check.known_to_company,
+            'blocking': blocking_reasons(blocked, labels, policy)}
 
 
 # ---------------------------------------------------------------------------

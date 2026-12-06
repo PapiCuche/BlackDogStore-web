@@ -214,7 +214,7 @@ class CalculationTest(SimpleTestCase):
         ])
         self.assertEqual(result['eligibility'], V.NOT_ELIGIBLE)
         self.assertIsNone(result['totals']['computed_value'])
-        self.assertEqual(result['eligibility_label'], 'NO ELEGIBLE')
+        self.assertEqual(result['eligibility_label'], 'NO APTO PARA RECEPCIÓN')
 
     def test_ranges_choices_filters_and_rounding(self):
         rule = R(id=1, factor='battery', effect='fixed', when_percent_gte=D('70'), when_percent_lt=D('80'),

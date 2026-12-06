@@ -6038,6 +6038,10 @@ class TradeInPolicy(models.Model):
     #: conditions printed with it. `db_default` for the previous release.
     quote_validity_hours = models.PositiveIntegerField(default=96, db_default=96)
     quote_conditions = models.TextField(max_length=2000, blank=True, default='', db_default='')
+    #: Trade-in v2 · D1 (0204). The offered value by default is rounded DOWN to this step (docs/adr-trade-in-v2-
+    #: cotizador.md §4.2 step 12). Empty = no rounding. Never rounds a manual offer, never rounds up.
+    value_rounding_step = models.DecimalField(max_digits=8, decimal_places=2, null=True, blank=True, default=None,
+                                              db_default=None)
     updated_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
     updated_at = models.DateTimeField(auto_now=True)
@@ -6055,6 +6059,11 @@ class TradeInPolicy(models.Model):
             models.CheckConstraint(
                 condition=models.Q(quote_validity_hours__gte=1) & models.Q(quote_validity_hours__lte=720),
                 name='trade_in_policy_quote_validity_hours'),
+            models.CheckConstraint(
+                condition=models.Q(value_rounding_step__isnull=True)
+                | (models.Q(value_rounding_step__gt=Decimal('0.00'))
+                   & models.Q(value_rounding_step__lte=Decimal('10000.00'))),
+                name='trade_in_policy_rounding_step'),
         ]
 
     def __str__(self):
@@ -6071,8 +6080,18 @@ class TradeInTariffImport(models.Model):
     STATUS_APPLIED = 'applied'
     STATUS_CHOICES = [(STATUS_PREVIEWED, 'Previsualizado'), (STATUS_APPLIED, 'Aplicado')]
 
+    #: Trade-in v2 · D1 (0204): an Excel file, a bulk % change or a duplicate of the tariff with a new validity. All
+    #: three are the same preview → all-or-nothing apply, and every version they write goes through the approval.
+    KIND_EXCEL = 'excel'
+    KIND_BULK = 'bulk'
+    KIND_COPY = 'copy'
+    KIND_CHOICES = [(KIND_EXCEL, 'Carga de Excel'), (KIND_BULK, 'Cambio masivo'), (KIND_COPY, 'Duplicado')]
+
     company = models.ForeignKey(Company, on_delete=models.PROTECT, related_name='trade_in_tariff_imports')
     status = models.CharField(max_length=10, choices=STATUS_CHOICES, default=STATUS_PREVIEWED)
+    kind = models.CharField(max_length=8, choices=KIND_CHOICES, default=KIND_EXCEL, db_default=KIND_EXCEL)
+    #: What a bulk change or a duplicate was asked (basis, fields, %, rounding, validity, reason).
+    params = models.JSONField(default=dict, blank=True, db_default={})
     original_filename = models.CharField(max_length=255, blank=True, default='')
     file_sha256 = models.CharField(max_length=64)
     #: The normalised rows with what each one would do (`trade_in_tariff_io.preview`).
@@ -6175,7 +6194,10 @@ class TradeInTariffVersion(models.Model):
 
     SOURCE_MANUAL = 'manual'
     SOURCE_IMPORT = 'import'
-    SOURCE_CHOICES = [(SOURCE_MANUAL, 'Panel'), (SOURCE_IMPORT, 'Carga de Excel')]
+    SOURCE_BULK = 'bulk'
+    SOURCE_COPY = 'copy'
+    SOURCE_CHOICES = [(SOURCE_MANUAL, 'Panel'), (SOURCE_IMPORT, 'Carga de Excel'), (SOURCE_BULK, 'Cambio masivo'),
+                      (SOURCE_COPY, 'Duplicado')]
 
     #: The columns that ARE the terms. Once a version is decided none of them changes again.
     TERMS_FIELDS = frozenset({
@@ -6511,7 +6533,7 @@ class TradeInRule(models.Model):
     EFFECT_CHOICES = [
         (EFFECT_NONE, 'Sin penalización'), (EFFECT_FIXED, 'Importe fijo'), (EFFECT_PERCENT, 'Porcentaje del valor base'),
         (EFFECT_REPAIR_COST, 'Costo de reparación'), (EFFECT_REQUIRES_APPROVAL, 'Requiere aprobación'),
-        (EFFECT_PENDING_VERIFICATION, 'Pendiente de verificación'), (EFFECT_NOT_ELIGIBLE, 'No elegible'),
+        (EFFECT_PENDING_VERIFICATION, 'Pendiente de verificación'), (EFFECT_NOT_ELIGIBLE, 'No apto para recepción'),
     ]
     MONEY_EFFECTS = frozenset({EFFECT_NONE, EFFECT_FIXED, EFFECT_PERCENT, EFFECT_REPAIR_COST})
     STATUS_EFFECTS = frozenset({EFFECT_REQUIRES_APPROVAL, EFFECT_PENDING_VERIFICATION, EFFECT_NOT_ELIGIBLE})
