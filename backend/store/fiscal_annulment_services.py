@@ -552,6 +552,41 @@ def poll(req: FiscalAnnulmentRequest, provider, *, actor=None, request=None) -> 
 
 # --- withdraw -------------------------------------------------------------------------------------
 
+_UNSET = object()
+
+
+def withdraw_refusal(req: FiscalAnnulmentRequest, *, void=_UNSET, note=_UNSET) -> str | None:
+    """
+    Why this request cannot be withdrawn, or None. ONE rule for the withdrawal itself (under its locks, with the rows
+    it locked) and for the `can_withdraw` the screen reads: what may have reached SUNAT is reconciled, never withdrawn.
+    """
+    if req.status in (S.ACCEPTED, S.REJECTED, S.DISCARDED):
+        return f'La solicitud ya está «{req.get_status_display().lower()}».'
+    void = req.void_communication if void is _UNSET else void
+    note = req.credit_note if note is _UNSET else note
+    if void is not None and (void.ticket or void.submitting_since
+                             or void.status not in (VS.GENERATED, VS.SIGNED, VS.SUBMISSION_ERROR)):
+        return f'La comunicación {void.identifier} pudo llegar a SUNAT: no se retira, se consulta.'
+    if note is not None and note.status not in (DS.PENDING, DS.GENERATED):
+        return f'La nota {note.document_id} ya está firmada: se envía o la decide el contador, no se retira.'
+    return None
+
+
+def allowed_actions(req: FiscalAnnulmentRequest) -> dict:
+    """
+    What the screen may offer (ADR §9.3): the same conditions the endpoints apply, never a second opinion.
+
+    `can_check` — `check/` would do something: resume a safe step of an open request (sign, send what was never
+    transmitted, settle a stale send) or ask SUNAT about a sent artifact, also after a stop for review. A blocked
+    decision has nothing to check. `can_withdraw` — `withdraw/` would accept it (`withdraw_refusal`).
+    The capability (`sales.fiscal.annul`) is still the caller's, checked by each endpoint.
+    """
+    can_check = req.mechanism != rules.MECHANISM_BLOCKED and (
+        req.status in FISCAL_ANNULMENT_OPEN_STATES
+        or (req.status == S.NEEDS_INTERVENTION and derived_status(req) in (S.AWAITING_RESPONSE, S.UNCERTAIN)))
+    return {'can_check': bool(can_check), 'can_withdraw': withdraw_refusal(req) is None}
+
+
 def withdraw(req: FiscalAnnulmentRequest, *, reason: str, actor, request=None) -> FiscalAnnulmentRequest:
     """
     A person withdraws a request that NOTHING sent to SUNAT, with a reason (ADR §5, `descartada`), and the document
@@ -574,25 +609,19 @@ def withdraw(req: FiscalAnnulmentRequest, *, reason: str, actor, request=None) -
         FiscalDocument.objects.select_for_update().filter(pk=req.document_id).only('pk').first()
         fresh = (FiscalAnnulmentRequest.objects.select_for_update(of=('self',))
                  .select_related('void_communication', 'credit_note', 'document').get(pk=req.pk))
-        if fresh.status in (S.ACCEPTED, S.REJECTED, S.DISCARDED):
-            raise AnnulmentConflict(f'La solicitud ya está «{fresh.get_status_display().lower()}».')
         detail = {'reason': reason}
         note = fresh.credit_note
         # The RA row itself, under the lock its sender's claim takes: a send that already claimed it (or got a
         # ticket) wins and the withdrawal is refused; once superseded here, the sender re-reads it and refuses.
         void = (FiscalVoidCommunication.objects.select_for_update().get(pk=fresh.void_communication_id)
                 if fresh.void_communication_id else None)
+        refusal = withdraw_refusal(fresh, void=void, note=note)
+        if refusal is not None:
+            raise AnnulmentConflict(refusal)
         if void is not None:
-            if void.ticket or void.submitting_since or void.status not in (VS.GENERATED, VS.SIGNED,
-                                                                            VS.SUBMISSION_ERROR):
-                raise AnnulmentConflict(
-                    f'La comunicación {void.identifier} pudo llegar a SUNAT: no se retira, se consulta.')
             FiscalVoidCommunicationDocument.objects.filter(void_communication=void).update(superseded=True)
             detail.update(void=void.identifier, spent_number=True)
         if note is not None:
-            if note.status not in (DS.PENDING, DS.GENERATED):
-                raise AnnulmentConflict(
-                    f'La nota {note.document_id} ya está firmada: se envía o la decide el contador, no se retira.')
             detail.update(credit_note=note.document_id, spent_number=True)
         old = fresh.status
         fresh.status = S.DISCARDED
@@ -603,21 +632,46 @@ def withdraw(req: FiscalAnnulmentRequest, *, reason: str, actor, request=None) -
     return fresh
 
 
+def _original(document: FiscalDocument) -> dict:
+    """The document the request is about, as it stands now: what the screen shows, nothing it must compute."""
+    from .accounting.fiscal_states import state
+
+    sunat = state(document)
+    return {
+        'id': document.pk,
+        'order_id': document.order_id,
+        'identifier': document.document_id,
+        'document_type_label': document.get_document_type_display(),
+        'customer_legal_name': document.customer_legal_name,
+        'currency': document.currency,
+        'total': str(document.total),
+        'issued_at': document.issued_at,
+        'sunat_state': {'code': sunat['code'], 'label': sunat['label']},
+        'has_xml': bool(document.signed_xml),
+        'has_cdr': bool(document.cdr_xml),
+    }
+
+
 def payload(req: FiscalAnnulmentRequest) -> dict:
     artifact = None
     if req.void_communication_id:
-        artifact = {'type': 'ra', 'id': req.void_communication_id,
-                    'identifier': req.void_communication.identifier,
-                    'status': req.void_communication.status, 'ticket': req.void_communication.ticket}
+        void = req.void_communication
+        artifact = {'type': 'ra', 'id': req.void_communication_id, 'identifier': void.identifier,
+                    'status': void.status, 'status_label': void.get_status_display(), 'ticket': void.ticket,
+                    'has_xml': bool(void.signed_xml), 'has_cdr': bool(void.cdr_xml)}
     elif req.credit_note_id:
-        artifact = {'type': 'credit_note', 'id': req.credit_note_id,
-                    'identifier': req.credit_note.document_id, 'status': req.credit_note.status}
+        note = req.credit_note
+        artifact = {'type': 'credit_note', 'id': req.credit_note_id, 'identifier': note.document_id,
+                    'status': note.status, 'status_label': note.get_status_display(),
+                    'has_xml': bool(note.signed_xml), 'has_cdr': bool(note.cdr_xml)}
     return {
         'id': req.pk,
         'document_id': req.document_id,
         'identifier': req.document.document_id,
+        'document': _original(req.document),
         'environment': req.environment,
         'intent': req.intent,
+        'intent_label': rules.INTENTS.get(req.intent, req.intent),
         'reason': req.reason_text,
         'request_key': req.request_key,
         'mechanism': req.mechanism,
@@ -633,6 +687,7 @@ def payload(req: FiscalAnnulmentRequest) -> dict:
         'sunat_code': req.sunat_code,
         'sunat_message': req.sunat_message,
         'artifact': artifact,
+        'actions': allowed_actions(req),
         'requested_by': req.requested_by_name,
         'created_at': req.created_at,
         'closed_at': req.closed_at,

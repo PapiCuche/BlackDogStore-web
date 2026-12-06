@@ -2,7 +2,7 @@
 FISCAL-ANNUL-01 — «Facturación → Anulaciones y ajustes SUNAT», the API (docs/adr-fiscal-anulaciones-ajustes.md §8–§9).
 
     POST admin/fiscal-annulments/preview/        the decision and its consequences          sales.fiscal.view
-    GET  admin/fiscal-annulments/                list (status, mechanism, search)            sales.fiscal.view
+    GET  admin/fiscal-annulments/                list (status, mechanism, search, dates)     sales.fiscal.view
     GET  admin/fiscal-annulments/{pk}/           detail with its events                      sales.fiscal.view
     POST admin/fiscal-annulments/                confirm: create, prepare and send           sales.fiscal.annul
     POST admin/fiscal-annulments/{pk}/check/     resume a safe step or ask SUNAT              sales.fiscal.annul
@@ -18,8 +18,9 @@ before any number is reserved.
 from __future__ import annotations
 
 import logging
+from datetime import date
 
-from django.db.models import Q
+from django.db.models import Prefetch, Q
 from rest_framework import permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -34,7 +35,10 @@ from .fiscal_views import (
 )
 from .inventory_views import _company_context
 from .fiscal_void_services import FiscalVoidInProgress
-from .models import FiscalAnnulmentRequest, FiscalAnnulmentStatus as S
+from .models import (
+    FiscalAnnulmentRequest, FiscalAnnulmentStatus as S, FiscalDailySummaryDocument,
+    FiscalVoidCommunicationDocument,
+)
 from .tenancy import visible_orders
 from .throttles import FiscalIssueThrottle, FiscalReadThrottle
 
@@ -42,6 +46,13 @@ logger = logging.getLogger(__name__)
 
 CAP_FISCAL_ANNUL = 'sales.fiscal.annul'
 ENDPOINT = 'fiscal_annulment'
+
+
+def _iso_date(value):
+    try:
+        return date.fromisoformat(str(value or '').strip()) if value else None
+    except ValueError:
+        return None
 
 
 def _body(request) -> dict:
@@ -161,12 +172,27 @@ class AdminFiscalAnnulmentListView(APIView):
             return error
         rows = (FiscalAnnulmentRequest.objects
                 .filter(company=company, document__order__in=visible_orders(request.user, company))
-                .select_related('document', 'void_communication', 'credit_note'))
+                .select_related('document', 'void_communication', 'credit_note')
+                # What `fiscal_states.state` derives the original's SUNAT state from, and the history: a fixed
+                # number of queries for the page, whatever its length.
+                .prefetch_related(
+                    Prefetch('document__summary_inclusions',
+                             queryset=FiscalDailySummaryDocument.objects.select_related('summary').order_by('pk')),
+                    Prefetch('document__void_inclusions',
+                             queryset=FiscalVoidCommunicationDocument.objects.select_related('void_communication')
+                             .order_by('pk')),
+                    'events'))
         params = request.query_params
         if params.get('status'):
             rows = rows.filter(status=params['status'])
         if params.get('mechanism'):
             rows = rows.filter(mechanism=params['mechanism'])
+        # The day the request was made, in the company's local time (TIME_ZONE). A malformed date is ignored.
+        since, until = _iso_date(params.get('date_from')), _iso_date(params.get('date_to'))
+        if since:
+            rows = rows.filter(created_at__date__gte=since)
+        if until:
+            rows = rows.filter(created_at__date__lte=until)
         query = (params.get('q') or '').strip()
         if query:
             series, _dash, number = query.partition('-')
