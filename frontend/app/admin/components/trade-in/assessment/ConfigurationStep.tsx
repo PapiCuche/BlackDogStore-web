@@ -40,7 +40,7 @@ export function ConfigurationStep({ assessment, onContinue }: { assessment: Asse
             <ConfiguratorStep key={role.key} name={`tradein-config-${role.key}`}
               attribute={{ id: index + 1, name: role.name, role: role.key, kind: "", varies: false,
                 options: [{ id: 1, label: String(choice[role.key]), swatch_hex: "" }] }}
-              isChecked={() => true} stateOf={() => ({ possible: true })} onToggle={() => undefined} />
+              isChecked={() => true} stateOf={() => ({ possible: true })} onToggle={() => undefined} disabled />
           ))}
         </div>
       ) : (

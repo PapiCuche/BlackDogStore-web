@@ -335,3 +335,71 @@ describe('permisos', () => {
     expect(screen.queryAllByRole('button')).toHaveLength(0);
   });
 });
+
+
+describe('revisión independiente (PR C)', () => {
+  it('una respuesta dada mientras se guarda no se pierde: sigue sin guardar y va en el siguiente guardado', async () => {
+    let release: (() => void) | null = null;
+    const puts: Record<string, string>[] = [];
+    await openResumed({
+      'PUT trade-in/assessments/11/answers/': (init) => {
+        puts.push(bodyOf(init).answers);
+        return reply(200, assessment({ answers: bodyOf(init).answers }));
+      },
+    });
+    // The first PUT waits until the test releases it.
+    const base = send.getMockImplementation()!;
+    send.mockImplementation(async (url: string, init?: RequestInit) => {
+      if ((init?.method ?? 'GET') === 'PUT' && puts.length === 0) {
+        await new Promise<void>((resolve) => { release = resolve; });
+      }
+      return base(url, init);
+    });
+    fireEvent.click(within(await screen.findByRole('radiogroup', { name: 'Pantalla' })).getByRole('radio', { name: 'Con detalle' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar y continuar' }));
+    await waitFor(() => expect(release).not.toBeNull());
+    // While the save is in flight nothing navigates.
+    expect(screen.getByRole('button', { name: 'Guardar y continuar' })).toBeDisabled();
+    for (const button of stepButtons()) expect(button).toBeDisabled();
+    // A chip tapped meanwhile.
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: 'Tapa trasera' })).getByRole('radio', { name: 'No funciona' }));
+    await act(async () => { release!(); });
+    expect(await screen.findByRole('heading', { name: 'Pantalla y batería', level: 2 })).toBeInTheDocument();
+    expect(puts).toEqual([{ pantalla: 'detail' }]);
+    // The next save sends it: it was never marked saved.
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar y continuar' }));
+    await screen.findByRole('heading', { name: 'Pruebas funcionales', level: 2 });
+    expect(puts).toEqual([{ pantalla: 'detail' }, { tapa: 'not_working' }]);
+  });
+
+  it('cambiar de evaluación dentro de la espera no pide la vista previa de la anterior', async () => {
+    jest.useFakeTimers();
+    await openResumed();
+    fireEvent.click(within(await screen.findByRole('radiogroup', { name: 'Pantalla' })).getByRole('radio', { name: 'Con detalle' }));
+    // Within the 400 ms, back to «Equipo» (leaving saves) and «Nueva evaluación»: the timer must not fire for 11.
+    await act(async () => { fireEvent.click(stepButtons()[0]); });
+    await act(async () => { await Promise.resolve(); });
+    fireEvent.click(await screen.findByRole('button', { name: 'Nueva evaluación' }));
+    const before = calls('POST', 'trade-in/assessments/11/preview/').length;
+    await act(async () => { jest.advanceTimersByTime(PREVIEW_DELAY_MS * 2); });
+    expect(calls('POST', 'trade-in/assessments/11/preview/')).toHaveLength(before);
+  });
+
+  it('cerrar o recargar la pestaña con respuestas sin guardar avisa; guardadas, no', async () => {
+    await openResumed();
+    const leave = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+    expect(leave()).toBe(true);                              // nothing unsaved: not prevented
+    fireEvent.click(within(await screen.findByRole('radiogroup', { name: 'Pantalla' })).getByRole('radio', { name: 'Con detalle' }));
+    expect(leave()).toBe(false);                             // unsaved: the browser asks
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar y continuar' }));
+    await screen.findByRole('heading', { name: 'Pantalla y batería', level: 2 });
+    expect(leave()).toBe(true);
+  });
+
+  it('«Configuración» es de sólo lectura: sus opciones no se pueden tocar', async () => {
+    await openResumed();
+    fireEvent.click(stepButtons()[1]);
+    const capacity = await screen.findByRole('radiogroup', { name: 'Capacidad' });
+    for (const radio of within(capacity).getAllByRole('radio')) expect(radio).toBeDisabled();
+  });
+});

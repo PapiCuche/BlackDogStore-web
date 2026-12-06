@@ -491,7 +491,7 @@ test.describe("parte de pago de punta a punta", () => {
     await openWizard(page);
     await expectNoPageOverflow(page, "evaluación · identificación");
     await identify(page, IMEIS.mobile);
-    await expectNoPageOverflow(page, "evaluación · seguridad");
+    await expectNoPageOverflow(page, "evaluación · configuración");
     await secure(page, () => expectNoPageOverflow(page, "evaluación · registrar verificación"));
     await expectNoPageOverflow(page, "evaluación · accesorios");
     // A detail on the screen (−10 %) and a healthy battery: APTO CON DESCUENTOS, no approval needed.

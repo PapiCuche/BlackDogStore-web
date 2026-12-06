@@ -63,7 +63,13 @@ import { ValuationStep } from "./ValuationStep";
 /** How long the wizard waits after the last change before asking the server for the preview. */
 export const PREVIEW_DELAY_MS = 400;
 
-function Stepper({ current, reachable, onGoTo }: { current: StepId; reachable: StepId[]; onGoTo: (step: StepId) => void }) {
+function Stepper({ current, reachable, onGoTo, disabled = false }: {
+  current: StepId;
+  reachable: StepId[];
+  onGoTo: (step: StepId) => void;
+  /** A save in flight: no step changes until it lands. */
+  disabled?: boolean;
+}) {
   return (
     <nav aria-label="Pasos de la evaluación">
       <ol className="flex gap-2 overflow-x-auto pb-1">
@@ -72,7 +78,7 @@ function Stepper({ current, reachable, onGoTo }: { current: StepId; reachable: S
           const active = step.id === current;
           return (
             <li key={step.id} className="shrink-0">
-              <button type="button" disabled={!open} aria-current={active ? "step" : undefined} onClick={() => onGoTo(step.id)}
+              <button type="button" disabled={!open || disabled} aria-current={active ? "step" : undefined} onClick={() => onGoTo(step.id)}
                 className={`inline-flex min-h-11 items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground/30 disabled:cursor-not-allowed disabled:opacity-40 ${
                   active ? "border-foreground bg-foreground text-background" : "border-bd-border bg-surface text-foreground"}`}>
                 <span aria-hidden="true">{index + 1}</span>
@@ -181,6 +187,9 @@ export function AssessmentWizard() {
   const [showMissing, setShowMissing] = useState(false);
   const [explained, setExplained] = useState<Explained | null>(null);
   const [busy, setBusy] = useState(false);
+  // A save in flight: nothing navigates or calculates until it lands (an answer given meanwhile stays unsaved).
+  const [saving, setSaving] = useState(false);
+  const savingNow = useRef(false);
   // -- the live value -----------------------------------------------------------------------------------------
   const [preview, setPreview] = useState<AssessmentPreview | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
@@ -241,6 +250,14 @@ export function AssessmentWizard() {
 
   useEffect(() => () => { if (timer.current !== null) window.clearTimeout(timer.current); }, []);
 
+  /** No preview of the assessment that leaves the screen: its timer stops and any answer in flight is ignored. */
+  const stopPreview = useCallback(() => {
+    if (timer.current !== null) window.clearTimeout(timer.current);
+    timer.current = null;
+    asked.current += 1;
+    setPreviewBusy(false);
+  }, []);
+
   // The questions of the assessment on screen (set by `adopt` when another one opens).
   useEffect(() => {
     if (assessmentId === null) return;
@@ -254,6 +271,7 @@ export function AssessmentWizard() {
   /** ANOTHER assessment on screen: its saved answers, nothing unsaved, and a first preview. A save or a calculation
    *  of the same one goes through `setAssessment` and keeps what is on screen. */
   const adopt = useCallback((next: Assessment) => {
+    stopPreview();
     latest.current = { answers: next.answers ?? {}, dirty: new Set() };
     setAnswers(next.answers ?? {});
     setDirty(new Set());
@@ -266,7 +284,7 @@ export function AssessmentWizard() {
     setExplained(null);
     setAssessment(next);
     if (next.actions.edit) void askPreview(next.id);
-  }, [askPreview]);
+  }, [askPreview, stopPreview]);
 
   const answer = useCallback((code: string, value: string) => {
     if (!assessment || !assessment.actions.edit) return;
@@ -277,16 +295,26 @@ export function AssessmentWizard() {
     schedulePreview(assessment.id);
   }, [assessment, schedulePreview]);
 
-  /** Save what is not saved yet (the existing `PUT answers/`). False when the server refused it: stay. */
+  /**
+   * Save what is not saved yet (the existing `PUT answers/`). False when the server refused it: stay. An answer given
+   * while the save is in flight is NOT marked saved: only the codes sent that still hold the value sent leave the
+   * unsaved set, merged into the CURRENT answers (never into the copy taken before the wait).
+   */
   const saveDraft = useCallback(async (): Promise<boolean> => {
     const { answers: typed, dirty: unsaved } = latest.current;
     if (!assessment || !unsaved.size || !assessment.actions.edit) return true;
-    const subset = Object.fromEntries([...unsaved].map((code) => [code, (typed[code] ?? "").trim()]));
+    if (savingNow.current) return false;
+    const sent = Object.fromEntries([...unsaved].map((code) => [code, (typed[code] ?? "").trim()]));
+    savingNow.current = true;
+    setSaving(true);
     try {
-      const saved = await saveAnswers(assessment.id, subset);
+      const saved = await saveAnswers(assessment.id, sent);
+      const now = latest.current;
+      const still = new Set([...now.dirty].filter((code) =>
+        !(code in sent) || (now.answers[code] ?? "").trim() !== sent[code]));
+      latest.current = { answers: now.answers, dirty: still };
+      setDirty(still);
       setAssessment(saved);
-      setDirty(new Set());
-      latest.current = { answers: typed, dirty: new Set() };
       setExplained(null);
       void askPreview(saved.id);
       return true;
@@ -295,8 +323,32 @@ export function AssessmentWizard() {
       if (err instanceof TradeInApiError && err.field && err.field !== "answers") setProblems({ [err.field]: err.message });
       setExplained(why);
       return false;
+    } finally {
+      savingNow.current = false;
+      setSaving(false);
     }
   }, [assessment, askPreview]);
+
+  /** Save until nothing is left unsaved (an answer given during a save goes in the next one). */
+  const saveAll = useCallback(async (): Promise<boolean> => {
+    for (let round = 0; round < 3; round++) {
+      if (!(await saveDraft())) return false;
+      if (!latest.current.dirty.size) return true;
+    }
+    return !latest.current.dirty.size;
+  }, [saveDraft]);
+
+  // Closing or reloading the tab with unsaved answers asks first. Navigating away INSIDE the app (a menu link) is
+  // out of scope here: the Next router has no reliable hook for it; leaving a step saves, so little is at risk.
+  useEffect(() => {
+    if (!dirty.size) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
 
   /** An open check without an assessment: back to «Equipo» with it (open the assessment, or close it). */
   const takeCheck = useCallback(async (id: number) => {
@@ -326,6 +378,9 @@ export function AssessmentWizard() {
 
   /** Back to a blank start (everything saved is already on the server). */
   const startOver = useCallback(() => {
+    stopPreview();
+    latest.current = { answers: {}, dirty: new Set() };
+    setDirty(new Set());
     setAssessment(null);
     setCheck(null);
     setQuote(null);
@@ -334,7 +389,7 @@ export function AssessmentWizard() {
     setStep("identify");
     window.history.replaceState(null, "", "/admin/trade-in/assessments/new");
     void loadInProgress();
-  }, [loadInProgress]);
+  }, [loadInProgress, stopPreview]);
 
   useEffect(() => {
     let cancelled = false;
@@ -364,6 +419,7 @@ export function AssessmentWizard() {
 
   /** Leaving a step saves its answers first (going back never loses them); a refusal keeps the person here. */
   const goTo = useCallback(async (next: StepId) => {
+    if (savingNow.current) return;          // the buttons are off meanwhile; a key press must not slip through
     if (await saveDraft()) showStep(next);
   }, [saveDraft, showStep]);
 
@@ -395,7 +451,8 @@ export function AssessmentWizard() {
     setBusy(true);
     setExplained(null);
     try {
-      if (!(await saveDraft())) return;
+      // Everything on screen is saved first, an answer given during a save included: the server freezes THAT.
+      if (!(await saveAll())) return;
       const done = await calculateAssessment(assessment.id);
       setAssessment(done);
       void askPreview(done.id);
@@ -404,7 +461,7 @@ export function AssessmentWizard() {
     } finally {
       setBusy(false);
     }
-  }, [assessment, saveDraft, askPreview]);
+  }, [assessment, saveAll, askPreview]);
 
   if (loadError) return <p role="alert" className="rounded-lg border border-danger-border bg-danger-surface px-4 py-3 text-sm text-danger">{loadError}</p>;
   if (!context) return <p className="text-sm text-muted">Cargando…</p>;
@@ -435,7 +492,7 @@ export function AssessmentWizard() {
 
   return (
     <div className="space-y-4">
-      <Stepper current={current} reachable={reachable} onGoTo={(next) => void goTo(next)} />
+      <Stepper current={current} reachable={reachable} disabled={saving} onGoTo={(next) => void goTo(next)} />
       <ProgressBar step={current} answered={answeredCount} total={all.length} />
       {assessment ? (
         <p className="flex flex-wrap items-center gap-2 text-sm">
@@ -467,7 +524,7 @@ export function AssessmentWizard() {
               <p>{`El equipo ya está registrado: ${assessment.device} (${assessment.imei || assessment.serial}), en ${assessment.branch_name}.`}</p>
               <p className="text-muted">Para valorizar otro equipo, empieza una evaluación nueva.</p>
               <div className="flex flex-wrap gap-2">
-                <button type="button" className={internalPrimaryButtonClass} onClick={() => goNext("identify")}>Continuar</button>
+                <button type="button" className={internalPrimaryButtonClass} disabled={saving} onClick={() => goNext("identify")}>Continuar</button>
                 <button type="button" className={internalButtonClass} onClick={startOver}>Nueva evaluación</button>
               </div>
             </div>
@@ -481,7 +538,7 @@ export function AssessmentWizard() {
                 <QuestionStep questions={questionsOfStep(questions, current)} answers={answers} onAnswer={answer}
                   editable={editable} missing={missing} problems={problems} />
                 <ExplainedNotice explained={explained} onGoTo={(next) => void goTo(next)} />
-                <button type="button" className={internalPrimaryButtonClass} onClick={() => goNext(current)}>
+                <button type="button" className={internalPrimaryButtonClass} disabled={saving} onClick={() => goNext(current)}>
                   {editable ? "Guardar y continuar" : "Continuar"}
                 </button>
               </div>
@@ -494,7 +551,7 @@ export function AssessmentWizard() {
           ) : null}
           {current === "photos" && assessment ? <PhotosStep onContinue={() => goNext("photos")} /> : null}
           {current === "summary" && assessment ? (
-            <ValuationStep assessment={assessment} questions={all} answers={answers} dirty={dirty.size > 0} busy={busy}
+            <ValuationStep assessment={assessment} questions={all} answers={answers} dirty={dirty.size > 0} busy={busy || saving}
               explained={explained} blockerLabels={blockerLabels} onCalculate={() => void calculate()}
               onCalculated={onAssessmentChanged} onContinue={() => void goTo("review")} onGoTo={(next) => void goTo(next)} />
           ) : null}
