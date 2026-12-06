@@ -13,7 +13,8 @@ TRADE-IN V2 · slice F — private condition photos of an assessment (docs/adr-t
   * REQUIRED SHOTS: front, back, edges, screen on — and damage evidence when an answer reports damage. The company's
     policy decides whether a calculation needs them; the calculation freezes the live photos by id and hash;
   * REMOVED: the row stays with its hash (what was valued), its object leaves the storage. Photos of assessments
-    cancelled long ago are purged by `purge_trade_in_photos` (dry run by default).
+    cancelled long ago are purged by `purge_trade_in_photos` (dry run by default). `purged_at` says the object is
+    GONE: a delete that fails leaves it empty and the next purge retries it.
 
 Nothing here buys, pays or receives a device.
 """
@@ -24,6 +25,7 @@ import uuid
 from datetime import timedelta
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from . import evidence_images
@@ -115,7 +117,7 @@ def add(*, actor, company, assessment, upload, data, request=None) -> TradeInAss
     if len(note) > MAX_NOTE:
         raise TariffError(f'La nota admite hasta {MAX_NOTE} caracteres.', field='note')
     assessments._refuse_identifiers(note, 'note', assessment.device_check)
-    factor_code = str(data.get('factor') or '').strip()[:60]
+    factor_code = _factor_code(company, assessment, data.get('factor'))
     try:
         processed = evidence_images.process(raw)
     except evidence_images.EvidenceImageError as exc:
@@ -161,34 +163,63 @@ def remove(*, actor, company, assessment, photo, reason, request=None) -> TradeI
             pk=photo.pk, assessment=locked, deleted_at__isnull=True).first()
         if photo is None:
             raise TariffError('No encontrado.', code='not_found')
-        now = timezone.now()
-        photo.deleted_at, photo.deleted_by, photo.delete_reason, photo.purged_at = now, actor, reason, now
-        photo.save(update_fields=['deleted_at', 'deleted_by', 'delete_reason', 'purged_at'])
+        photo.deleted_at, photo.deleted_by, photo.delete_reason = timezone.now(), actor, reason
+        photo.save(update_fields=['deleted_at', 'deleted_by', 'delete_reason'])
         fields = assessments._back_to_draft(locked)
         if fields:
             locked.save(update_fields=[*fields, 'updated_at'])
         _audit(actor=actor, company=company, action='trade_in_photo_removed', photo=photo, request=request,
                sha256=photo.sha256)
-        key = photo.storage_key
-        transaction.on_commit(lambda: storage.delete_quietly(key))
+        pk, key = photo.pk, photo.storage_key
+        # `purged_at` is set only once the object really left the storage; a failed delete is retried by `purge`.
+        transaction.on_commit(lambda: _drop_object(pk, key))
     return photo
+
+
+def _factor_code(company, assessment, raw) -> str:
+    """The question a photo illustrates: empty, or the code of one of THIS assessment's questions — never free
+    text, and never an identifier."""
+    code = ' '.join(str(raw or '').split())
+    if not code:
+        return ''
+    assessments._refuse_identifiers(code, 'factor', assessment.device_check)
+    try:
+        codes = {question['code'] for question in assessments.questions(company, assessment)}
+    except TariffError:
+        codes = set()
+    if code not in codes:
+        raise TariffError('Esa pregunta no es de esta evaluación.', code='invalid_factor', field='factor')
+    return code
+
+
+def _drop_object(pk, key) -> bool:
+    """Delete the object and, only when that worked, record when on the row (once)."""
+    if not storage.delete_quietly(key):
+        return False
+    TradeInAssessmentPhoto.objects.filter(pk=pk, purged_at__isnull=True).update(purged_at=timezone.now())
+    return True
 
 
 def purge(*, days: int, apply: bool = False, now=None) -> int:
     """
-    The photos of assessments cancelled more than `days` ago: their objects leave the storage and the rows say when.
-    Dry run unless `apply`. Idempotent.
+    The photos of assessments cancelled more than `days` ago, and the photos already withdrawn whose object is still
+    there (a delete that failed): their objects leave the storage and the rows say when. Dry run unless `apply`.
+    Idempotent. A delete that fails leaves its row unpurged, so the next run retries it. Returns how many were (or
+    would be) purged.
     """
     now = now or timezone.now()
-    due = (TradeInAssessmentPhoto.objects.filter(purged_at__isnull=True,
-                                                 assessment__status=TradeInAssessment.STATUS_CANCELLED,
-                                                 assessment__cancelled_at__lt=now - timedelta(days=days))
+    cancelled = Q(assessment__status=TradeInAssessment.STATUS_CANCELLED,
+                  assessment__cancelled_at__lt=now - timedelta(days=days))
+    due = (TradeInAssessmentPhoto.objects.filter(cancelled | Q(deleted_at__isnull=False), purged_at__isnull=True)
            .select_related('assessment'))
     rows = list(due)
     if not apply:
         return len(rows)
+    purged = 0
     for photo in rows:
-        storage.delete_quietly(photo.storage_key)
+        if not storage.delete_quietly(photo.storage_key):
+            continue
+        purged += 1
         fields = ['purged_at']
         photo.purged_at = now
         if photo.deleted_at is None:
@@ -199,4 +230,4 @@ def purge(*, days: int, apply: bool = False, now=None) -> int:
                           target_id=photo.pk, metadata={'company_id': photo.company_id, 'photo_id': photo.pk,
                                                         'assessment_id': photo.assessment_id},
                           company=photo.assessment.company)
-    return len(rows)
+    return purged

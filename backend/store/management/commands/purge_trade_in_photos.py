@@ -2,7 +2,9 @@
 Trade-in v2 · F — purge the private photos of assessments cancelled more than N days ago.
 
 Dry run by default: it says how many it would purge. With `--apply` their objects leave the private storage and each
-row records when (its hash stays: what was valued). Idempotent; meant for a nightly cron (its line, with its own GO).
+row records when (its hash stays: what was valued). It also retries the withdrawn photos whose object a failed delete
+left behind: a row is marked purged only once its object is gone. Idempotent; meant for a nightly cron (its line,
+with its own GO).
 """
 from django.core.management.base import BaseCommand
 

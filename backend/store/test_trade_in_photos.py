@@ -145,6 +145,18 @@ class UploadTest(PhotoBase):
         res = self.upload(created['id'], 'front', note='IMEI 356938035643809', expect=400)
         self.assertEqual(res['field'], 'note')
 
+    def test_the_factor_is_one_of_this_assessments_questions_and_never_an_identifier(self):
+        """#511 review (LOW): the free `factor` text is checked like the note, and must name a question of this
+        assessment."""
+        created = self.opened()
+        photo = self.upload(created['id'], 'front', factor='pantalla')
+        self.assertEqual(TradeInAssessmentPhoto.objects.get(pk=photo['id']).factor_code, 'pantalla')
+        res = self.upload(created['id'], 'back', factor='IMEI 356938035643809', expect=400)
+        self.assertEqual(res['field'], 'factor')
+        res = self.upload(created['id'], 'back', factor='no-existe', expect=400)
+        self.assertEqual((res['field'], res['code']), ('factor', 'invalid_factor'))
+        self.upload(created['id'], 'back', factor='')                                    # no question: allowed
+
     def test_the_audit_names_the_photo_never_the_storage_key(self):
         created = self.opened()
         photo = self.upload(created['id'], 'front')
@@ -271,6 +283,62 @@ class RemoveAndPurgeTest(PhotoBase):
         purged = TradeInAssessmentPhoto.objects.get(pk=old_photo['id'])
         self.assertIsNotNone(purged.purged_at)
         call_command('purge_trade_in_photos', '--days', '30', '--apply', stdout=io.StringIO())   # idempotent
+
+
+class FailedDeleteIsRetriedTest(PhotoBase):
+    """#511 review (IMPORTANT): `purged_at` says the object LEFT the storage. A delete that failed is not recorded as
+    done, and the next purge retries it."""
+
+    def broken_storage(self):
+        broken = mock.Mock()
+        broken.delete.side_effect = OSError('storage down')
+        return mock.patch.object(evidence_storage, 'get_storage', return_value=broken)
+
+    def remove(self, assessment_id, photo_id):
+        res = self.api(self.valuer).delete(f'{URL}assessments/{assessment_id}/photos/{photo_id}/',
+                                           {'reason': 'Foto movida'}, format='json')
+        self.assertEqual(res.status_code, 200, res.content)
+
+    def test_a_removal_whose_delete_fails_stays_unpurged_until_the_next_purge(self):
+        created = self.opened()
+        photo = self.upload(created['id'], 'front')
+        key = TradeInAssessmentPhoto.objects.get(pk=photo['id']).storage_key
+        with self.broken_storage(), self.captureOnCommitCallbacks(execute=True):
+            self.remove(created['id'], photo['id'])
+        row = TradeInAssessmentPhoto.objects.get(pk=photo['id'])
+        self.assertIsNotNone(row.deleted_at)
+        self.assertIsNone(row.purged_at)
+        self.assertTrue(evidence_storage.get_storage().exists(key))
+        call_command('purge_trade_in_photos', '--days', '30', '--apply', stdout=io.StringIO())
+        self.assertIsNotNone(TradeInAssessmentPhoto.objects.get(pk=photo['id']).purged_at)
+        self.assertFalse(evidence_storage.get_storage().exists(key))
+
+    def test_a_removal_records_the_purge_only_once_the_object_is_gone(self):
+        created = self.opened()
+        photo = self.upload(created['id'], 'front')
+        with self.captureOnCommitCallbacks(execute=False) as callbacks:
+            self.remove(created['id'], photo['id'])
+        self.assertIsNone(TradeInAssessmentPhoto.objects.get(pk=photo['id']).purged_at)   # not before the commit
+        for callback in callbacks:
+            callback()
+        self.assertIsNotNone(TradeInAssessmentPhoto.objects.get(pk=photo['id']).purged_at)
+
+    def test_a_purge_whose_delete_fails_is_retried_on_the_next_run(self):
+        old = self.opened()
+        photo = self.upload(old['id'], 'front')
+        self.post(f'assessments/{old["id"]}/cancel/', {'reason': 'El cliente se fue'}, expect=200)
+        TradeInAssessment.objects.filter(pk=old['id']).update(cancelled_at=timezone.now() - timedelta(days=40))
+        key = TradeInAssessmentPhoto.objects.get(pk=photo['id']).storage_key
+        out = io.StringIO()
+        with self.broken_storage():
+            call_command('purge_trade_in_photos', '--days', '30', '--apply', stdout=out)
+        self.assertIn('TRADE_IN_PHOTOS_PURGE 0', out.getvalue())
+        self.assertIsNone(TradeInAssessmentPhoto.objects.get(pk=photo['id']).purged_at)
+        self.assertFalse(AdminAuditLog.objects.filter(action='trade_in_photo_purged').exists())
+        call_command('purge_trade_in_photos', '--days', '30', '--apply', stdout=io.StringIO())
+        self.assertIsNotNone(TradeInAssessmentPhoto.objects.get(pk=photo['id']).purged_at)
+        self.assertFalse(evidence_storage.get_storage().exists(key))
+        self.assertEqual(AdminAuditLog.objects.filter(action='trade_in_photo_purged').count(), 1)
 
 
 class NothingMovesTest(PhotoBase):
