@@ -33,6 +33,8 @@
   "store.test_fiscal_annul_guards.ConcurrentFullCreditNoteTest",
   "store.test_fiscal_annulment_engine.ConcurrentAnnulmentTest",
   "store.test_fiscal_annulment_engine.WithdrawAgainstSendTest",
+  "store.test_fiscal_boleta_void.ReviewConcurrencyTest",
+  "store.test_fiscal_boleta_void.SharedRunLockTest",
   "store.test_fiscal_double_submit.SecondSubmitAfterTheAnswerTest",
   "store.test_fiscal_grant_on_delivery.DeliveryAgainstSendingTest",
   "store.test_fiscal_mail_copy.AfterTheCommitTest",
