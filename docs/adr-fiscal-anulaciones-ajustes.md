@@ -252,8 +252,8 @@ Se evalúan en orden y **gana la primera que aplica**. «→ D» lleva siempre u
 | M13 | `T` = 07F o 08F, en cualquier otro caso | **D** `note_reversal_needs_accountant`: revertir una NC aceptada y otorgada no tiene ruta automática (pregunta Q5) |
 | M14 | `T` = 03, `S` está en {`pending_summary`, `pending_summary_after_rejection`, `in_summary_not_sent`} | **D** `inform_first`: primero se informa con estado 1 (RC del día) y después se vuelve a decidir (V6). Desde la UI se puede generar ese RC si la persona tiene `sales.fiscal.issue`. |
 | M15 | `T` = 03, `S` = `reported_by_summary`, `I` está en {`anular_operacion`, `error_ruc`, `devolucion_total`}, hoy ≤ `P`, no otorgada atestiguada, sin notas, `V` vacío | **B: RC con estado 3**. **PENDIENTE (PR-5)**; mientras no exista, **D** `boleta_void_pending`. |
-| M16 | `T` = 03, informada, la `I` de M15 y M15 falla (otorgada o plazo vencido) | **C: NC-BOL** 01 o 06 por RC. **PENDIENTE (PR-6)**; mientras no exista, **D** `boleta_note_pending`. Es el caso **más frecuente** en tienda: la boleta de mostrador se entrega al nacer. |
-| M17 | `T` = 07B u 08B | **B** (estado 3 de la nota en un RC) si no se otorgó y está en plazo; si no, **D**. PENDIENTE hasta PR-6. |
+| M16 | `T` = 03, informada, la `I` de M15 y M15 falla (otorgada, sin atestación, plazo vencido o con una nota viva) | **C: NC-BOL** 01, 02 o 06, serie B, informada por RC. **IMPLEMENTADO (PR-6)**. Es el caso **más frecuente** en tienda: la boleta de mostrador se entrega al nacer. Se bloquea con `already_credited` / `credit_note_pending_signature`, `nc_global_discount_pending` o `boleta_note_series_missing`. |
+| M17 | `T` = 07B u 08B | **B** (estado 3 de la nota en un RC) si no se otorgó y está en plazo; si no, **D**. **Sigue en D** `boleta_note_pending`: PR-6 emite e informa la nota, pero no revierte una nota de boleta. |
 | M18 | Cualquier otra combinación | **D** `no_valid_route`, con el resumen de las entradas |
 
 **Notas de la matriz:**
@@ -425,7 +425,7 @@ No son entrega: la copia interna de #499, un correo a un buzón de la empresa o 
 4. **Motor.**
    - `decide()` elige `rc_void` (M15) para una boleta informada por un resumen aceptado, sin evidencia de entrega, con la atestación, dentro del plazo y sin notas.
    - El plazo es la fecha de emisión en Lima + 7. Es el reloj más estricto: la norma cuenta desde la CDR del resumen, que nunca es anterior a la emisión.
-   - En los demás casos bloquea con `boleta_note_pending` (la NC de boleta es PR-6), o con `inform_first` si la boleta no está informada todavía.
+   - En los demás casos elige la NC de boleta (M16, PR-6, §6.6), o bloquea con `inform_first` si la boleta no está informada todavía.
 5. **Decisión de ejecución.** El motor arma su propio resumen de baja en el momento, sin dejar una línea en cola para la pasada de las 23:30:
    - lo hace dentro del candado del resumen de la empresa (`summary_run_lock`, el mismo que usan la pasada programada y el comando manual);
    - vuelve a comprobar las condiciones de la baja bajo el bloqueo de la boleta antes de firmar y antes de enviar;
@@ -441,7 +441,8 @@ No son entrega: la copia interna de #499, un correo a un buzón de la empresa o 
    - **Permiso en producción.** En producción, el endpoint genérico exige además `sales.fiscal.annul` para un resumen de baja (403 `annul_capability_required`, auditado).
    - **Datos para el panel.** `summary_payload` informa `is_void_summary`, y `can_submit` es falso para esos resúmenes: se envían desde «Anulaciones y ajustes».
    - **Retiro contra preparación.** `_prepare_summary_void` bloquea la solicitud dentro del bloqueo de la boleta y no hace nada si ya no está abierta.
-   - **Línea de baja de otra solicitud.** `create_void_summary` devuelve una línea de baja viva sólo a su propia solicitud. Si es de otra solicitud, se niega.
+   - **Línea de baja viva.** `create_void_summary` niega cualquier línea de baja viva. El motor sólo lo llama para una solicitud que aún no tiene línea; la re-revisión de #514 quitó la rama que devolvía la línea propia, porque nunca se usaba.
+   - **Re-revisión de #514.** La lista de resúmenes lee en la misma consulta cuántas líneas tiene cada resumen y si es de baja. Antes hacía dos consultas por fila. El plazo de la baja de una boleta usa `VOID_PLAZO_DAYS`.
    - **Número del RC.** El «Generar» manual del panel toma `summary_run_lock`; si está ocupado responde 409 `summary_run_busy`. Si el número del RC choca de todos modos, `create_void_summary` reintenta una vez y después pide «reintente en un momento», sin error 500.
    - **Comando manual.** `fiscal_daily_summary` tampoco cuenta los resúmenes de baja como inciertos, interrumpidos o en curso, igual que la pasada programada.
    - **Pantalla.** El mecanismo `rc_void` se llama «Baja por resumen diario»:
@@ -458,6 +459,41 @@ No son entrega: la copia interna de #499, un correo a un buzón de la empresa o 
 - Si el propietario lo pide, la constancia de revisión puede reutilizar el patrón de `FiscalAdministrativeReview`: sólo agregar, con el nombre del contador y lo que se vio en el portal.
 
 ---
+
+### 6.6 C · NC de boleta por RC (PR-6, implementado)
+
+Sin migración: el modelo ya tenía lo necesario (`credit_note` en la solicitud, líneas de resumen para cualquier documento).
+
+1. **Emisión** (`fiscal_note_services`). Se quita el cierre de las notas de boleta. Una NC o ND de boleta:
+   - lleva serie B (`resolve_note_series` filtra por el prefijo del original; validación 2399);
+   - sólo nace sobre una boleta **informada por un resumen aceptado** (si no, SUNAT rechaza el resumen entero: 2989);
+   - no nace si la boleta tiene una baja por resumen (estado 3) viva o aceptada (2990). Se comprueba bajo el bloqueo de la boleta, el mismo que toma su baja: una nota y una baja nunca pasan las dos;
+   - conserva las guardas de PR-1: motivos 01, 02 y 06 para la NC total, una sola NC total viva, `request_key` obligatoria y la comprobación de conflictos;
+   - nunca se envía por `sendBill` (la negativa de `submit_fiscal_document` sigue).
+2. **Serie.** Si falta la serie B, `resolve_note_series` lanza `FiscalNoteSeriesMissing` con el código `boleta_note_series_missing` y el texto «Serie de nota de crédito de boleta no configurada». El código nunca crea una serie: la crea el MASTER en Facturación › Series. El preflight lista las series B de nota y avisa si faltan.
+3. **Resumen** (`fiscal_summary_services`, `fiscal/summary.py`).
+   - `select_eligible_boletas` incluye las notas de boleta firmadas del día, sólo si su boleta sigue informada por un resumen aceptado y sin baja viva. Si no, la nota espera.
+   - La nota va en el resumen **normal** del día, con estado 1, en su propia línea con `cac:BillingReference/cac:InvoiceDocumentReference` (serie-número de la boleta y tipo `03`). Va entre el adquirente y el estado, como en la estructura de la Guía (campos 15–17).
+   - La validación local exige la referencia en una nota informada (2524/2583) y la niega en una boleta (2582).
+   - **Nunca se mezcla con un estado 3.** Las bajas viajan en su propio resumen (`create_void_summary`). 3095 y 3096 hablan de un mismo comprobante adicionado y modificado, o modificado y anulado, en un envío. Una nota y su boleta nunca van en el mismo resumen, porque la nota exige la boleta ya aceptada.
+   - **Decisión:** la nota va en el mismo resumen que las boletas del día, como prevé la norma, y no en uno propio. Así el comando manual y el panel siguen enviando un solo resumen por fecha. El riesgo es que un rechazo por la nota arrastre a las boletas del día. Lo acotan las comprobaciones de arriba, y un rechazo nunca se reenvía solo.
+4. **Pasada programada.** Toma las notas con el mismo candado (`summary_run_lock`) y por el mismo camino que las boletas. Las de un resumen rechazado no se reenvían solas. Avisa de las notas de boleta fuera de plazo (7 días), como de las boletas.
+5. **Motor.**
+   - M16 elige `credit_note` para una boleta informada cuando la baja no procede.
+   - `prepare` emite y firma la nota. `send` no transmite nada: la nota espera el resumen y la pantalla no pide proveedor.
+   - El estado de la solicitud sigue al resumen que lleva la nota, nunca al estado propio de la nota, que queda «firmada»:
+     - firmada y sin resumen: «lista para envío»;
+     - en un resumen: el estado de ese resumen;
+     - en un resumen aceptado: «aceptada»;
+     - en un resumen rechazado: «rechazada», con el código de SUNAT. Si una persona la vuelve a informar, la solicitud sigue al resumen nuevo.
+   - Tras el veredicto de un resumen, `_apply_summary_cdr` actualiza las solicitudes cuya nota o línea de baja llevaba (`sync_for_summary`). Un fallo ahí se registra y no deshace el veredicto.
+   - «Consultar» pregunta por el ticket de ese resumen.
+   - `void_if_attested` también ofrece la atestación cuando abriría la baja de una boleta (`rc_void`). Antes sólo la ofrecía para una RA.
+6. **Correo.** La copia interna sale cuando el resumen que lleva la nota es aceptado, con el CDR del resumen (`fiscal_mail_copy.settlement`, sin cambios).
+7. **Pantalla.**
+   - La vista previa trae `mechanism_label` («Nota de crédito de boleta (resumen diario)») y `via_summary`.
+   - El diálogo dice que la nota se informa en el resumen diario, y el botón dice «Emitir nota de crédito de boleta».
+   - El detalle muestra el resumen que lleva la nota (número, estado y ticket), o que la nota lo espera.
 
 ## 7. Consecuencias comerciales: siempre aparte
 
@@ -610,7 +646,7 @@ Cada PR es una sola responsabilidad (AGENTS.md §5). Los de `backend/**` van agr
 | **PR-3** `feat/fiscal-annul-ui` | Sección, lista, diálogo con vista previa y confirmación, detalle y enlace desde `FiscalDocumentPanel` | No | Bajo; sólo frontend, CI de 1 minuto |
 | **PR-4** `feat/fiscal-grant-evidence` | `record_grant` automático en la impresión del POS, el correo al cliente y el portal (GRANT-EVIDENCE-01). Refuerza la puerta de A/B. | No (los campos existen) | Medio; toca POS y correo |
 | **PR-5** `feat/fiscal-boleta-void-rc` | Ver el detalle debajo de la tabla. | Sí | Medio-alto. Ensayo BETA obligatorio antes de fusionar. |
-| **PR-6** `feat/fiscal-boleta-notes-rc` | NC-BOL y ND-BOL por RC: líneas de nota en el resumen (`BillingReference`), quitar el cierre de `fiscal_note_services.py:81-92`, M16 y M17 | Posible | Alto; ensayo BETA |
+| **PR-6** `feat/fiscal-boleta-notes` | NC-BOL y ND-BOL por RC: líneas de nota en el resumen (`BillingReference`), quitar el cierre de `fiscal_note_services.py`, M16 (§6.6). M17 queda bloqueada | No | Alto; ensayo BETA |
 | **PR-7** `feat/fiscal-partial-credit-note` | NC parcial (07, 05, 04, 09) y NC sobre una factura con descuento global; 03 y 10 si el contador lo confirma; M9, M10 y M11 | No | Alto |
 | **PR-8** `feat/fiscal-annul-mail` | Copia de la RA y del estado 3 aceptados por la bandeja de #499 | Sí (tipo) | Bajo; después de #499 |
 | **PR-9** | Alertas de plazo y comando en el cron | — | **Necesita el GO del propietario** |
