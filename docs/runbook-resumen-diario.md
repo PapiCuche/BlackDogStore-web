@@ -145,11 +145,18 @@ seguir. En la pasada **programada** bloquea **sólo su fecha**: nadie mira a las
 quedarse sin informar por él. Ninguna de las dos reenvía nunca el resumen incierto, y sus boletas siguen dentro de
 él (no se informan dos veces).
 
-**Códigos** (el peor de la pasada, en este orden): 4 incierto, 1 negado (sin confirmación, configuración, no
-transmitido), 5 boletas vencidas, 2 rechazado, 75 ocupado, 3 pendiente en SUNAT, 0 todo aceptado o nada que
+**Códigos** (el peor de la pasada, en este orden): 4 incierto, 1 negado o requiere revisión (sin confirmación,
+configuración, no transmitido, o una boleta que `--sign-generated` no firmó: venta anulada, reembolsada o sin fecha
+de pago; cuentan en `skipped=`), 5 boletas vencidas, 2 rechazado, 75 ocupado, 3 pendiente en SUNAT, 0 todo aceptado o nada que
 hacer. El incierto manda: si algo pudo llegar a SUNAT sin que lo sepamos, eso es lo que dice el código aunque
 también hubiera una negativa. Última línea:
-`SUMMARY_AUTO_DONE rc=N companies=… summaries=… accepted=… pending=… uncertain=… rejected=… overdue=… signed=…`.
+`SUMMARY_AUTO_DONE rc=N companies=… summaries=… accepted=… pending=… uncertain=… rejected=… overdue=… signed=…
+skipped=…`. El aviso horario del crontab sólo da por buena una pasada con 0 o 3: un 1 (también por boletas
+omitidas) avisa.
+
+**Bitácora de la firma.** Si el panel y la pasada programada firman la misma boleta a la vez, vale la primera firma
+guardada y sólo quien la guardó escribe `fiscal_document_signed` (con usuario si fue el panel, con
+`via: fiscal_daily_summary_auto` si fue la pasada). El otro recibe el comprobante ya firmado sin anotar nada.
 
 **Alta.** Sólo con el GO escrito del propietario **«GO alta programador resumen diario prod-02»**, bajo el candado
 del servidor (`AGENTS.md` §10):
