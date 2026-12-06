@@ -115,11 +115,15 @@ SUNAT PRODUCCIÓN (BETA sólo con `--include-beta`, para ensayos):
 3. Con `--sign-generated` (la línea programada lo lleva), firma antes las boletas **pagadas** que quedaron
    generadas sin firmar (alguien olvidó «Firmar comprobante»), con el mismo servicio que el panel, en la bitácora
    como `fiscal_document_signed`. A diferencia del panel, **no encola el ticket automático**: nada sale por la
-   impresora de la tienda a la mañana siguiente (se reimprime a mano si hace falta). Las demás sin firmar sólo se
-   avisan.
+   impresora de la tienda a la mañana siguiente (se reimprime a mano si hace falta). Decide bajo el mismo bloqueo
+   del pedido y del comprobante que usa el panel: una venta **anulada o reembolsada** («anulada antes de firmar:
+   requiere revisión») o **sin fecha de pago** (la fecha del comprobante sería la de la firma) no se firma ni se
+   informa; sólo se avisa. Si el panel la firmó mientras tanto, vale la firma del panel. Las demás sin firmar sólo
+   se avisan.
 4. **No envía**: lo vencido (más de 7 días: «ATENCIÓN … FUERA DE PLAZO», código 5), un resumen incierto o
    interrumpido (bloquea **sólo su fecha**, código 4), una fecha con un envío en curso desde el panel (código 3), ni
-   boletas que estuvieron en un resumen **rechazado** (necesitan una persona, código 2).
+   boletas que estuvieron en un resumen **rechazado**: esa **fecha entera** queda bloqueada para la pasada
+   programada (código 2, cada noche) hasta que una persona la revise.
 5. Consulta lo que envió hasta 6 veces, cada 10 segundos.
 
 Las boletas sólo cuentan como informadas con un CDR aceptado. La bitácora lleva `via: fiscal_daily_summary_auto` y
@@ -129,8 +133,22 @@ candado de PostgreSQL por empresa (código 75, «ocupado») y la línea del cron
 **Confirmación.** En producción exige `FISCAL_SUMMARY_AUTO_ACK=resumen-diario-automatico-<slug>` (una por
 empresa). Va en la línea del crontab; sin ella esa empresa se niega (código 1) y no se escribe nada.
 
-**Códigos** (el peor de la pasada): 1 negado (sin confirmación, configuración, no transmitido), 4 incierto,
-5 boletas vencidas, 2 rechazado, 75 ocupado, 3 pendiente en SUNAT, 0 todo aceptado o nada que hacer. Última línea:
+**Fecha con un resumen rechazado.** Revisarla así: leer el código de rechazo (`fiscal_daily_summary --company
+<slug> --date <fecha>` lo muestra en «Resúmenes de esa fecha», y la bitácora `fiscal_summary_polled`), corregir la
+causa con el contador (dato de la boleta, serie, importes) y, con GO, enviar esa fecha a mano con `--apply` (§3), que
+sí genera un resumen nuevo con las boletas liberadas. Mientras tanto el plazo de 7 días sigue corriendo: pasado, la
+fecha pasa a «FUERA DE PLAZO».
+
+**Incierto: manual y programada bloquean distinto, y las dos son seguras.** Un resumen incierto o interrumpido
+bloquea en la pasada **manual** (`--apply`) a **toda la empresa**: el operador está mirando y concilia antes de
+seguir. En la pasada **programada** bloquea **sólo su fecha**: nadie mira a las 23:30 y las demás fechas no pueden
+quedarse sin informar por él. Ninguna de las dos reenvía nunca el resumen incierto, y sus boletas siguen dentro de
+él (no se informan dos veces).
+
+**Códigos** (el peor de la pasada, en este orden): 4 incierto, 1 negado (sin confirmación, configuración, no
+transmitido), 5 boletas vencidas, 2 rechazado, 75 ocupado, 3 pendiente en SUNAT, 0 todo aceptado o nada que
+hacer. El incierto manda: si algo pudo llegar a SUNAT sin que lo sepamos, eso es lo que dice el código aunque
+también hubiera una negativa. Última línea:
 `SUMMARY_AUTO_DONE rc=N companies=… summaries=… accepted=… pending=… uncertain=… rejected=… overdue=… signed=…`.
 
 **Alta.** Sólo con el GO escrito del propietario **«GO alta programador resumen diario prod-02»**, bajo el candado
