@@ -3,6 +3,37 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-05 — Parte de pago v2 · «NO APTO PARA RECEPCIÓN», D1 del tarifario y desglose completo
+
+**Decisiones del propietario (2026-12-05):** los precios base son por EMPRESA (todas las sucursales usan el mismo
+tarifario; el precio por sucursal de D2 queda fuera de esta fase). «NO ELEGIBLE» se muestra como «NO APTO PARA
+RECEPCIÓN», siempre con la causa concreta y lo que se puede hacer.
+
+**Backend** (migración `0204_trade_in_tariff_ops`, aditiva, con las guardas de vuelta atrás de la cadena)
+- Etiqueta «NO APTO PARA RECEPCIÓN» en el cálculo, la comprobación, la evaluación y la vista previa; el código
+  `not_eligible` no cambia. Mapa causa → acción en `trade_in_eligibility.BLOCKER_ACTIONS` (genérico: sin fabricante ni
+  tienda); un bloqueo propio de la empresa lleva la acción que la empresa escriba (o una genérica); una regla de la
+  empresa que deja fuera el equipo lo dice. `blocking` con `action` en comprobaciones, evaluaciones y vista previa. Ni
+  el papel ni la página pública muestran nunca el veredicto (un equipo no apto no se cotiza).
+- D1: cambio masivo por % sobre una base explícita (vigente hoy o último aprobado), campos elegidos y redondeo (paso y
+  modo); duplicar el tarifario con nueva vigencia; ambos son lotes con vista previa y aplicación todo o nada que sólo
+  PROPONEN versiones por la aprobación de siempre (`tariff/bulk/preview/`, `tariff/duplicate/preview/`,
+  `tariff/import/<id>/apply/`). Duplicar un equipo en otra configuración (`tariff/<id>/copy/`, pendiente de
+  aprobación). Desactivar en bloque los que ya no se compran (`tariff/bulk-deactivate/`) y filtro
+  `unassessed_days`. Redondeo del valor ofrecido de la empresa (`value_rounding_step`, siempre hacia abajo, nunca un
+  ajuste manual). El máximo por configuración (`max_reception_value`) sigue siendo tope duro.
+- Desglose: cada línea del cálculo dice su % del valor base; los totales, el redondeo.
+- Pruebas: `test_trade_in_no_apto` (9), `test_trade_in_tariff_ops` (18), `test_trade_in_breakdown` (2); suites de
+  parte de pago adaptadas a la etiqueta nueva.
+
+**Frontend**
+- Paneles con «NO APTO PARA RECEPCIÓN» y cada causa con su acción (seguridad, valor en vivo, valorización).
+- Tarifario: casillas, «Operaciones en bloque» (cambio por %, duplicar, desactivar), filtro «Sin evaluaciones en» y
+  «Duplicar en otra configuración» en la ficha. Política: redondeo y acción de cada bloqueo propio.
+- El desglose completo (base, cada descuento con importe y %, no contados dos veces, topes, redondeo y versiones de
+  tarifa y reglas) en el valor en vivo, la valorización, la confirmación y el detalle de la cotización.
+- Pruebas: `__tests__/trade-in-d1.test.tsx` (10) y las de parte de pago adaptadas.
+
 ## 2026-12-05 — SUNAT producción: primera factura aceptada; estabilización fiscal (#494, #496–#502)
 
 **Ops**

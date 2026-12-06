@@ -3,6 +3,13 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-05 — Parte de pago v2 · etiqueta «NO APTO PARA RECEPCIÓN», D1 del tarifario y desglose (rama `feat/tradein-tariff-ops`, sobre PR C; sin fusionar ni desplegar)
+
+- Decisión del propietario: precios base por empresa (sin precio por sucursal en esta fase). Migración `0204`
+  (aditiva). La parte de pago sigue referencial.
+- Pendiente de decisión: excepción aprobada por encima del «precio máximo de compra» (hoy tope duro por
+  configuración); el desglose en el papel del cliente (V7: hoy sólo el valor).
+
 ## 2026-12-05 (noche) — SUNAT PRODUCCIÓN ACTIVA · primera factura real F001-60 aceptada · punto de control fiscal
 
 Esta entrada registra el estado real; no da por terminado nada que siga pendiente.
