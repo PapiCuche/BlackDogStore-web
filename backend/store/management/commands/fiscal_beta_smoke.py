@@ -69,8 +69,9 @@ class Command(BaseCommand):
         parser.add_argument('--qty', type=int, default=1)
         # Motivo e importe de la nota (§51/§52). La NC es anulación total; la ND
         # lleva un cargo explícito.
-        parser.add_argument('--nc-reason', default='01',
-                            help='Motivo de la NC (Catálogo 09); 01 = anulación.')
+        parser.add_argument('--nc-reason', default='01', choices=('01', '02', '06'),
+                            help='Motivo de la NC (Catálogo 09): 01 anulación, 02 error en el RUC, '
+                                 '06 devolución total. La NC es siempre total (FISCAL-ANNUL-01 H2).')
         parser.add_argument('--nd-reason', default='02',
                             help='Motivo de la ND (Catálogo 10); 02 = aumento de valor.')
         parser.add_argument('--nd-taxable', default='50.00',
