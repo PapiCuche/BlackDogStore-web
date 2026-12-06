@@ -384,6 +384,12 @@ APTA. Cambiar la etiqueta «NO ELEGIBLE» por «NO APTA» es la decisión O-2: s
 
 `superseded` nunca se muestra: se lee la última revisión.
 
+**Implementado en PR B (#503), dos diferencias con esta tabla:**
+- Una evaluación `calculated` cuya elegibilidad sigue en `pending_verification` es **PENDIENTE DE INSPECCIÓN**, aunque tenga `needs_approval`: no puede aprobarse mientras falte verificar la seguridad.
+- Una evaluación `draft` es BORRADOR o PENDIENTE DE INSPECCIÓN **sólo por sus respuestas**. Mirar también la seguridad costaría una evaluación por fila en los listados.
+
+El docstring de `trade_in_stage` documenta lo mismo.
+
 ---
 
 ## 4. Contrato de cálculo v2
