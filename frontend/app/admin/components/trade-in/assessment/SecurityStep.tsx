@@ -450,7 +450,7 @@ export function SecurityStep({
                 Falta responder bloqueos o verificar identificadores: puedes seguir con el checklist, pero el valor será provisional y no se cotiza hasta completarlo.
               </p>
             ) : null}
-            <button type="button" className={internalPrimaryButtonClass} onClick={onContinue}>Continuar al checklist</button>
+            <button type="button" className={internalPrimaryButtonClass} onClick={onContinue}>Continuar</button>
           </div>
         </>
       ) : null}
