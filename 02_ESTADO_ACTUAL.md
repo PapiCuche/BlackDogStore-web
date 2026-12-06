@@ -89,6 +89,13 @@ Esta entrada registra el estado real; no da por terminado nada que siga pendient
 - Series de PRODUCCIÓN creadas desde la sesión MASTER del propietario: F001=60, B001=193, FC01=1, FD01=1.
 - NV-300 aplicado: próxima nota de venta NV-000300.
 - SUNAT producción sigue apagado; G6 apagado. Faltan los GO de credenciales, interruptores y consola.
+## 2026-12-05 — Parte de pago v2 · PR B (rama `feat/tradein-preview`, sin fusionar ni desplegar)
+
+- Vista previa del valor de una evaluación sin escribir nada, etapas del propietario derivadas y clave de idempotencia
+  en el alta de comprobaciones (docs/adr-trade-in-v2-cotizador.md §8, PR B). Sin migración. La parte de pago sigue
+  siendo referencial: las guardas «no compra, no paga, no stock» siguen verdes.
+- Desvío registrado del ADR §3.8: calculada con el equipo pendiente de verificación = «PENDIENTE DE INSPECCIÓN» (no
+  «VALORADO»). La vista previa marca `unsaved_changes` cuando sus respuestas difieren de las guardadas.
 
 ## 2026-12-04 — SUNAT tras R18: evidencia BETA autorizada y programada · ensayo de activación · series F001=60 / B001=193 · #491 fusionado
 

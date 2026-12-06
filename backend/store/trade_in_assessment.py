@@ -44,6 +44,7 @@ from .models import (
     TradeInAssessment,
     TradeInAssessmentAnswer,
     TradeInDeviceCheck,
+    TradeInIdentityRecord,
     TradeInTariffEntry,
 )
 from .tenancy import has_capability, visible_branches
@@ -345,7 +346,10 @@ def questions(company, assessment, version=None) -> list[dict]:
         if not valuation.applies(factor, device):
             continue
         out.append({'code': code, 'label': factor.label, 'input': factor.input, 'options': list(factor.options),
-                    'group': snap['groups'][meta['group']]['name'], 'requires_photo': meta.get('requires_photo', False),
+                    'group': snap['groups'][meta['group']]['name'],
+                    # The group's closed kind (battery, cosmetic…): the guided assessment places a question by it.
+                    'group_kind': snap['groups'][meta['group']].get('kind', ''),
+                    'requires_photo': meta.get('requires_photo', False),
                     'sort_order': meta.get('sort_order', 0)})
     return sorted(out, key=lambda q: (q['sort_order'], q['label']))
 
@@ -421,12 +425,17 @@ def _target_price(actor, company, assessment) -> Decimal | None:
     return quote.total
 
 
-def compute(*, actor, company, assessment, check, data, today) -> dict:
+def compute(*, actor, company, assessment, check, data, today, answers=None, partial=False) -> dict:
     """
     The valuation of `assessment` NOW (module docstring, steps 1-6), written nowhere: the caller freezes it (an
-    assessment's calculation, or a new revision of its quote).
+    assessment's calculation, or a new revision of its quote) or only shows it (`preview`).
+
+    `answers` ({code: text}) replaces the stored answers (the preview's tentative ones). `partial` (the preview only)
+    counts what is answered and names the rest instead of refusing, and does not refuse a missing customer: the result
+    says both (`unanswered`, `customer_missing`). With nothing missing, a partial computation IS the calculation.
     """
-    if tariff.policy_of(company).require_identified_customer and not assessment.customer_id:
+    customer_missing = bool(tariff.policy_of(company).require_identified_customer and not assessment.customer_id)
+    if customer_missing and not partial:
         raise TariffError('La empresa pide identificar al cliente antes de valorizar.', code='customer_required',
                           field='customer')
     security = _security(check)
@@ -438,17 +447,17 @@ def compute(*, actor, company, assessment, check, data, today) -> dict:
         raise TariffStateError('No hay reglas de valorización en vigor hoy.', code='rules_missing')
     groups, factors, rule_list = rules.inputs_of(company, rules_version)
     asked = {q['code'] for q in questions(company, assessment, rules_version)}
-    given = {a.factor.code: a.value for a in assessment.answers.select_related('factor')}
+    given = answers if answers is not None else stored_answers(assessment)
     missing = sorted(asked - set(given))
-    if missing:
+    if missing and not partial:
         raise TariffError('Responde todas las preguntas antes de calcular.', code='unanswered',
                           extra={'questions': missing})
     ignored = sorted(set(given) - asked)
     try:
         result = valuation.calculate(
             base=tariff_version.base_reception_value, maximum=tariff_version.max_reception_value,
-            answers={code: given[code] for code in asked}, groups=groups, factors=factors, rules=rule_list,
-            device=_device(assessment))
+            answers={code: given[code] for code in asked if code in given}, groups=groups, factors=factors,
+            rules=rule_list, device=_device(assessment))
     except valuation.ValuationError as exc:
         raise TariffError(str(exc), code='invalid_answer', field=exc.field) from None
     computed = result['totals']['computed_value']
@@ -488,7 +497,9 @@ def compute(*, actor, company, assessment, check, data, today) -> dict:
     }
     return {'tariff_version': tariff_version, 'rules_version': rules_version, 'calculation': calculation,
             'eligibility': overall, 'computed': computed, 'offered': offered, 'reason': reason,
-            'needs_approval': needs_approval, 'price': price, 'difference': difference}
+            'needs_approval': needs_approval, 'price': price, 'difference': difference,
+            'unanswered': missing, 'customer_missing': customer_missing,
+            'factor_labels': {code: factor.label for code, factor in factors.items()}}
 
 
 def calculate(*, actor, company, assessment, data=None, request=None) -> TradeInAssessment:
@@ -524,6 +535,111 @@ def calculate(*, actor, company, assessment, data=None, request=None) -> TradeIn
                rule_set_version=rules_version.pk, computed=None if computed is None else str(computed),
                offered=None if offered is None else str(offered), needs_approval=needs_approval)
     return assessment
+
+
+def stored_answers(assessment) -> dict:
+    """{question code: answer} as saved."""
+    return {a.factor.code: a.value for a in assessment.answers.select_related('factor')}
+
+
+def _tentative_answers(company, assessment, raw) -> dict:
+    """
+    The stored answers with the preview's own on top, read exactly as `set_answers` would store them (so a preview of
+    an answer equals the calculation after saving it). An empty value takes a stored answer out. Nothing is written.
+    """
+    given = stored_answers(assessment)
+    if raw is None:
+        return given
+    if not isinstance(raw, dict):
+        raise TariffError('Las respuestas son un objeto {pregunta: respuesta}.', field='answers')
+    from .models import TradeInFactor
+
+    factors = {f.code: f for f in TradeInFactor.objects.filter(company=company, code__in=[str(c) for c in raw])}
+    for code, value in raw.items():
+        factor = factors.get(str(code))
+        if factor is None:
+            raise TariffError(f'La pregunta «{code}» no existe.', code='unknown_question', field='answers')
+        if value in (None, ''):
+            given.pop(factor.code, None)
+            continue
+        shape = valuation.Factor(code=factor.code, group='', label=factor.label, input=factor.input,
+                                 options=tuple(factor.options or ()))
+        try:
+            given[factor.code] = str(valuation.normalise_answer(shape, value))
+        except valuation.ValuationError as exc:
+            raise TariffError(str(exc), code='invalid_answer', field=factor.code) from None
+    return given
+
+
+def _reasons(done, check) -> tuple[list[dict], list[dict]]:
+    """(blocking, pending): why the device is NOT ELIGIBLE, and what is still to verify, each named."""
+    calculation = done['calculation']
+    security = calculation['security']
+    labels = {**eligibility.BLOCKERS, **eligibility.due_blockers(check)}
+    slot_labels = dict(TradeInIdentityRecord.SLOT_CHOICES)
+    factor_labels = done['factor_labels']
+
+    def by_rule(effect):
+        seen, out = set(), []
+        for row in calculation.get('status_rules') or []:
+            if row['effect'] == effect and row['factor'] not in seen:
+                seen.add(row['factor'])
+                out.append({'source': 'rule', 'code': row['factor'],
+                            'label': factor_labels.get(row['factor'], row['factor'])})
+        return out
+
+    blocking = [{'source': 'security', 'code': code, 'label': labels.get(code, code)}
+                for code in security['blocked']] + by_rule('not_eligible')
+    pending = ([{'source': 'security', 'code': code, 'label': labels.get(code, code)}
+                for code in security['unverified']]
+               + [{'source': 'identifier', 'code': slot, 'label': slot_labels.get(slot, slot)}
+                  for slot in security['unchecked_identifiers']]
+               + by_rule('pending_verification'))
+    return blocking, pending
+
+
+def preview(*, actor, company, assessment, data=None) -> dict:
+    """
+    What «calcular» would freeze NOW, shown and never written (docs/adr-trade-in-v2-cotizador.md §5.1): same
+    capability, same reach, same editable states, same `compute`. It takes no lock and writes no row, no audit, no
+    answer, no state: the answers it is sent are tentative. With some questions (or the customer) still missing it
+    counts what is there and says what is not; with nothing missing its `calculation` is exactly the calculation.
+    Answers that differ from the saved ones (`unsaved_changes`) keep it provisional even when complete: «calcular»
+    reads only saved answers.
+    """
+    _require(actor, company, CAP_VALUE, 'No tienes permiso para valorizar equipos usados.')
+    data = data or {}
+    if assessment.company_id != company.pk:
+        raise TariffError('No encontrado.', code='not_found')
+    if assessment.status not in TradeInAssessment.EDITABLE:
+        raise TariffStateError('Esta evaluación ya no se modifica.', code='not_editable')
+    check = assessment.device_check
+    if check.status != TradeInDeviceCheck.STATUS_OPEN:
+        raise TariffStateError('La comprobación del equipo está cerrada.', code='check_closed')
+    stored = stored_answers(assessment)
+    given = _tentative_answers(company, assessment, data.get('answers'))
+    # As `set_answers` would store them: any difference means the preview is not what «calcular» would see now.
+    unsaved = given != stored
+    done = compute(actor=actor, company=company, assessment=assessment, check=check, data=data,
+                   today=tariff.company_today(company), answers=given, partial=True)
+    blocking, pending = _reasons(done, check)
+    complete = not done['unanswered'] and not done['customer_missing']
+    provisional = not complete or unsaved
+
+    def money(value):
+        return None if value is None else str(value)
+
+    return {
+        'assessment': assessment.pk,
+        'complete': complete, 'provisional': provisional, 'unsaved_changes': unsaved,
+        'unanswered': done['unanswered'], 'customer_missing': done['customer_missing'],
+        'blocking': blocking, 'pending': pending,
+        'eligibility': done['eligibility'], 'eligibility_label': LABELS.get(done['eligibility'], ''),
+        'computed_value': money(done['computed']), 'offered_value': money(done['offered']),
+        'needs_approval': done['needs_approval'],
+        'target_price': money(done['price']), 'difference': money(done['difference']),
+        'calculation': done['calculation'],
+    }
 
 
 def _refuse_identifiers(text, field, check) -> None:

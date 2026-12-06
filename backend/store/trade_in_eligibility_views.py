@@ -126,16 +126,24 @@ class AdminTradeInCheckListView(_Base):
         return Response({'results': results})
 
     def post(self, request):
+        """Header `Idempotency-Key` (optional): a retry of the same request answers the original check (200,
+        `replayed`); the same key on another request is a 409 `idempotency_conflict` (`create_check`)."""
         company, error = _company(request, eligibility.CAP_VALUE)
         if error:
             return error
         try:
             check = eligibility.create_check(actor=request.user, company=company, data=_body(request),
-                                             request=request)
+                                             request=request, idempotency_key=request.headers.get('Idempotency-Key'))
         except tariff.TariffError as exc:
             return _error(exc)
-        return Response(check_payload(request.user, company, _checks(request.user, company).get(pk=check.pk)),
-                        status=status.HTTP_201_CREATED)
+        found = _checks(request.user, company).filter(pk=check.pk).first()
+        if found is None:
+            return _not_found()        # the original is in a branch this person no longer reaches
+        body = check_payload(request.user, company, found)
+        if getattr(check, 'replayed', False):
+            body['replayed'] = True
+            return Response(body, status=status.HTTP_200_OK)
+        return Response(body, status=status.HTTP_201_CREATED)
 
 
 class AdminTradeInCheckDetailView(_Base):
