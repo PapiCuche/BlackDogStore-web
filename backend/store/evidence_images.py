@@ -30,6 +30,7 @@ from __future__ import annotations
 import hashlib
 import io
 import logging
+import warnings
 from dataclasses import dataclass
 
 from django.conf import settings
@@ -111,8 +112,17 @@ def max_pixels() -> int:
     Un PNG de 20 KB puede declarar 30.000 × 30.000 y pedir varios GB de RAM al
     decodificarse. El límite de bytes no lo detiene porque el archivo pesa poco;
     lo que hay que mirar es lo que dice que mide.
+
+    50 MP: cabe la foto de 48 MP de un móvil actual (8064 × 6048) y nada más
+    grande. Por encima de `Image.MAX_IMAGE_PIXELS` de Pillow tampoco, aunque el
+    ajuste diga más: gana el límite menor.
     """
-    return int(_setting('SERVICE_EVIDENCE_MAX_PIXELS', 60_000_000))
+    limit = int(_setting('SERVICE_EVIDENCE_MAX_PIXELS', 50_000_000))
+    pillow = Image.MAX_IMAGE_PIXELS
+    return min(limit, int(pillow)) if pillow else limit
+
+
+_TOO_BIG = 'La imagen tiene dimensiones desproporcionadas.'
 
 
 def target_bytes() -> int:
@@ -150,7 +160,13 @@ def _open(raw: bytes) -> Image.Image:
     donde ya no se puede devolver un 400 útil.
     """
     try:
-        image = Image.open(io.BytesIO(raw))
+        with warnings.catch_warnings():
+            # Pillow avisa (y por encima del doble, rechaza) al pasar su propio
+            # límite: las dos cosas son aquí el mismo rechazo claro.
+            warnings.simplefilter('error', Image.DecompressionBombWarning)
+            image = Image.open(io.BytesIO(raw))
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning):
+        raise EvidenceImageError(_TOO_BIG) from None
     except UnidentifiedImageError:
         raise EvidenceImageError(
             'Ese archivo no es una imagen que podamos leer.'
@@ -172,7 +188,7 @@ def _open(raw: bytes) -> Image.Image:
     if width * height > max_pixels():
         # Antes de `load()`: el tamaño se lee de la cabecera, así que aquí
         # todavía no se ha reservado la memoria que este límite evita.
-        raise EvidenceImageError('La imagen tiene dimensiones desproporcionadas.')
+        raise EvidenceImageError(_TOO_BIG)
 
     try:
         image.load()
@@ -231,10 +247,11 @@ def _strip(image: Image.Image) -> Image.Image:
     Lo que se va: GPS, marca y modelo del equipo, fecha de captura, software,
     comentarios, miniaturas EXIF. Un cliente que recibe una foto de su reparación
     no debe recibir de propina dónde estaba el técnico cuando la tomó.
+
+    Con `frombytes` y DESPUÉS de reducir: copiar con `getdata()` creaba una
+    tupla de Python por píxel y, a resolución completa, pedía varios GB.
     """
-    clean = Image.new('RGB', image.size)
-    clean.putdata(list(image.getdata()))
-    return clean
+    return Image.frombytes(image.mode, image.size, image.tobytes())
 
 
 def _resize(image: Image.Image) -> Image.Image:
@@ -304,8 +321,8 @@ def process(raw: bytes) -> ProcessedEvidenceImage:
     """
     El pipeline entero, y el único camino por el que una foto llega al storage.
 
-        bytes → validar tamaño → decodificar → validar dimensiones
-              → orientar → aplanar → limpiar metadata → reducir
+        bytes → validar tamaño → validar dimensiones → decodificar
+              → orientar → aplanar → reducir → limpiar metadata
               → comprimir → validar salida → SHA-256
 
     Devuelve lo que hay que guardar. No toca la base de datos, no habla con el
@@ -321,8 +338,10 @@ def process(raw: bytes) -> ProcessedEvidenceImage:
     source_format = (source.format or '').upper()
     source_width, source_height = source.size
 
-    image = _strip(_flatten(_orient(source)))
-    image = _resize(image)
+    # Reducir ANTES de limpiar: la copia de píxeles se hace sobre la imagen
+    # pequeña. Aplanar va antes de reducir para que un PNG con paleta se reduzca
+    # en RGB (Pillow reduce una paleta por vecino más cercano).
+    image = _strip(_resize(_flatten(_orient(source))))
     image, data, quality, attempts = _compress(image)
 
     # Releer lo que se va a guardar. Si el encoder produjo algo que no se puede
