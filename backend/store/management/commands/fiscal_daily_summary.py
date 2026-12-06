@@ -294,7 +294,7 @@ class Command(BaseCommand):
         self._say(f'Empresa {company.slug} · fecha de las boletas {reference_date.isoformat()} · ambiente {environment}')
         self._say(f'Plazo: hasta el {deadline.isoformat()} ({RECEIPT_DEADLINE_DAYS} días calendario)'
                   + (f' · quedan {days_left} día(s)' if days_left >= 0 else ' · VENCIDO'))
-        self._say(f'Boletas firmadas sin resumen: {len(eligible)}')
+        self._say(f'Boletas y notas de boleta firmadas sin resumen: {len(eligible)}')
         for document in eligible:
             self._say(f'  {document.document_id}  total {document.total} {document.currency}  '
                       f'cliente {mask_document(document.customer_doc_type, document.customer_doc_number)}')

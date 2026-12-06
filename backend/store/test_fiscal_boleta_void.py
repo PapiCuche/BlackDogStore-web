@@ -60,11 +60,12 @@ class BoletaMatrixTest(SimpleTestCase):
         self.check('rc_void', 'M15', today=TODAY + timedelta(days=7))
         self.check('rc_void', 'M15', intent=rules.INTENT_FULL_RETURN)
 
-    def test_otherwise_the_credit_note_of_the_boleta_is_pending(self):
+    def test_otherwise_the_credit_note_of_the_boleta(self):
+        # PR-6: the boleta's own credit note, informed by the daily summary (test_fiscal_boleta_notes).
         for changes in ({'granted': True, 'attested_not_granted': False}, {'attested_not_granted': False},
                         {'today': TODAY + timedelta(days=8)}, {'void_deadline': None}, {'has_live_note': True}):
             with self.subTest(**{k: str(v) for k, v in changes.items()}):
-                self.check('blocked', 'boleta_note_pending', **changes)
+                self.check('credit_note', 'M16', **changes)
 
     def test_not_informed_uncertain_voided_or_partial(self):
         for state in ('pending_summary', 'pending_summary_after_rejection', 'in_summary_not_sent'):
@@ -286,7 +287,8 @@ class BoletaAnnulmentApiTest(_Boletas):
         from store.fiscal_void_services import record_grant
         record_grant(delivered, actor=None, method='pos_print')
         res = self.call('post', '', self.body(delivered))
-        self.assertEqual((res.data['mechanism'], res.data['blocker_code']), ('blocked', 'boleta_note_pending'))
+        # PR-6: the credit note of the boleta — and without a B note series here, blocked with that code.
+        self.assertEqual((res.data['mechanism'], res.data['blocker_code']), ('blocked', 'boleta_note_series_missing'))
         pending = self.boleta(day=self.today)
         res = self.call('post', '', self.body(pending, request_key='b3'))
         self.assertEqual((res.data['mechanism'], res.data['blocker_code']), ('blocked', 'inform_first'))

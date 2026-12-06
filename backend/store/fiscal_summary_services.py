@@ -93,23 +93,40 @@ _DOCUMENT_BLOBS = ('document__cdr_raw', 'document__cdr_zip')
 def select_eligible_boletas(company, reference_date: date, environment: str
                             ) -> list[FiscalDocument]:
     """
-    Las boletas de esa empresa/ambiente emitidas en `reference_date` que aún no
-    fueron informadas. Orden ESTABLE por pk (§60), para que dos generaciones den
-    el mismo reparto.
+    Las boletas —y las notas de boleta (FISCAL-ANNUL-01 PR-6)— de esa empresa/ambiente
+    emitidas en `reference_date` que aún no fueron informadas. Orden ESTABLE por pk
+    (§60), para que dos generaciones den el mismo reparto.
 
     «Emitidas en `reference_date`» se mide por la fecha de la fila (`issued_at`),
     que en el flujo normal —emitir al cobrar— coincide con la fecha legal del XML.
     Ya informadas = con una fila de inclusión NO superada (§13).
+
+    UNA NOTA DE BOLETA (07/08 serie B) va en el resumen del día en que se emitió, en
+    su propia línea con la boleta que modifica (`cac:BillingReference`). Sólo entra
+    si esa boleta YA está informada por un resumen ACEPTADO (si no, SUNAT rechaza el
+    resumen entero: 2989) y no tiene una baja (estado 3) viva o aceptada (2990). Si
+    no, espera: la emisión ya lo exige, y esto lo vuelve a leer al armar. Nunca va
+    con un estado 3: las bajas viajan en su propio resumen (`create_void_summary`).
     """
+    from django.db.models import Exists, OuterRef, Q
+
     ya_informadas = FiscalDailySummaryDocument.objects.filter(
         superseded=False).values_list('document_id', flat=True)
+    original_settled = FiscalDailySummaryDocument.objects.filter(
+        document_id=OuterRef('original_document_id'), superseded=False, condition_code__in=('1', '2'),
+        summary__status__in=(FiscalSummaryStatus.ACCEPTED, FiscalSummaryStatus.ACCEPTED_WITH_OBSERVATION))
+    original_voiding = FiscalDailySummaryDocument.objects.filter(
+        document_id=OuterRef('original_document_id'), superseded=False, condition_code=CONDITION_VOID)
+    boleta_note = (Q(document_type__in=(FiscalDocumentType.CREDIT_NOTE, FiscalDocumentType.DEBIT_NOTE),
+                     series__startswith='B', original_document__document_type=FiscalDocumentType.RECEIPT)
+                   & Exists(original_settled) & ~Exists(original_voiding))
     return list(
         FiscalDocument.objects.filter(
             company=company, environment=environment,
-            document_type=FiscalDocumentType.RECEIPT,
             status__in=_ELIGIBLE_BOLETA_STATES,
             issued_at__date=reference_date,
         )
+        .filter(Q(document_type=FiscalDocumentType.RECEIPT) | boleta_note)
         .exclude(pk__in=ya_informadas)
         # La evidencia de SUNAT no hace falta para armar un resumen (revisión de #179).
         .defer('cdr_raw', 'cdr_zip')
@@ -347,13 +364,24 @@ def _summary_customer(doc_type: str, doc_number: str) -> dict:
     return {'customer_doc_type': doc_type, 'customer_doc_number': doc_number or '-'}
 
 
+def _summary_reference(document) -> dict:
+    """PR-6: the boleta a note modifies, as its summary line names it; nothing for a boleta."""
+    if document.document_type not in (FiscalDocumentType.CREDIT_NOTE, FiscalDocumentType.DEBIT_NOTE):
+        return {}
+    original = document.original_document
+    return {'reference_id': original.document_id, 'reference_type': original.document_type}
+
+
 def _line_percent(document) -> Decimal:
     """La tasa del IGV que firmó la boleta, en porcentaje (`tax_rate` 0.1800 → 18.00). RC-IGV-RATE-01."""
     return (Decimal(document.tax_rate) * 100).quantize(Decimal('0.01'))
 
 
 def _build_summary_data(summary: FiscalDailySummary) -> SummaryData:
-    rows = list(summary.lines.select_related('document').defer(*_DOCUMENT_BLOBS).order_by('line_id'))
+    rows = list(summary.lines.select_related('document__original_document')
+                .defer(*_DOCUMENT_BLOBS, 'document__original_document__cdr_raw',
+                       'document__original_document__cdr_zip', 'document__original_document__signed_xml')
+                .order_by('line_id'))
     if not rows:
         raise FiscalError('El resumen no tiene boletas.')
     issuer = rows[0].document  # todas comparten emisor: es de UNA empresa
@@ -373,7 +401,8 @@ def _build_summary_data(summary: FiscalDailySummary) -> SummaryData:
             taxable_amount=row.document.taxable_amount,
             exempt_amount=Decimal('0.00'), unaffected_amount=Decimal('0.00'),
             tax_amount=row.document.tax_amount,
-            tax_percent=_line_percent(row.document))
+            tax_percent=_line_percent(row.document),
+            **_summary_reference(row.document))
         for row in rows
     )
     return SummaryData(
@@ -752,6 +781,16 @@ def _apply_summary_cdr(summary: FiscalDailySummary, cdr) -> SummaryPollResult:
 
             enqueue_fiscal_copy(list(fresh.lines.filter(superseded=False, condition_code='1')
                                      .values_list('document_id', flat=True)), send=False)
+
+    # FISCAL-ANNUL-01 (PR-5/PR-6): the annulment requests whose baja line or boleta note this summary carried follow
+    # SUNAT's verdict now. The summary's own result is already committed: a failure here is logged and «Consultar»
+    # syncs the request later; it never undoes the verdict.
+    try:
+        from .fiscal_annulment_services import sync_for_summary
+
+        sync_for_summary(fresh)
+    except Exception:  # noqa: BLE001 — the verdict stands; the request is synced on its next check
+        logger.exception('No se pudo actualizar las solicitudes de anulación del resumen %s.', fresh.pk)
 
     return SummaryPollResult(
         fresh, 'reconciled', sunat_code=cdr.response_code,

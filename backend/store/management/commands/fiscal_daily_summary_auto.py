@@ -43,6 +43,7 @@ from datetime import datetime, timedelta
 
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
+from django.db.models import Q
 
 from store import fiscal_config
 from store.fiscal_preflight import RECEIPT_DEADLINE_DAYS, SUMMARY_REACHED_SUNAT
@@ -242,10 +243,14 @@ class _CompanyPass:
     def _overdue(self):
         reached = FiscalDailySummaryDocument.objects.filter(
             superseded=False, summary__status__in=SUMMARY_REACHED_SUNAT).values('document_id')
+        # A boleta, or a boleta's note (PR-6: 07/08 series B, informed by the same summary within the same days).
         overdue = list(
             FiscalDocument.objects.filter(
-                company=self.company, environment=self.environment, document_type=FiscalDocumentType.RECEIPT,
+                company=self.company, environment=self.environment,
                 status__in=(*_UNSIGNED, FiscalDocumentStatus.SIGNED), issued_at__date__lt=self.first_day)
+            .filter(Q(document_type=FiscalDocumentType.RECEIPT)
+                    | Q(document_type__in=(FiscalDocumentType.CREDIT_NOTE, FiscalDocumentType.DEBIT_NOTE),
+                        series__startswith='B'))
             .exclude(pk__in=reached).defer('cdr_raw', 'cdr_zip').order_by('issued_at', 'pk'))
         if not overdue:
             return

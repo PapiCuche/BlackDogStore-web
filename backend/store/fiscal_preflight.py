@@ -261,11 +261,14 @@ def _series(company, target: str) -> list[Check]:
             checks.append(Check(NO_GO, 'series', (
                 f'{len(names)} series de {_NOUN[document_type]}{" " + prefix if prefix else ""} activas en {where} '
                 f'({", ".join(sorted(names))}): no hay regla para elegir')))
+    # FISCAL-ANNUL-01 PR-6: a boleta's notes have their own B series (validation 2399). Missing is a warning: the
+    # annulment of a delivered boleta is blocked (`boleta_note_series_missing`) until the MASTER creates it.
     for document_type, prefix in ((FiscalDocumentType.INVOICE, ''), (FiscalDocumentType.RECEIPT, ''),
-                                  (FiscalDocumentType.CREDIT_NOTE, 'F'), (FiscalDocumentType.DEBIT_NOTE, 'F')):
+                                  (FiscalDocumentType.CREDIT_NOTE, 'F'), (FiscalDocumentType.DEBIT_NOTE, 'F'),
+                                  (FiscalDocumentType.CREDIT_NOTE, 'B'), (FiscalDocumentType.DEBIT_NOTE, 'B')):
         names = sorted({series for t, series, _b in active
                         if t == document_type and (not prefix or series.startswith(prefix))})
-        noun = _NOUN[document_type] + (' de factura' if prefix else '')
+        noun = _NOUN[document_type] + {'': '', 'F': ' de factura', 'B': ' de boleta'}[prefix]
         if names:
             checks.append(Check(GO, 'series', f'{noun}: {", ".join(names)} ({target})'))
         else:
@@ -372,6 +375,16 @@ def _queue(company, target: str, now) -> list[Check]:
             f'(RS 097-2012, art. 21.1, texto de la RS 114-2019)')))
     if soon:
         checks.append(Check(WARN, 'plazos', f'{soon} boleta(s) sin resumen diario a punto de vencer su plazo'))
+    # PR-6: a boleta's note (07/08, series B) is informed by the same summary, with the same 7 days.
+    notes = documents.filter(
+        document_type__in=FISCAL_NOTE_TYPES, series__startswith='B',
+        status__in=(FiscalDocumentStatus.PENDING, FiscalDocumentStatus.GENERATED, FiscalDocumentStatus.SIGNED),
+    ).exclude(pk__in=in_summary)
+    late_notes = sum(1 for issued_at in notes.values_list('issued_at', flat=True)
+                     if (today - timezone.localdate(issued_at)).days > RECEIPT_DEADLINE_DAYS)
+    if late_notes:
+        checks.append(Check(NO_GO, 'plazos', (
+            f'{late_notes} nota(s) de boleta sin resumen diario con más de {RECEIPT_DEADLINE_DAYS} días')))
 
     summaries = FiscalDailySummary.objects.filter(company=company, environment=target)
     unsent = summaries.filter(status__in=(FiscalSummaryStatus.GENERATED, FiscalSummaryStatus.SIGNED)).count()

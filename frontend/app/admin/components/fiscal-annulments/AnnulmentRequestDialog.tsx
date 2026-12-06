@@ -56,6 +56,9 @@ const EMIT_LABEL: Record<string, string> = {
   credit_note: "Emitir nota de crédito",
 };
 
+/** PR-6: a boleta's credit note. The verb names it: it is not the factura's note. */
+const BOLETA_NOTE_EMIT = "Emitir nota de crédito de boleta";
+
 const labelClass = "text-[11px] font-semibold uppercase tracking-widest text-muted";
 
 export function AnnulmentRequestDialog({
@@ -407,7 +410,7 @@ export function AnnulmentRequestDialog({
           {preview && confirmable ? (
             <button type="button" onClick={() => void confirm()} disabled={!typedMatches || busy !== null}
               className={internalPrimaryButtonClass}>
-              {busy === "create" ? "Registrando…" : EMIT_LABEL[preview.mechanism]}
+              {busy === "create" ? "Registrando…" : preview.via_summary ? BOLETA_NOTE_EMIT : EMIT_LABEL[preview.mechanism]}
             </button>
           ) : null}
           {preview && !confirmable && !attesting ? (
@@ -442,9 +445,15 @@ function PreviewSection({ preview, intentLabel, reason }: {
       <div className={`rounded-lg border px-4 py-3 ${blocked ? "border-danger-border bg-danger-surface" : "border-bd-border"}`}>
         <p className={labelClass}>Mecanismo</p>
         <p className={`mt-0.5 text-base font-bold ${blocked ? "text-danger" : "text-foreground"}`}>
-          {MECHANISM_LABELS[preview.mechanism] ?? preview.mechanism}
+          {preview.mechanism_label || (MECHANISM_LABELS[preview.mechanism] ?? preview.mechanism)}
         </p>
         {preview.detail ? <p className="mt-1 text-sm text-foreground/85">{preview.detail}</p> : null}
+        {!blocked && preview.via_summary ? (
+          <p className="mt-1 text-sm text-foreground/85">
+            Se informa a SUNAT en el resumen diario de boletas; no se envía sola. Queda anulada cuando SUNAT acepte
+            ese resumen.
+          </p>
+        ) : null}
         <p className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted">
           <span>Regla {preview.rule}</span>
           {blocked && preview.blocker_code ? (

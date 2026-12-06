@@ -226,18 +226,22 @@ def _original_is_eligible(original: FiscalDocument) -> None:
                 'La factura original aún no está aceptada por SUNAT; no se le '
                 'puede emitir una nota.')
     else:  # boleta
-        # NC-BOL / ND-BOL — PENDIENTE, y se falla CERRADO.
-        #
-        # Una nota de boleta NO se envía por `sendBill`: se informa por el Resumen
-        # Diario (igual que la boleta que corrige), y el Resumen todavía no sabe
-        # llevar líneas de nota (07/08). Emitir una que no se puede transmitir
-        # sería entregar un callejón sin salida: un correlativo gastado en un
-        # documento que nunca llega a SUNAT. Mientras la extensión del Resumen no
-        # exista, esta fase no emite notas de boleta. (NC-FAC y ND-FAC sí.)
-        raise FiscalError(
-            'Una nota de una boleta se informa por el Resumen Diario, que aún no '
-            'transmite líneas de nota. NC/ND de boleta queda para una fase '
-            'posterior; esta fase emite notas de factura.')
+        # NC-BOL / ND-BOL (FISCAL-ANNUL-01 PR-6). La nota de una boleta lleva serie B (2399) y se informa por el
+        # Resumen Diario, en su propia línea con la boleta que modifica (`fiscal_summary_services`); nunca por
+        # `sendBill`. SUNAT la rechaza si la boleta no está informada (2989) o está anulada (2990): sólo se emite
+        # sobre una boleta INFORMADA por un resumen ACEPTADO y sin una baja (estado 3) viva o aceptada. Se mira bajo
+        # el bloqueo de la boleta, el mismo que toma su baja: una nota y una baja nunca pasan las dos.
+        from .fiscal_summary_services import informing_line, void_line
+
+        informed = informing_line(original)
+        if informed is None or not informed.summary.is_accepted:
+            raise FiscalError(
+                f'La boleta {original.document_id} todavía no está informada por un resumen diario aceptado: '
+                f'no se le emite una nota (SUNAT la rechazaría, 2989). Primero se informa la boleta.')
+        if void_line(original) is not None:
+            raise FiscalError(
+                f'{original.document_id} tiene una baja por resumen diario viva o aceptada: no se le emite una '
+                f'nota. Corregir con una nota y dar de baja son caminos excluyentes.')
 
 
 def create_fiscal_note(original: FiscalDocument, *, note_type: str,

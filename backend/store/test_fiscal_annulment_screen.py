@@ -132,6 +132,9 @@ class VoidIfAttestedRuleTest(SimpleTestCase):
         self.assertTrue(rules.void_if_attested(replace(unattested, global_discount=True)))
         # An F-series credit note, too.
         self.assertTrue(rules.void_if_attested(replace(unattested, document_type='07', series='FC01')))
+        # PR-6: and an informed boleta, whose baja (rc_void) the attestation opens instead of its credit note.
+        self.assertTrue(rules.void_if_attested(replace(unattested, document_type='03', series='B001',
+                                                       state='reported_by_summary')))
 
     def test_never_over_evidence_or_when_something_else_forbids_the_void(self):
         unattested = replace(BASE, attested_not_granted=False)
@@ -141,7 +144,7 @@ class VoidIfAttestedRuleTest(SimpleTestCase):
                         {'has_live_note': True},
                         {'state': 'submission_uncertain'},
                         {'intent': rules.INTENT_PARTIAL_RETURN},
-                        {'document_type': '03', 'series': 'B001', 'state': 'reported_by_summary'}):
+                        {'document_type': '03', 'series': 'B001', 'state': 'pending_summary'}):
             with self.subTest(**{k: str(v) for k, v in changes.items()}):
                 self.assertFalse(rules.void_if_attested(replace(unattested, **changes)))
         self.assertFalse(rules.void_if_attested(BASE), 'already attested: the void is simply possible')

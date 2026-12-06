@@ -111,6 +111,9 @@ def _advance(request, req, *, credentials=None):
                                  or 'Credenciales de emisión no disponibles.', actor=request.user, request=request)
                 return req, refused
         req = engine.prepare(req, credentials=credentials, actor=request.user, request=request)
+    if req.status == S.READY_TO_SEND and engine.note_by_summary(req.credit_note):
+        # PR-6: a boleta's note waits for the daily summary (the scheduled run sends it): nothing to send from here.
+        return req, None
     if req.status == S.READY_TO_SEND:
         provider, refused = _send_provider(request, req)
         if refused:
@@ -123,7 +126,8 @@ def _advance(request, req, *, credentials=None):
 
 def _poll(request, req):
     """Ask SUNAT about a sent artifact: the RA's ticket, or the note's CDR. Never resends."""
-    if req.void_communication_id or req.summary_line_id:   # an RA or a summary: their ticket, by sendSummary's provider
+    # An RA, a baja summary or a boleta's note (PR-6, its summary): a ticket, asked with sendSummary's provider.
+    if req.void_communication_id or req.summary_line_id or engine.note_by_summary(req.credit_note):
         provider, refused = _send_provider(request, req)
         if refused:
             return req, refused
@@ -191,6 +195,9 @@ class AdminFiscalAnnulmentListView(APIView):
                     Prefetch('document__void_inclusions',
                              queryset=FiscalVoidCommunicationDocument.objects.select_related('void_communication')
                              .order_by('pk')),
+                    # PR-6: the summaries that carry a boleta's note (its status and its artifact).
+                    Prefetch('credit_note__summary_inclusions',
+                             queryset=FiscalDailySummaryDocument.objects.select_related('summary').order_by('pk')),
                     'events'))
         params = request.query_params
         if params.get('status'):

@@ -230,6 +230,22 @@ describe('«Solicitar anulación o ajuste»', () => {
     expect(screen.queryByRole('button', { name: /comunicación de baja|nota de crédito/ })).not.toBeInTheDocument();
   });
 
+  it('una nota de crédito de boleta: el mecanismo dice que va por el resumen diario y el botón lo nombra', async () => {
+    mockPreview.mockResolvedValue(preview({
+      identifier: 'B001-9', confirm_with: 'B001-9', mechanism: 'credit_note', rule: 'M16',
+      mechanism_label: 'Nota de crédito de boleta (resumen diario)', via_summary: true, void_deadline: null,
+      emits: 'Nota de crédito de boleta (serie BC01) motivo 01 por PEN 118.00 sobre B001-9. Se informa a SUNAT en '
+        + 'el resumen diario; no se envía sola.',
+    }));
+    render(<AnnulmentRequestDialog document={{ id: 11, identifier: 'B001-9' }} onClose={jest.fn()} onCreated={jest.fn()} />);
+    await fillUntilPreview();
+    const section = await screen.findByRole('region', { name: 'Lo que decidió el servidor' });
+    expect(within(section).getByText('Nota de crédito de boleta (resumen diario)')).toBeInTheDocument();
+    expect(within(section).getByText(/Se informa a SUNAT en el resumen diario de boletas/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Emitir nota de crédito de boleta' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Emitir nota de crédito' })).not.toBeInTheDocument();
+  });
+
   it('un bloqueo muestra su motivo y no ofrece confirmar', async () => {
     mockPreview.mockResolvedValue(preview({
       mechanism: 'blocked', rule: 'M15', note_reason_code: '', blocker_code: 'boleta_pending', emits: '',
@@ -403,6 +419,30 @@ describe('el detalle de una solicitud', () => {
     // La etiqueta del servidor manda; un estado desconocido se muestra tal cual.
     expect(annulmentArtifactStatusLabel({ type: 'rc_void', status: 'accepted', status_label: 'Aceptado' })).toBe('Aceptado');
     expect(annulmentArtifactStatusLabel(summary('otro'))).toBe('otro');
+  });
+
+  it('la nota de una boleta muestra el resumen diario que la lleva, o que lo espera', () => {
+    const boletaNote = (summary: unknown) => request({
+      identifier: 'B001-9', mechanism: 'credit_note', mechanism_label: 'Nota de crédito de boleta (resumen diario)',
+      status: 'lista_para_envio',
+      artifact: { type: 'credit_note', id: 40, identifier: 'BC01-1', status: 'signed', status_label: 'Firmado',
+                  has_xml: true, has_cdr: false, summary },
+    });
+    const { unmount } = render(<AnnulmentDetail request={boletaNote(null)} canAnnul onChanged={jest.fn()}
+      onClose={jest.fn()} />);
+    expect(screen.getByText('Nota de crédito de boleta (resumen diario)')).toBeInTheDocument();
+    expect(screen.getByText(/Espera el resumen diario/)).toBeInTheDocument();
+    unmount();
+    render(<AnnulmentDetail request={boletaNote({ id: 7, identifier: 'RC-20261206-3', status: 'submitted',
+      status_label: 'Enviado (ticket recibido)', ticket: 'T-9' })} canAnnul onChanged={jest.fn()} onClose={jest.fn()} />);
+    const dl = screen.getByText('Resumen diario').closest('div') as HTMLElement;
+    expect(within(dl).getByText(/RC-20261206-3/)).toBeInTheDocument();
+    expect(within(dl).getByText(/Enviado \(ticket recibido\)/)).toBeInTheDocument();
+  });
+
+  it('la nota de una factura no habla de resumen diario', () => {
+    render(<AnnulmentDetail request={request()} canAnnul onChanged={jest.fn()} onClose={jest.fn()} />);
+    expect(screen.queryByText('Resumen diario')).not.toBeInTheDocument();
   });
 
   it('un bloqueo muestra su código y su motivo; una intervención, su código', () => {
