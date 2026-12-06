@@ -117,6 +117,25 @@ class BulkPercentTest(OpsBase):
         self.assertEqual(codes, {self.second.pk: 'pending_exists'})
         self.assertEqual(self.apply(batch['id'], expect=400)['code'], 'preview_has_errors')
 
+    def test_the_rounding_step_is_whole_cents(self):
+        for step in ('0.001', '1e-30', '0.005', '0', '1e5'):
+            with self.subTest(step=step):
+                res = self.api(self.admin).post(f'{TARIFF}bulk/preview/', {
+                    'entries': [self.entry.pk], 'fields': ['base'], 'percent': '5', 'basis': 'in_force',
+                    'rounding_step': step, 'reason': 'x'}, format='json')
+                self.assertEqual((res.status_code, res.json().get('field')), (400, 'rounding_step'), res.content)
+        ok = self.bulk(entries=[self.entry.pk], rounding_step='0.50', rounding_mode='up', percent='0.03',
+                       fields=['base'])
+        self.assertEqual(ok['rows'][0]['terms']['base_reception_value'], '1000.50')
+
+    def test_a_result_of_zero_or_less_is_a_row_error(self):
+        small = self.priced(base='5.00', maximum='6.00', capacity='32 GB')
+        batch = self.bulk(entries=[small.pk], fields=['base'], percent='-10', rounding_step='10', rounding_mode='down')
+        self.assertEqual((batch['rows'][0]['action'], batch['rows'][0]['code']), ('error', 'not_positive'))
+        batch = self.bulk(entries=[small.pk], fields=['base', 'max'], percent='-90', rounding_step='10',
+                          rounding_mode='half_up')
+        self.assertEqual((batch['rows'][0]['action'], batch['rows'][0]['code']), ('error', 'not_positive'))
+
     def test_a_base_above_the_maximum_is_a_row_error(self):
         batch = self.bulk(fields=['base'], percent='25', entries=[self.entry.pk])
         self.assertEqual((batch['rows'][0]['action'], batch['rows'][0]['code']), ('error', 'base_above_max'))
@@ -220,6 +239,31 @@ class RoundingStepTest(OpsBase):
         done = self.calculated({'pantalla': 'works', 'bateria': '79'}, check=self.clear_check(),
                                data={'offered_value': '930.00', 'adjustment_reason': 'Pedido del cliente'})
         self.assertEqual(done['offered_value'], '930.00')
+
+    def test_an_offer_other_than_the_rounded_default_needs_a_reason_and_above_it_an_approver(self):
+        """Review of #511: the rounded default is the reference (ADR §4.2 step 13), not the unrounded value."""
+        tariff.update_policy(actor=self.boss, company=self.company, data={'value_rounding_step': '100'})
+        created = self.answered({'pantalla': 'works', 'bateria': '79'})                  # computed 950, default 900
+        url = f'assessments/{created["id"]}/calculate/'
+        res = self.post(url, {'offered_value': '950.00'}, expect=400)                    # the unrounded value
+        self.assertEqual(res['code'], 'reason_required')
+        done = self.post(url, {'offered_value': '950.00', 'adjustment_reason': 'Lo calculado'}, expect=200)
+        self.assertEqual((done['offered_value'], done['needs_approval'], done['eligibility']),
+                         ('950.00', True, 'requires_approval'))
+        done = self.post(url, {'offered_value': '900.00'}, expect=200)                   # the default itself
+        self.assertEqual((done['offered_value'], done['needs_approval'], done['adjustment_reason']),
+                         ('900.00', False, ''))
+        res = self.post(url, {'offered_value': '880.00'}, expect=400)                    # below: a reason
+        self.assertEqual(res['code'], 'reason_required')
+        done = self.post(url, {'offered_value': '880.00', 'adjustment_reason': 'Rayón'}, expect=200)
+        self.assertFalse(done['needs_approval'])
+
+    def test_a_step_larger_than_the_value_keeps_the_computed_value_as_the_default(self):
+        tariff.update_policy(actor=self.boss, company=self.company, data={'value_rounding_step': '1000'})
+        done = self.calculated({'pantalla': 'works', 'bateria': '79'})                   # 950 → floor would be 0
+        self.assertEqual((done['computed_value'], done['offered_value'],
+                          done['calculation']['totals']['offered_default']), ('950.00', '950.00', '950.00'))
+        self.assertFalse(done['needs_approval'])
 
     def test_the_step_is_positive_and_bounded(self):
         for raw in ('0', '-5', 'cien', '100000'):

@@ -103,6 +103,11 @@ def _clean(data, kind) -> dict:
     percent = _decimal(data.get('percent'), 'percent', 'el porcentaje', required=True, low=MIN_PERCENT,
                        high=MAX_PERCENT)
     step = _decimal(data.get('rounding_step'), 'rounding_step', 'el redondeo', positive=True, high=MAX_STEP)
+    # Whole cents only, from 0.01 (review of #511): a finer step double-rounds (mode «up» could end lower) and an
+    # exponent like 1e-30 cannot be quantized.
+    if step is not None and (step < CENT or step != step.quantize(CENT)):
+        raise TariffError('El redondeo es un importe en céntimos: de 0.01 a 10 000, con dos decimales como máximo.',
+                          field='rounding_step')
     mode = str(data.get('rounding_mode') or 'half_up').strip()
     if mode not in MODES:
         raise TariffError('Redondeo no reconocido (half_up, down o up).', field='rounding_mode')
@@ -120,6 +125,10 @@ def _row_data(entry, reference, params) -> dict:
         value = getattr(reference, field)
         if value is not None and field in changed:
             value = round_amount(value * factor, step, params['rounding_mode'])
+            if value <= 0:
+                # A price of nothing is not a price (review of #511): the row says so, nothing is proposed.
+                raise TariffError(f'El resultado de «{tariff.MONEY_LABELS[field]}» queda en {value}: revisa el '
+                                  'porcentaje o el redondeo.', code='not_positive', field=field)
         data[field] = '' if value is None else str(value)
     data.update(valid_from=params['valid_from'], valid_until=params['valid_until'], reason=params['reason'])
     return data
