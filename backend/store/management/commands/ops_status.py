@@ -51,6 +51,10 @@ CONVERSION_WAIT = timedelta(minutes=30)
 #: FISCAL-MAIL-COPY. `send_fiscal_copies` runs every five minutes once its crontab line is installed (requires GO);
 #: an automatic copy pending or failed for longer than this means it does not run, or the mail server refuses.
 FISCAL_COPY_WAIT = timedelta(minutes=30)
+#: FISCAL-SUMMARY-AUTO. The Resumen Diario runs at 23:30 Lima once its crontab line is installed (requires GO): a
+#: production boleta issued just after one run is informed by the next, so more than a day and an hour without an
+#: accepted summary means the run did not happen, or SUNAT did not accept it.
+DAILY_SUMMARY_WAIT = timedelta(hours=25)
 
 
 def _provider_label(provider_id: str) -> str:
@@ -376,6 +380,8 @@ class Command(BaseCommand):
             'servidor de correo? Revísalas en Configuración › Copias fiscales por correo.'
         ] if late_copies else [], 'sin copias atrasadas')
 
+        report('resumen diario', self._daily_summary(now), 'boletas informadas a tiempo')
+
         # What a master configured in Configuración › Integraciones, and the two
         # integrations a shop cannot work without. Labels and states, never values.
         findings, summary = integration_health.report()
@@ -383,3 +389,51 @@ class Command(BaseCommand):
 
         if problems:
             raise SystemExit(1)
+
+    @staticmethod
+    def _daily_summary(now) -> list:
+        """
+        FISCAL-SUMMARY-AUTO. Production boletas only reach SUNAT inside a Resumen Diario. Counts only: never a
+        document, a customer or a ticket.
+        """
+        from store.fiscal_preflight import RECEIPT_DEADLINE_DAYS, SUMMARY_REACHED_SUNAT
+        from store.fiscal_summary_services import STALE_SUBMISSION_MINUTES
+        from store.models import (
+            FiscalDailySummary, FiscalDailySummaryDocument, FiscalDocument, FiscalDocumentStatus,
+            FiscalDocumentType, FiscalEnvironment, FiscalSummaryStatus,
+        )
+
+        production = FiscalEnvironment.PRODUCTION
+        receipts = FiscalDocument.objects.filter(environment=production, document_type=FiscalDocumentType.RECEIPT)
+        accepted = FiscalDailySummaryDocument.objects.filter(superseded=False, summary__status__in=(
+            FiscalSummaryStatus.ACCEPTED, FiscalSummaryStatus.ACCEPTED_WITH_OBSERVATION)).values('document_id')
+        reached = FiscalDailySummaryDocument.objects.filter(
+            superseded=False, summary__status__in=SUMMARY_REACHED_SUNAT).values('document_id')
+        findings = []
+        late = receipts.filter(
+            status__in=(FiscalDocumentStatus.GENERATED, FiscalDocumentStatus.SIGNED),
+            issued_at__lt=now - DAILY_SUMMARY_WAIT,
+        ).exclude(pk__in=accepted).count()
+        if late:
+            findings.append(
+                f'{_plural(late, "boleta", "boletas")} de producción con más de un día sin un resumen diario '
+                'aceptado. ¿Corre `fiscal_daily_summary_auto` (su línea del crontab requiere GO)? Plan: '
+                '`fiscal_daily_summary --company <slug> --date <fecha>` (docs/runbook-resumen-diario.md).')
+        overdue = receipts.filter(
+            status__in=(FiscalDocumentStatus.PENDING, FiscalDocumentStatus.GENERATED, FiscalDocumentStatus.SIGNED),
+            issued_at__date__lt=timezone.localdate(now) - timedelta(days=RECEIPT_DEADLINE_DAYS),
+        ).exclude(pk__in=reached).count()
+        if overdue:
+            findings.append(
+                f'{_plural(overdue, "boleta", "boletas")} de producción fuera de plazo ({RECEIPT_DEADLINE_DAYS} días) '
+                'sin informar a SUNAT. La pasada programada no las envía: decidir con el contador.')
+        uncertain = FiscalDailySummary.objects.filter(environment=production).filter(
+            Q(status=FiscalSummaryStatus.SUBMISSION_UNKNOWN)
+            | Q(status__in=(FiscalSummaryStatus.SIGNED, FiscalSummaryStatus.SUBMISSION_ERROR), ticket='',
+                submitting_since__lt=now - timedelta(minutes=STALE_SUBMISSION_MINUTES))
+        ).count()
+        if uncertain:
+            findings.append(
+                f'{_plural(uncertain, "resumen diario", "resúmenes diarios")} de producción con envío incierto o '
+                'interrumpido: conciliar antes, no se reenvía a ciegas (docs/runbook-resumen-diario.md §6).')
+        return findings

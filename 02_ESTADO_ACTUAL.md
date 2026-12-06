@@ -3,6 +3,27 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-05 — FISCAL-SUMMARY-AUTO: resumen diario programado (rama `feat/fiscal-summary-auto`, sin fusionar)
+
+Estado: **PARCIAL**. El código está en la rama y no se ha desplegado. La línea del crontab está preparada y comentada.
+
+- **Comando `fiscal_daily_summary_auto`:**
+  - Recorre las empresas en SUNAT PRODUCCIÓN; las de BETA sólo con `--include-beta`.
+  - Primero consulta los resúmenes que esperan en SUNAT.
+  - Informa cada fecha dentro del plazo de 7 días, la más antigua primero.
+  - Con `--sign-generated` firma las boletas pagadas que quedaron generadas, sin encolar el ticket de la impresora.
+  - No reenvía lo incierto ni lo interrumpido: bloquea sólo esa fecha.
+  - Lo vencido sólo lo avisa (código 5), y no reenvía boletas de un resumen rechazado.
+- **Confirmación:** exige `FISCAL_SUMMARY_AUTO_ACK=resumen-diario-automatico-<slug>`, una por empresa.
+- **Candado:** un candado de PostgreSQL por empresa, compartido con `fiscal_daily_summary`. Si está ocupado sale con 75.
+- **Bitácora:** sin usuario, con `via: fiscal_daily_summary_auto`.
+- **Avisos:** `ops_status` dice «ATENCIÓN resumen diario» si una boleta de producción lleva más de 25 h sin resumen aceptado, si hay boletas vencidas o si hay resúmenes inciertos o interrumpidos.
+- **Pendiente:**
+  - Fusionar.
+  - Desplegar, con su GO.
+  - **«GO alta programador resumen diario prod-02»** para instalar la línea `30 23 * * *` (prod-02 está en `-05`, verificado el 2026-12-05).
+  - Procedimiento: `docs/runbook-resumen-diario.md` §7.
+
 ## 2026-12-05 (noche) — SUNAT PRODUCCIÓN ACTIVA · primera factura real F001-60 aceptada · punto de control fiscal
 
 Esta entrada registra el estado real; no da por terminado nada que siga pendiente.
