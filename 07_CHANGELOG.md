@@ -3,6 +3,30 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-06 — Parte de pago v2 · E1: preguntas numéricas, tope por regla, bloqueo de operador, negociación y opciones del equipo
+
+**Backend** (migración `0206_trade_in_engine_e1`, aditiva; 0205 lo toma otra rama abierta)
+- Preguntas `number` (p. ej. ciclos de batería) con unidad y máximo propio; las reglas se condicionan por rangos de
+  cualquier tamaño (los límites se ensanchan a Decimal(9,2)); una respuesta fuera de rango es un 400 con su campo.
+- Tope por regla de porcentaje (`max_amount`): la deducción es min(base × %, tope); la instantánea dice el tope
+  (`cap`) y la parte real del valor base. Restricción `trade_in_rule_effect_fields_v2`: sólo una regla de porcentaje
+  lleva tope.
+- Bloqueo de plataforma «Bloqueo de operador» (`carrier_lock`) con su acción; obligatorio por omisión, fuera del mínimo
+  (la empresa puede marcarlo no aplicable); una comprobación abierta antes conserva su conjunto congelado.
+- Lo que pide el cliente (`customer_asking_price`, interno) en la evaluación y la cotización; la instantánea guarda
+  `negotiation` (pide / calculado / máximo / final). Sólo lo ve quien valoriza; nunca se imprime ni va a la auditoría;
+  el máximo de la configuración sigue siendo tope duro (sin excepciones: decisión pendiente del propietario).
+- Opciones del equipo (`device_options`) validadas contra la paleta del modelo, sus exclusiones y las palabras del
+  tarifario; no cambian el valor. `GET assessments/<id>/configuration/`: la paleta con fotos de licencia verificada.
+- Pruebas: `test_trade_in_engine_e1` (19).
+
+**Frontend**
+- «Configuración» editable con los chips de la caja: lo que fija el tarifario bloqueado, sólo combinaciones que
+  existen, el color se guarda; foto verificada de ese modelo y color o «Imagen pendiente» (nunca la de otro color).
+- Preguntas numéricas con unidad y máximo; reglas numéricas y tope en el panel de reglas; el tope en el desglose.
+- Panel de negociación interna en «Valorización» y en el detalle de la cotización.
+- Pruebas: `__tests__/trade-in-e1.test.tsx` (9).
+
 ## 2026-12-05 — Parte de pago v2 · «NO APTO PARA RECEPCIÓN», D1 del tarifario y desglose completo
 
 **Decisiones del propietario (2026-12-05):** los precios base son por EMPRESA (todas las sucursales usan el mismo

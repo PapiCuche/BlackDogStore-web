@@ -3,6 +3,12 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-06 — Parte de pago v2 · E1 (rama `feat/tradein-engine-e1`, sobre D; sin fusionar ni desplegar)
+
+- Preguntas numéricas, tope por regla, `carrier_lock`, precio que pide el cliente con la negociación congelada y
+  opciones del equipo guardadas con foto verificada. Migración `0206` (aditiva; nodo de unión con 0205 al fusionar).
+  La parte de pago sigue referencial. Sigue pendiente: excepción por encima del máximo (decisión del propietario).
+
 ## 2026-12-05 — Parte de pago v2 · etiqueta «NO APTO PARA RECEPCIÓN», D1 del tarifario y desglose (rama `feat/tradein-tariff-ops`, sobre PR C; sin fusionar ni desplegar)
 
 - Decisión del propietario: precios base por empresa (sin precio por sucursal en esta fase). Migración `0204`
