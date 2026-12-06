@@ -33,11 +33,37 @@ export const MAX_WAIT_MS = 1200;
 
 type Layer = { id: number; url: string; ready: boolean; first: boolean };
 
+/**
+ * EVERYTHING THE STAGE REMEMBERS, IN ONE STATE (fix/storefront-gallery-choice). Which picture and finish it last saw,
+ * the next id and the layers used to be four states, and the new layer was added by an update made during render.
+ * When the layers still had a lower-priority update pending (picture 1's `onLoad` right after hydration), React
+ * rebased that queue later and the render-phase addition was lost while «seen» had already moved on: the stage went
+ * back to picture 1 for good, the thumbnail still saying 2 (e2e «catálogo visual» C, about one run in ten). Kept
+ * together, they can only be lost together — and then the next render sees the change again and adds the layer.
+ */
+type Stage = { seen: string | null; seenFinish: string | null; nextId: number; layers: Layer[] };
+
 /** `layers` with layer `id` marked as loaded (the same array when nothing changes). */
 function ready(layers: Layer[], id: number): Layer[] {
   return layers.some((layer) => layer.id === id && !layer.ready)
     ? layers.map((layer) => (layer.id === id ? { ...layer, ready: true } : layer))
     : layers;
+}
+
+/** The stage once it has taken in `url` of `finishKey`. Idempotent: a stage that already saw them is returned as is. */
+function sawPicture(stage: Stage, url: string | null, finishKey: string | null): Stage {
+  if (url === stage.seen && finishKey === stage.seenFinish) return stage;
+  const id = stage.nextId;
+  const seen = { seen: url, seenFinish: finishKey, nextId: id + 1 };
+  if (!url) return { ...seen, layers: [] };
+  if (stage.seen === null || finishKey !== stage.seenFinish) {
+    // From nothing on show («Imagen pendiente»), or from ANOTHER finish: nothing is kept under the new picture.
+    return { ...seen, layers: [{ id, url, ready: false, first: false }] };
+  }
+  const settled = stage.layers.filter((layer) => layer.ready);
+  // Back to a picture still on screen (a quick back-and-forth): it simply stays.
+  const same = settled.find((layer) => layer.url === url);
+  return { ...seen, layers: same ? [same] : [...settled.slice(-1), { id, url, ready: false, first: false }] };
 }
 
 export function CrossfadeStage({
@@ -53,34 +79,21 @@ export function CrossfadeStage({
   finishKey?: string | null;
 }) {
   const url = picture?.url ?? null;
-  const [layers, setLayers] = useState<Layer[]>(() => (url ? [{ id: 0, url, ready: true, first: true }] : []));
-  const [seen, setSeen] = useState(url);
-  const [seenFinish, setSeenFinish] = useState(finishKey);
-  const [nextId, setNextId] = useState(1);
+  const [stage, setStage] = useState<Stage>(() => ({
+    seen: url, seenFinish: finishKey, nextId: 1, layers: url ? [{ id: 0, url, ready: true, first: true }] : [],
+  }));
+  const setLayers = (change: (layers: Layer[]) => Layer[]) => setStage((current) => {
+    const layers = change(current.layers);
+    return layers === current.layers ? current : { ...current, layers };
+  });
 
   // A new picture to show: adjusted while rendering (React's «state from a changed prop»), not in an effect, so the
-  // previous picture is never removed for one frame before the next one is added.
-  if (url !== seen || finishKey !== seenFinish) {
-    const sameFinish = finishKey === seenFinish;
-    setSeen(url);
-    setSeenFinish(finishKey);
-    if (!url) setLayers([]);
-    else if (seen === null || !sameFinish) {
-      // From nothing on show («Imagen pendiente»), or from ANOTHER finish: nothing is kept under the new picture.
-      const id = nextId;
-      setNextId(id + 1);
-      setLayers([{ id, url, ready: false, first: false }]);
-    } else {
-      const id = nextId;
-      setNextId(id + 1);
-      setLayers((current) => {
-        const settled = current.filter((layer) => layer.ready);
-        // Back to a picture still on screen (a quick back-and-forth): it simply stays.
-        const same = settled.find((layer) => layer.url === url);
-        return same ? [same] : [...settled.slice(-1), { id, url, ready: false, first: false }];
-      });
-    }
+  // previous picture is never removed for one frame before the next one is added. One updater over the whole stage,
+  // computed from the state it is applied to, never from this render's copy.
+  if (url !== stage.seen || finishKey !== stage.seenFinish) {
+    setStage((current) => sawPicture(current, url, finishKey));
   }
+  const { layers, seenFinish } = stage;
 
   // Nothing to show is NOTHING, whatever the layers hold: a pending finish never keeps a colour's photo, even for a
   // frame in which the reset above has not been applied yet.

@@ -6,7 +6,7 @@ documentación real, sin reemplazar su historial.
 ## 2026-12-06 — Parte de pago v2 · E1 (rama `feat/tradein-engine-e1`, sobre D; sin fusionar ni desplegar)
 
 - Preguntas numéricas, tope por regla, `carrier_lock`, precio que pide el cliente con la negociación congelada y
-  opciones del equipo guardadas con foto verificada. Migración `0206` (aditiva; nodo de unión con 0205 al fusionar).
+  opciones del equipo guardadas con foto verificada. Migración `0207` (aditiva, tras la 0206 del tarifario).
   La parte de pago sigue referencial. Sigue pendiente: excepción por encima del máximo (decisión del propietario).
 
 ## 2026-12-06 — R19 `6cc8080f` DESPLEGADA en prod-02 · esquema 0203 · primera boleta real B001-193 informada
@@ -67,7 +67,7 @@ Estado: **PARCIAL**. El código está en la rama y no se ha desplegado. La líne
   - Procedimiento: `docs/runbook-resumen-diario.md` §7.
 ## 2026-12-05 — Parte de pago v2 · etiqueta «NO APTO PARA RECEPCIÓN», D1 del tarifario y desglose (rama `feat/tradein-tariff-ops`, sobre PR C; sin fusionar ni desplegar)
 
-- Decisión del propietario: precios base por empresa (sin precio por sucursal en esta fase). Migración `0204`
+- Decisión del propietario: precios base por empresa (sin precio por sucursal en esta fase). Migración `0206`
   (aditiva). La parte de pago sigue referencial.
 - Pendiente de decisión: excepción aprobada por encima del «precio máximo de compra» (hoy tope duro por
   configuración); el desglose en el papel del cliente (V7: hoy sólo el valor).

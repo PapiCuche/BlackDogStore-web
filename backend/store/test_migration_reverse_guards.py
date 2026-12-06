@@ -10,7 +10,7 @@ from unittest import mock
 from django.db import migrations
 from django.test import SimpleTestCase
 
-NODES = ('0206_trade_in_engine_e1', '0204_trade_in_tariff_ops', '0203_fiscal_mail_copy', '0202_fiscal_administrative_review', '0201_fiscal_credential', '0200_fiscal_submission_unknown', '0199_trade_in_quote_print', '0198_trade_in_quote', '0197_trade_in_assessment', '0196_trade_in_eligibility', '0195_trade_in_rules', '0194_trade_in_tariff', '0193_unit_import_terms_approval', '0192_unit_photo_provenance', '0191_trade_in_quote',
+NODES = ('0207_trade_in_engine_e1', '0206_trade_in_tariff_ops', '0205_fiscal_annulment_request', '0203_fiscal_mail_copy', '0202_fiscal_administrative_review', '0201_fiscal_credential', '0200_fiscal_submission_unknown', '0199_trade_in_quote_print', '0198_trade_in_quote', '0197_trade_in_assessment', '0196_trade_in_eligibility', '0195_trade_in_rules', '0194_trade_in_tariff', '0193_unit_import_terms_approval', '0192_unit_photo_provenance', '0191_trade_in_quote',
          '0190_supplier_margin', '0189_sales_quote')
 
 
@@ -75,8 +75,8 @@ class EveryNodeSinceTheQuotesCarriesTheGuardTest(SimpleTestCase):
 
 #: TRADE-IN VALUATION PRO · 5b: from 0199 on, `_v2` refuses trade-in quote tickets too.
 TRADE_IN_NODES = ('0199_trade_in_quote_print', '0200_fiscal_submission_unknown', '0201_fiscal_credential',
-                  '0202_fiscal_administrative_review', '0203_fiscal_mail_copy', '0204_trade_in_tariff_ops',
-                  '0206_trade_in_engine_e1')
+                  '0202_fiscal_administrative_review', '0203_fiscal_mail_copy', '0205_fiscal_annulment_request',
+                  '0206_trade_in_tariff_ops', '0207_trade_in_engine_e1')
 TRADE_IN_ROOT = ('store', TRADE_IN_NODES[0])
 
 

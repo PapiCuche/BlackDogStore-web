@@ -204,6 +204,15 @@ CAPABILITY_LIST: tuple[Capability, ...] = (
     _cap('sales.fiscal.credentials.manage', 'sales', 'Gestionar credenciales SUNAT',
          'Cargar, comprobar, activar, rotar y revocar la Clave SOL y el certificado de la empresa '
          '(BETA). Cada cambio queda en la auditoría.', STATUS_ACTIVE),
+    # FISCAL-ANNUL-01 (docs/adr-fiscal-anulaciones-ajustes.md §8; owner, 2026-12-05). Asking SUNAT to void a
+    # document or emitting the credit note that reverses it is not issuing: it undoes a document the customer may
+    # hold. An EXPLICIT grant (below): no preset holds it — not `Administrador`, never `Ventas` by itself — so at
+    # first only the platform master; whoever holds it may hand it on. The owner names the roles it is meant for:
+    # MASTER, Administrador and Ventas.
+    _cap('sales.fiscal.annul', 'sales', 'Anular o ajustar comprobantes electrónicos',
+         'Solicitar la anulación o el ajuste de un comprobante ya emitido: el sistema decide si corresponde una '
+         'comunicación de baja o una nota de crédito y la envía a SUNAT. Exige motivo y confirmación, y queda en la '
+         'auditoría. No devuelve dinero ni mueve stock.', STATUS_ACTIVE),
     # PHASE C1 — ACTIVE, because the POS and analytics endpoints enforce these
     # directly, with no legacy-role bridge behind them.
     #
@@ -525,6 +534,9 @@ TRADE_IN_ASSESSMENT_CODES: frozenset[str] = frozenset({'sales.tradein.view', 'sa
 FISCAL_CREDENTIAL_CODES: frozenset[str] = frozenset({'sales.fiscal.credentials.view',
                                                      'sales.fiscal.credentials.manage'})
 
+#: FISCAL-ANNUL-01: annulling or adjusting an issued document. Explicit grant.
+FISCAL_ANNUL_CODES: frozenset[str] = frozenset({'sales.fiscal.annul'})
+
 #: Assignable, but never handed out by a preset: somebody grants them on purpose
 #: from Roles (FINANCE-OBLIGATIONS-01, owner's P3, provisional). Neither the
 #: `Administrador` preset nor the pre-RBAC legacy admin/superadmin matrix
@@ -542,6 +554,8 @@ EXPLICIT_GRANT_CODES: frozenset[str] = frozenset({
     *TRADE_IN_ASSESSMENT_CODES,
     # G6 (docs/adr-g6-fiscal-credentials-per-company.md §5): whoever may sign in the company's name is chosen.
     *FISCAL_CREDENTIAL_CODES,
+    # FISCAL-ANNUL-01 (owner, 2026-12-05): never granted automatically, not even to Ventas.
+    *FISCAL_ANNUL_CODES,
 })
 #: Explicit grants that ONLY the platform master hands out (G6 P1, owner 2026-11-30): the master
 #: chooses the company's fiscal officer, one person at a time. Whoever holds them, even with

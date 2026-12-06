@@ -30,6 +30,10 @@ from .fiscal_views import (
     AdminFiscalDocumentXmlView, AdminOrderFiscalDeliveryView, AdminOrderFiscalDocumentView,
     AdminOrderFiscalIssueContextView,
 )
+from .fiscal_annulment_views import (
+    AdminFiscalAnnulmentCheckView, AdminFiscalAnnulmentDetailView, AdminFiscalAnnulmentListView,
+    AdminFiscalAnnulmentPreviewView, AdminFiscalAnnulmentWithdrawView,
+)
 from .fiscal_review_views import AdminFiscalDocumentReviewEvidenceView, AdminFiscalDocumentReviewView
 from .fiscal_summary_views import (
     AdminFiscalSummaryDetailView, AdminFiscalSummaryListView,
@@ -529,6 +533,16 @@ urlpatterns = [
     path('admin/fiscal-summaries/<int:pk>/', AdminFiscalSummaryDetailView.as_view(), name='admin-fiscal-summary-detail'),
     path('admin/fiscal-summaries/<int:pk>/submit/', AdminFiscalSummarySubmitView.as_view(), name='admin-fiscal-summary-submit'),
     path('admin/fiscal-summaries/<int:pk>/status/', AdminFiscalSummaryStatusView.as_view(), name='admin-fiscal-summary-status'),
+    # FISCAL-ANNUL-01 — Anulaciones y ajustes SUNAT (docs/adr-fiscal-anulaciones-ajustes.md).
+    path('admin/fiscal-annulments/', AdminFiscalAnnulmentListView.as_view(), name='admin-fiscal-annulments'),
+    path('admin/fiscal-annulments/preview/', AdminFiscalAnnulmentPreviewView.as_view(),
+         name='admin-fiscal-annulment-preview'),
+    path('admin/fiscal-annulments/<int:pk>/', AdminFiscalAnnulmentDetailView.as_view(),
+         name='admin-fiscal-annulment-detail'),
+    path('admin/fiscal-annulments/<int:pk>/check/', AdminFiscalAnnulmentCheckView.as_view(),
+         name='admin-fiscal-annulment-check'),
+    path('admin/fiscal-annulments/<int:pk>/withdraw/', AdminFiscalAnnulmentWithdrawView.as_view(),
+         name='admin-fiscal-annulment-withdraw'),
     path('admin/fiscal-documents/<int:pk>/xml/', AdminFiscalDocumentXmlView.as_view(), name='admin-fiscal-document-xml'),
     path('admin/fiscal-documents/<int:pk>/cdr/', AdminFiscalDocumentCdrView.as_view(), name='admin-fiscal-document-cdr'),
     path('admin/fiscal-documents/<int:pk>/pdf/', AdminFiscalDocumentPdfView.as_view(), name='admin-fiscal-document-pdf'),
