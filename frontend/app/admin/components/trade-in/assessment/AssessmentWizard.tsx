@@ -549,7 +549,9 @@ export function AssessmentWizard() {
             <SecurityStep context={context} check={check} assessment={assessment} onCheck={onCheck}
               onAssessment={onAssessmentChanged} onContinue={() => goNext("security")} />
           ) : null}
-          {current === "photos" && assessment ? <PhotosStep onContinue={() => goNext("photos")} /> : null}
+          {current === "photos" && assessment ? (
+            <PhotosStep assessment={assessment} onAssessment={onAssessmentChanged} onContinue={() => goNext("photos")} />
+          ) : null}
           {current === "summary" && assessment ? (
             <ValuationStep assessment={assessment} questions={all} answers={answers} dirty={dirty.size > 0} busy={busy || saving}
               explained={explained} blockerLabels={blockerLabels} onCalculate={() => void calculate()}

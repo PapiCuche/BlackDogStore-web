@@ -202,12 +202,13 @@ describe('navegación en diez pasos', () => {
     expect(screen.getByText(/El color no cambia el valor de recepción/)).toBeInTheDocument();
   });
 
-  it('«Fotografías» es un aviso: nada se sube todavía', async () => {
-    await openResumed();
+  it('«Fotografías» pide las tomas que dice el servidor (trade-in-photos cubre el resto)', async () => {
+    await openResumed({ 'GET trade-in/assessments/11/photos/': () => reply(200, { results: [],
+      required: { required: ['front', 'back', 'edges', 'screen_on'], missing: ['front', 'back', 'edges', 'screen_on'] },
+      max_upload_bytes: 983040, max_photos: 12 }) });
     fireEvent.click(stepButtons()[7]);
-    expect(await screen.findByText(/Las fotos del estado del equipo llegarán en una próxima versión/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Tomar foto' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Agregar fotos' })).toBeDisabled();
+    expect(await screen.findByText('Faltan 4 fotos: Frente, Posterior, Bordes, Pantalla encendida.')).toBeInTheDocument();
+    expect(screen.getByLabelText('Tomar foto: Frente')).toHaveAttribute('capture', 'environment');
   });
 
   it('«Valorización» dice qué falta, lleva a su paso y calcula sólo con todo respondido', async () => {

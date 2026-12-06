@@ -103,6 +103,9 @@ function ImpactBody({ preview, questions }: { preview: AssessmentPreview; questi
         <p className="text-xs text-muted">{`Faltan ${preview.unanswered.length} ${preview.unanswered.length === 1 ? "pregunta" : "preguntas"} por responder.`}</p>
       ) : null}
       {preview.customer_missing ? <p className="text-xs text-muted">Falta identificar al cliente.</p> : null}
+      {preview.photos_missing?.length ? (
+        <p className="text-xs text-muted">{`Faltan ${preview.photos_missing.length} ${preview.photos_missing.length === 1 ? "foto" : "fotos"} del estado del equipo.`}</p>
+      ) : null}
       {preview.pending.length ? (
         <div className="space-y-1">
           <p className="text-xs font-semibold text-warning">Pendiente de verificar</p>

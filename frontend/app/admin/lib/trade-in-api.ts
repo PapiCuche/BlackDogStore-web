@@ -364,6 +364,8 @@ export type TradeInPolicy = {
   quote_conditions: string;
   /** The offered value by default is rounded DOWN to this step; null = no rounding. */
   value_rounding_step: string | null;
+  /** F: a calculation needs the required condition photos. */
+  require_condition_photos?: boolean;
   blockers: BlockerInfo[];
   can: { edit: boolean };
 };
@@ -371,7 +373,7 @@ export type TradeInPolicy = {
 export type PolicyInput = Pick<TradeInPolicy,
   "tariff_approval_mode" | "tariff_increase_tolerance_percent" | "identity_check_validity_hours" |
   "quote_validity_hours" | "require_identified_customer" | "quote_conditions" | "optional_blockers" |
-  "extra_blockers" | "value_rounding_step">;
+  "extra_blockers" | "value_rounding_step"> & Partial<Pick<TradeInPolicy, "require_condition_photos">>;
 
 export function fetchTradeInPolicy(): Promise<TradeInPolicy> {
   return json(`${BASE}policy/`, undefined, "No se pudo cargar la política.");

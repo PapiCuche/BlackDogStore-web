@@ -6042,6 +6042,9 @@ class TradeInPolicy(models.Model):
     #: cotizador.md §4.2 step 12). Empty = no rounding. Never rounds a manual offer, never rounds up.
     value_rounding_step = models.DecimalField(max_digits=8, decimal_places=2, null=True, blank=True, default=None,
                                               db_default=None)
+    #: Trade-in v2 · F (0207). Whether a calculation needs the required condition photos (front, back, edges, screen
+    #: on, and damage evidence when an answer reports damage). Off by default: the owner decides when it applies.
+    require_condition_photos = models.BooleanField(default=False, db_default=False)
     updated_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
     updated_at = models.DateTimeField(auto_now=True)
@@ -7155,6 +7158,78 @@ class TradeInQuote(models.Model):
         from django.core.exceptions import ValidationError
 
         raise ValidationError('Una cotización de recepción no se borra.')
+
+
+class TradeInAssessmentPhoto(models.Model):
+    """
+    Trade-in v2 · F — one PRIVATE condition photo of an assessment (docs/adr-trade-in-v2-cotizador.md §3.4).
+
+    Re-encoded from its pixels by the server (`evidence_images`: no EXIF, no GPS), kept in the private evidence storage
+    under a key the server makes, served only to staff who may read the assessment. Never public, never on a paper.
+    A photo that may show an identifier (the IMEI screen, the SIM tray, the box label) is refused by the database until
+    the owner decides D6. Removed from a draft: the row stays (with its hash) and the object goes.
+    """
+
+    VIEW_FRONT = 'front'
+    VIEW_BACK = 'back'
+    VIEW_EDGES = 'edges'
+    VIEW_SCREEN_ON = 'screen_on'
+    VIEW_DAMAGE = 'damage'
+    VIEW_IDENTITY = 'identity'
+    VIEW_CHOICES = [
+        (VIEW_FRONT, 'Frente'), (VIEW_BACK, 'Posterior'), (VIEW_EDGES, 'Bordes'),
+        (VIEW_SCREEN_ON, 'Pantalla encendida'), (VIEW_DAMAGE, 'Evidencia de daño'),
+        (VIEW_IDENTITY, 'Identificación (IMEI) — bloqueada hasta D6'),
+    ]
+
+    company = models.ForeignKey(Company, on_delete=models.PROTECT, related_name='+')
+    assessment = models.ForeignKey('TradeInAssessment', on_delete=models.PROTECT, related_name='photos')
+    view = models.CharField(max_length=10, choices=VIEW_CHOICES)
+    #: The question the photo documents (a damage answer), by code; empty for the fixed shots.
+    factor_code = models.CharField(max_length=60, blank=True, default='')
+    note = models.CharField(max_length=200, blank=True, default='')
+    storage_key = models.CharField(max_length=300, unique=True)
+    mime_type = models.CharField(max_length=40)
+    byte_size = models.PositiveIntegerField()
+    width = models.PositiveIntegerField()
+    height = models.PositiveIntegerField()
+    sha256 = models.CharField(max_length=64)
+    may_show_identifier = models.BooleanField(default=False)
+    uploaded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    uploaded_at = models.DateTimeField(auto_now_add=True)
+    deleted_at = models.DateTimeField(null=True, blank=True)
+    deleted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    delete_reason = models.CharField(max_length=300, blank=True, default='')
+    #: When its object left the storage (removed, or purged after the assessment was cancelled long ago).
+    purged_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['assessment_id', 'pk']
+        constraints = [
+            # D6 pending: no photo that may show an identifier is ever stored (dropped by its own migration later).
+            models.CheckConstraint(condition=models.Q(may_show_identifier=False) & ~models.Q(view='identity'),
+                                   name='trade_in_photo_no_identifier_until_d6'),
+            models.CheckConstraint(condition=models.Q(sha256__regex=r'^[0-9a-f]{64}$'),
+                                   name='trade_in_photo_sha256'),
+        ]
+        indexes = [models.Index(fields=['assessment', 'deleted_at'])]
+
+    def __str__(self):
+        return f'Foto {self.pk} · {self.view}'
+
+    def save(self, *args, **kwargs):
+        from django.core.exceptions import ValidationError
+
+        if self.assessment_id and self.assessment.company_id != self.company_id:
+            raise ValidationError('La foto y su evaluación tienen que ser de la misma empresa.')
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        from django.core.exceptions import ValidationError
+
+        raise ValidationError('Una foto de evaluación no se borra: se retira y queda su huella.')
 
 
 class TradeInAssessmentAnswer(models.Model):

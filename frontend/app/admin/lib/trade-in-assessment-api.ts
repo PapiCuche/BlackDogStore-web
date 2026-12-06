@@ -257,6 +257,9 @@ export type Assessment = AssessmentRow & {
   /** E1 (only to whoever values): what the customer asks, and the negotiation frozen with the calculation. */
   customer_asking_price?: string | null;
   negotiation?: Negotiation;
+  /** F: the live condition photos and the shots still missing. */
+  photos?: AssessmentPhoto[];
+  photos_required?: PhotoRequirements;
   /** E1: the catalogue model of the tariff entry and the palette options chosen in «Configuración». */
   product_model?: number | null;
   device_options?: number[];
@@ -330,6 +333,51 @@ export function fetchAssessmentConfiguration(id: number): Promise<AssessmentConf
   return json(`${BASE}assessments/${id}/configuration/`, undefined, "No se pudo cargar la configuración del equipo.");
 }
 
+/** F — a private condition photo (its address is this API's, served only to staff who may read the assessment). */
+export type PhotoView = "front" | "back" | "edges" | "screen_on" | "damage" | "identity";
+
+export type AssessmentPhoto = {
+  id: number;
+  view: PhotoView;
+  view_label: string;
+  factor: string;
+  note: string;
+  mime_type: string;
+  width: number;
+  height: number;
+  byte_size: number;
+  sha256: string;
+  uploaded_by: string | null;
+  uploaded_at: string;
+  url: string;
+};
+
+export type PhotoRequirements = { required: PhotoView[]; missing: PhotoView[] };
+
+export type AssessmentPhotos = {
+  results: AssessmentPhoto[];
+  required: PhotoRequirements;
+  max_upload_bytes: number;
+  max_photos: number;
+};
+
+export function fetchAssessmentPhotos(id: number): Promise<AssessmentPhotos> {
+  return json(`${BASE}assessments/${id}/photos/`, undefined, "No se pudieron cargar las fotos.");
+}
+
+/** Multipart, without a Content-Type of our own (the browser writes the boundary). */
+export function uploadAssessmentPhoto(id: number, file: File, view: PhotoView, note = ""): Promise<AssessmentPhoto> {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("view", view);
+  if (note.trim()) form.append("note", note.trim());
+  return json(`${BASE}assessments/${id}/photos/`, { method: "POST", body: form }, "No se pudo subir la foto.");
+}
+
+export function removeAssessmentPhoto(id: number, photoId: number, reason: string): Promise<{ id: number; removed: boolean }> {
+  return json(`${BASE}assessments/${id}/photos/${photoId}/`, send("DELETE", { reason }), "No se pudo retirar la foto.");
+}
+
 export function fetchQuestions(id: number): Promise<{ results: Question[] }> {
   return json(`${BASE}assessments/${id}/questions/`, undefined, "No se pudieron cargar las preguntas.");
 }
@@ -362,6 +410,8 @@ export type AssessmentPreview = {
   unsaved_changes: boolean;
   unanswered: string[];
   customer_missing: boolean;
+  /** F: required shots still missing, when the company's policy asks for them. */
+  photos_missing?: PhotoView[];
   blocking: PreviewReason[];
   pending: PreviewReason[];
   eligibility: Eligibility;

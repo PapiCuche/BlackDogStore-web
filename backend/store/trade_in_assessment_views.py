@@ -63,6 +63,17 @@ def progress_of(company, a, version=None) -> dict:
     return {'answered': len(asked & answers), 'total': len(asked)}
 
 
+def photo_payload(photo) -> dict:
+    """F: a private condition photo — its shot, its size and its hash; the address is this API's, never the storage's."""
+    from django.urls import reverse
+
+    return {'id': photo.pk, 'view': photo.view, 'view_label': photo.get_view_display(), 'factor': photo.factor_code,
+            'note': photo.note, 'mime_type': photo.mime_type, 'width': photo.width, 'height': photo.height,
+            'byte_size': photo.byte_size, 'sha256': photo.sha256, 'uploaded_by': _person(photo.uploaded_by),
+            'uploaded_at': photo.uploaded_at,
+            'url': reverse('admin-trade-in-assessment-photo', kwargs={'pk': photo.assessment_id, 'photo_id': photo.pk})}
+
+
 def without_asking(calculation, may_negotiate: bool):
     """E1: the customer's asking price is internal to whoever values; a reader gets the snapshot without it."""
     if not calculation or may_negotiate or 'negotiation' not in calculation:
@@ -89,6 +100,10 @@ def assessment_payload(user, company, a, *, full=True) -> dict:
     if not full:
         return body
     body['progress'] = progress_of(company, a)
+    from . import trade_in_photos
+
+    body['photos'] = [photo_payload(p) for p in trade_in_photos.live(a).select_related('uploaded_by')]
+    body['photos_required'] = trade_in_photos.requirements(a)
     can_value = has_capability(user, company, assessments.CAP_VALUE)
     calculated = a.status == TradeInAssessment.STATUS_CALCULATED
     # A sales quote's total is that quote's business: only whoever may compose quotes reads it here.
@@ -380,6 +395,112 @@ class AdminTradeInAssessmentConfigurationView(_Base):
         if found is None:
             return _not_found()
         return Response(configuration_payload(found))
+
+
+class AdminTradeInAssessmentPhotosView(_Base):
+    """
+    F — GET: the live condition photos of an assessment (who may read it). POST multipart `{file, view, factor?, note?}`:
+    one photo, processed and kept privately (who may value it; the assessment must be editable).
+    """
+
+    from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
+
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
+
+    def get(self, request, pk):
+        from . import trade_in_photos
+
+        company, error = _company(request, assessments.CAP_VIEW, assessments.CAP_VALUE)
+        if error:
+            return error
+        found = _assessments(request.user, company).filter(pk=pk).first()
+        if found is None:
+            return _not_found()
+        return Response({'results': [photo_payload(p) for p in trade_in_photos.live(found).select_related('uploaded_by')],
+                         'required': trade_in_photos.requirements(found),
+                         'max_upload_bytes': trade_in_photos.MAX_UPLOAD_BYTES,
+                         'max_photos': trade_in_photos.MAX_PER_ASSESSMENT})
+
+    def post(self, request, pk):
+        from . import trade_in_photos
+
+        company, error = _company(request, assessments.CAP_VALUE)
+        if error:
+            return error
+        found = _assessments(request.user, company).filter(pk=pk).first()
+        if found is None:
+            return _not_found()
+        try:
+            photo = trade_in_photos.add(actor=request.user, company=company, assessment=found,
+                                        upload=request.FILES.get('file'), data=request.data, request=request)
+        except tariff.TariffError as exc:
+            return _error(exc)
+        return Response(photo_payload(photo), status=status.HTTP_201_CREATED)
+
+
+class AdminTradeInAssessmentPhotoView(_Base):
+    """
+    F — GET: the photo itself, to whoever may read the assessment (its company, a branch they reach). A short signed
+    address of the private bucket when the storage signs, else the bytes through here; never cached, never public.
+    DELETE `{reason}`: withdraw it from an editable assessment (the row and its hash stay).
+    """
+
+    def _found(self, request, pk, photo_id, *capabilities):
+        from .models import TradeInAssessmentPhoto
+
+        company, error = _company(request, *capabilities)
+        if error:
+            return None, None, None, error
+        assessment = _assessments(request.user, company).filter(pk=pk).first()
+        photo = (TradeInAssessmentPhoto.objects.filter(pk=photo_id, assessment=assessment, company=company,
+                                                       deleted_at__isnull=True).first() if assessment else None)
+        if photo is None:
+            return None, None, None, _not_found()
+        return company, assessment, photo, None
+
+    def get(self, request, pk, photo_id):
+        from django.http import HttpResponse, HttpResponseRedirect
+
+        from . import evidence_storage as storage
+        from .models import AdminAuditLog
+
+        company, assessment, photo, error = self._found(request, pk, photo_id, assessments.CAP_VIEW,
+                                                        assessments.CAP_VALUE)
+        if error:
+            return error
+        AdminAuditLog.log(actor=request.user, action='trade_in_photo_viewed', target_type='trade_in_assessment_photo',
+                          target_id=photo.pk, metadata={'company_id': company.pk, 'assessment_id': assessment.pk,
+                                                        'photo_id': photo.pk},
+                          request=request, company=company)
+        signed = storage.temporary_url(photo.storage_key)
+        if signed:
+            response = HttpResponseRedirect(signed)
+        else:
+            try:
+                with storage.open_stream(photo.storage_key) as stream:
+                    content = stream.read(photo.byte_size + 1)
+            except storage.EvidenceStorageError:
+                return Response({'detail': 'La foto no está disponible ahora.', 'code': 'storage_unavailable'},
+                                status=status.HTTP_503_SERVICE_UNAVAILABLE)
+            response = HttpResponse(content, content_type=photo.mime_type)
+            response['Content-Disposition'] = f'inline; filename="foto-{photo.pk}.webp"'
+            response['X-Content-Type-Options'] = 'nosniff'
+        response['Cache-Control'] = 'private, max-age=0, no-store'
+        response['Referrer-Policy'] = 'no-referrer'
+        return response
+
+    def delete(self, request, pk, photo_id):
+        from . import trade_in_photos
+
+        company, assessment, photo, error = self._found(request, pk, photo_id, assessments.CAP_VALUE)
+        if error:
+            return error
+        try:
+            trade_in_photos.remove(actor=request.user, company=company, assessment=assessment, photo=photo,
+                                   reason=_body(request).get('reason'), request=request)
+        except tariff.TariffError as exc:
+            return _error(exc)
+        return Response({'id': photo.pk, 'removed': True})
 
 
 class AdminTradeInAssessmentPreviewView(_Base):
