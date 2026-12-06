@@ -27,10 +27,11 @@ GO); without it that company is refused and nothing is written. Audits carry no 
 `via: fiscal_daily_summary_auto`, like the other scheduled jobs. Boletas are informed only by an accepted CDR — that
 is the services' rule, not this command's.
 
-Exit code (the worst of the run): 4 uncertain, 1 refused (missing ACK, configuration, not transmitted), 5 boletas past
+Exit code (the worst of the run): 4 uncertain, 1 refused or needs review (missing ACK, configuration, not transmitted,
+a boleta skipped by --sign-generated), 5 boletas past
 the deadline, 2 rejected, 75 busy (another run holds the lock), 3 still pending at SUNAT, 0 all accepted or nothing to
 do. The last line is always `SUMMARY_AUTO_DONE rc=… companies=… summaries=… accepted=… pending=… uncertain=…
-rejected=… overdue=… signed=…`. Never prints XML, credentials or a customer's document number.
+rejected=… overdue=… signed=… skipped=…`. Never prints XML, credentials or a customer's document number.
 """
 from __future__ import annotations
 
@@ -109,7 +110,7 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         self.counts = dict(companies=0, summaries=0, accepted=0, pending=0, uncertain=0, rejected=0, overdue=0,
-                           signed=0)
+                           signed=0, skipped=0)
         self.codes = set()
         self.send_attempted = False
         unexpected = None
@@ -288,6 +289,12 @@ class _CompanyPass:
                 self.cmd.counts['signed'] += 1
                 self.cmd._say(f'Firmada {document.document_id} (generada sin firmar).')
 
+    def _skip(self, message):
+        """A boleta the machine will not sign: it needs a person, so the run is not «all right» (rc ≥ 1)."""
+        self.cmd.counts['skipped'] += 1
+        self.cmd.codes.add(RC_REFUSED)
+        self.cmd._say(f'ATENCIÓN resumen diario: {message} Requiere revisión.', error=True)
+
     def _sign_one(self, document, credentials) -> bool:
         """
         Sign ONE forgotten boleta, deciding under the same locks the panel's emission takes: the order row
@@ -302,15 +309,13 @@ class _CompanyPass:
                 why = ('anulada antes de firmar: requiere revisión'
                        if status in (Order.Status.CANCELLED, Order.Status.REFUNDED)
                        else 'la venta no está pagada: requiere revisión')
-                self.cmd._say(f'ATENCIÓN resumen diario: {document.document_id}: {why}. No se firma ni se informa.',
-                              error=True)
+                self._skip(f'{document.document_id}: {why}. No se firma ni se informa.')
                 return False
             paid_at = Order.objects.filter(pk=document.order_id).values_list('paid_at', flat=True).first()
             if paid_at is None:
                 # The XML's issue date comes from `paid_at`; without it, it would be tonight's date.
-                self.cmd._say(f'ATENCIÓN resumen diario: {document.document_id}: venta sin fecha de pago; no se firma '
-                              f'automáticamente (la fecha del comprobante sería la de la firma). Firmarla desde el '
-                              f'panel tras revisarla.', error=True)
+                self._skip(f'{document.document_id}: venta sin fecha de pago; no se firma automáticamente (la fecha '
+                           f'del comprobante sería la de la firma). Firmarla desde el panel tras revisarla.')
                 return False
             fresh = FiscalDocument.objects.select_for_update().select_related('order').get(pk=document.pk)
             if fresh.status != FiscalDocumentStatus.GENERATED or fresh.signed_xml:

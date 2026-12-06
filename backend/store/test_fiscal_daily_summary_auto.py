@@ -380,10 +380,14 @@ class SignGeneratedTest(p02._Base):
     def test_a_cancelled_sale_is_not_signed_nor_informed(self):
         for status in (Order.Status.CANCELLED, Order.Status.REFUNDED):
             with self.subTest(status=status):
+                Order.objects.filter(pk__in=FiscalDocument.objects.values('order_id')).update(
+                    status=Order.Status.CANCELLED)  # the previous subtest's sale: still cancelled, still skipped
                 document = self.generated()
                 Order.objects.filter(pk=document.order_id).update(status=status)  # `paid` stays True
                 rc, output = self.run_signing()
-                self.assertEqual(rc, 0, output)
+                # Re-review of #505: a skipped boleta needs a person, so the run is not «all right» (rc 1).
+                self.assertEqual(rc, 1, output)
+                self.assertIn(f'skipped={FiscalDocument.objects.count()}', _done(output))
                 document.refresh_from_db()
                 self.assertEqual(document.status, FiscalDocumentStatus.GENERATED)
                 self.assertFalse(FiscalDailySummary.objects.filter(lines__document=document).exists())
@@ -396,6 +400,8 @@ class SignGeneratedTest(p02._Base):
         document = self.generated()
         Order.objects.filter(pk=document.order_id).update(paid_at=None)
         rc, output = self.run_signing()
+        self.assertEqual(rc, 1, output)
+        self.assertIn('skipped=1', _done(output))
         document.refresh_from_db()
         self.assertEqual(document.status, FiscalDocumentStatus.GENERATED)
         self.assertIn('sin fecha de pago', output)
@@ -424,6 +430,39 @@ class SignGeneratedTest(p02._Base):
         self.assertIn('signed=0', _done(output))
         self.assertFalse(AdminAuditLog.objects.filter(action='fiscal_document_signed',
                                                       target_id=str(document.pk)).exists())
+
+    def test_a_skip_does_not_hide_an_uncertain_run(self):
+        """Requiere revisión (1) ranks below uncertain (4)."""
+        import store.management.commands.fiscal_daily_summary_auto as auto_module
+
+        self.assertLess(auto_module._SEVERITY.index(auto_module.RC_UNCERTAIN),
+                        auto_module._SEVERITY.index(auto_module.RC_REFUSED))
+
+    def test_the_panel_does_not_log_a_signature_it_did_not_store(self):
+        """The scheduled run signed it first: the panel's click returns that document and logs no signature."""
+        from store.fiscal_services import sign_fiscal_document as real_sign
+
+        document = self.generated()
+
+        def the_machine_signs_first(stale, **kwargs):
+            real_sign(FiscalDocument.objects.get(pk=stale.pk), key_pem=p02.KEY, cert_pem=p02.CERT,
+                      queue_print=False)
+            return real_sign(stale, **kwargs)
+
+        with mock.patch('store.fiscal_views.sign_fiscal_document', side_effect=the_machine_signs_first):
+            response = self.client_for().post(f'/api/admin/orders/{document.order_id}/fiscal-document/')
+        self.assertEqual(response.status_code, 200, getattr(response, 'data', None))
+        document.refresh_from_db()
+        self.assertEqual(document.status, FiscalDocumentStatus.SIGNED)
+        self.assertFalse(AdminAuditLog.objects.filter(action='fiscal_document_signed',
+                                                      target_id=str(document.pk)).exists())
+
+    def test_the_panel_still_logs_its_own_signature(self):
+        document = self.generated()
+        response = self.client_for().post(f'/api/admin/orders/{document.order_id}/fiscal-document/')
+        self.assertEqual(response.status_code, 200, getattr(response, 'data', None))
+        entry = AdminAuditLog.objects.get(action='fiscal_document_signed', target_id=str(document.pk))
+        self.assertEqual(entry.actor_id, self.issuer.pk)
 
     def test_two_signers_with_stale_copies_keep_the_first_signature(self):
         """The service itself never overwrites a signature another signer stored meanwhile."""

@@ -887,6 +887,9 @@ def sign_fiscal_document(document: FiscalDocument, *, key_pem: bytes,
     hace el panel). La pasada programada del resumen diario firma con `False`: una boleta
     olvidada que se firma a las 23:30 no debe salir por la impresora de la tienda al día
     siguiente; su ticket se puede imprimir a mano (FISCAL-SUMMARY-AUTO).
+
+    Devuelve el MISMO objeto si esta llamada guardó la firma, y el documento ya guardado
+    (otro objeto) si otro firmante se adelantó: quien audita compara la identidad.
     """
     if document.signed_xml:
         return document
