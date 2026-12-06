@@ -61,7 +61,7 @@ Estado: **PARCIAL**. El código está en la rama y no se ha desplegado. La líne
   - Procedimiento: `docs/runbook-resumen-diario.md` §7.
 ## 2026-12-05 — Parte de pago v2 · etiqueta «NO APTO PARA RECEPCIÓN», D1 del tarifario y desglose (rama `feat/tradein-tariff-ops`, sobre PR C; sin fusionar ni desplegar)
 
-- Decisión del propietario: precios base por empresa (sin precio por sucursal en esta fase). Migración `0204`
+- Decisión del propietario: precios base por empresa (sin precio por sucursal en esta fase). Migración `0206`
   (aditiva). La parte de pago sigue referencial.
 - Pendiente de decisión: excepción aprobada por encima del «precio máximo de compra» (hoy tope duro por
   configuración); el desglose en el papel del cliente (V7: hoy sólo el valor).

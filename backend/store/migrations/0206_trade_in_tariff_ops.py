@@ -4,6 +4,8 @@ the kind and parameters of a tariff batch (Excel, bulk % change, duplicate), the
 owner's label «No apto para recepción» on the rule effect (choices only). All additive, with `db_default`: the previous
 release keeps inserting policies and batches while this migrates, and ignores the new columns.
 
+Numbered 0206 after master's 0205 (fiscal annulments), in one straight chain (renumbered from 0204 before merging).
+
 Ends with the chain's reverse guards (test_migration_reverse_guards): the trade-in tickets second to last, the quote
 tickets last, so a reverse is refused BEFORE anything is undone.
 """
@@ -21,7 +23,7 @@ def refuse_reverse_with_trade_in_tickets(apps, schema_editor):
     tickets = PrintJob.objects.filter(kind='trade_in_quote_ticket').count()
     if tickets:
         raise RuntimeError(
-            f'0204: hay {tickets} trabajo(s) de impresión de cotizaciones de recepción (incluidos los cancelados). '
+            f'0206: hay {tickets} trabajo(s) de impresión de cotizaciones de recepción (incluidos los cancelados). '
             f"Antes de volver atrás: DELETE FROM store_printjob WHERE kind='trade_in_quote_ticket'; "
             f'(docs/despliegue-produccion.md §7).')
 
@@ -32,7 +34,7 @@ def refuse_reverse_with_quote_tickets(apps, schema_editor):
     tickets = PrintJob.objects.filter(kind='sales_quote_ticket').count()
     if tickets:
         raise RuntimeError(
-            f'0204: hay {tickets} trabajo(s) de impresión de cotizaciones (incluidos los cancelados). '
+            f'0206: hay {tickets} trabajo(s) de impresión de cotizaciones (incluidos los cancelados). '
             f"Antes de volver atrás: DELETE FROM store_printjob WHERE kind='sales_quote_ticket'; "
             f'(docs/despliegue-produccion.md §7).')
 
@@ -40,7 +42,7 @@ def refuse_reverse_with_quote_tickets(apps, schema_editor):
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('store', '0203_fiscal_mail_copy'),
+        ('store', '0205_fiscal_annulment_request'),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 

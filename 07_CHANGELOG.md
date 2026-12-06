@@ -38,7 +38,7 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
 tarifario; el precio por sucursal de D2 queda fuera de esta fase). «NO ELEGIBLE» se muestra como «NO APTO PARA
 RECEPCIÓN», siempre con la causa concreta y lo que se puede hacer.
 
-**Backend** (migración `0204_trade_in_tariff_ops`, aditiva, con las guardas de vuelta atrás de la cadena)
+**Backend** (migración `0206_trade_in_tariff_ops`, aditiva, con las guardas de vuelta atrás de la cadena)
 - Etiqueta «NO APTO PARA RECEPCIÓN» en el cálculo, la comprobación, la evaluación y la vista previa; el código
   `not_eligible` no cambia. Mapa causa → acción en `trade_in_eligibility.BLOCKER_ACTIONS` (genérico: sin fabricante ni
   tienda); un bloqueo propio de la empresa lleva la acción que la empresa escriba (o una genérica); una regla de la
