@@ -43,13 +43,14 @@ from datetime import datetime, timedelta
 
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
+from django.db.models import Q
 
 from store import fiscal_config
 from store.fiscal_preflight import RECEIPT_DEADLINE_DAYS, SUMMARY_REACHED_SUNAT
 from store.fiscal_services import FiscalError, _locked_paid_order, sign_fiscal_document
 from store.fiscal_summary_services import (
-    FiscalSummaryInProgress, FiscalSummaryInterrupted, FiscalSummaryRunBusy, _issuer_ruc,
-    generate_and_sign_daily_summaries, poll_daily_summary, select_eligible_boletas, submit_daily_summary,
+    KIND_NOTES, KINDS, FiscalSummaryInProgress, FiscalSummaryInterrupted, FiscalSummaryRunBusy, _issuer_ruc,
+    generate_and_sign_daily_summaries, poll_daily_summary, select_eligible, submit_daily_summary, summary_kind,
     summary_run_lock,
 )
 from store.management.commands.fiscal_daily_summary import (
@@ -72,6 +73,8 @@ _SEVERITY = (RC_UNCERTAIN, RC_REFUSED, RC_OVERDUE, RC_REJECTED, RC_BUSY, RC_PEND
 _CATEGORY_RC = {'pending': RC_PENDING, 'uncertain': RC_UNCERTAIN, 'rejected': RC_REJECTED}
 #: Overdue boletas listed by id (never more: the count says the rest).
 _LISTED = 20
+#: How each kind of summary is named in the run's messages (PR-6).
+_KIND_NOUN = {'boletas': 'las boletas', KIND_NOTES: 'las notas de boleta'}
 
 
 def auto_ack_for(company) -> str:
@@ -201,7 +204,7 @@ class _CompanyPass:
         self.first_day = self.today - timedelta(days=RECEIPT_DEADLINE_DAYS)
         self.final = {}  # summary pk → (category, summary)
         self.waiting = []  # summaries with a ticket still to poll
-        self.blocked = {}  # reference date → why
+        self.blocked = {}  # (reference date, kind) → why. PR-6: boletas and their notes block apart.
         self._credentials = None
 
     def run(self):
@@ -233,19 +236,24 @@ class _CompanyPass:
                 self._block(summary, 'pending', 'envío en curso desde el panel: se deja terminar')
 
     def _block(self, summary, category, why):
+        kind = summary_kind(summary)
         self.final[summary.pk] = (category, summary)
-        self.blocked.setdefault(summary.reference_date, why)
+        self.blocked.setdefault((summary.reference_date, kind), why)
         level = 'ATENCIÓN resumen diario: ' if category == 'uncertain' else ''
         self.cmd._say(f'{level}{summary.identifier} (id {summary.pk}, fecha {summary.reference_date}): {why}. '
-                      f'Esa fecha queda bloqueada.', error=category == 'uncertain')
+                      f'{_KIND_NOUN[kind].capitalize()} de esa fecha quedan bloqueadas.', error=category == 'uncertain')
 
     def _overdue(self):
         reached = FiscalDailySummaryDocument.objects.filter(
             superseded=False, summary__status__in=SUMMARY_REACHED_SUNAT).values('document_id')
+        # A boleta, or a boleta's note (PR-6: 07/08 series B, informed by the same summary within the same days).
         overdue = list(
             FiscalDocument.objects.filter(
-                company=self.company, environment=self.environment, document_type=FiscalDocumentType.RECEIPT,
+                company=self.company, environment=self.environment,
                 status__in=(*_UNSIGNED, FiscalDocumentStatus.SIGNED), issued_at__date__lt=self.first_day)
+            .filter(Q(document_type=FiscalDocumentType.RECEIPT)
+                    | Q(document_type__in=(FiscalDocumentType.CREDIT_NOTE, FiscalDocumentType.DEBIT_NOTE),
+                        series__startswith='B'))
             .exclude(pk__in=reached).defer('cdr_raw', 'cdr_zip').order_by('issued_at', 'pk'))
         if not overdue:
             return
@@ -336,21 +344,27 @@ class _CompanyPass:
     # -- one date --------------------------------------------------------------
 
     def _date(self, day):
-        if day in self.blocked:
-            if select_eligible_boletas(self.company, day, self.environment):
-                self.cmd._say(f'Fecha {day}: bloqueada ({self.blocked[day]}). Sus boletas esperan.')
+        for kind in KINDS:
+            self._date_kind(day, kind)
+
+    def _date_kind(self, day, kind):
+        """One date, one kind: the boletas' summary, then (PR-6) the summary of their notes, each on its own."""
+        noun = _KIND_NOUN[kind]
+        if (day, kind) in self.blocked:
+            if select_eligible(self.company, day, self.environment, kind):
+                self.cmd._say(f'Fecha {day}: {noun} bloqueadas ({self.blocked[(day, kind)]}). Esperan.')
             return
         for summary in self._summaries(reference_date=day, status__in=_RESUMABLE):
-            if is_resumable(summary):
+            if is_resumable(summary) and summary_kind(summary) == kind:
                 self._send(summary)
-        eligible = select_eligible_boletas(self.company, day, self.environment)
+        eligible = select_eligible(self.company, day, self.environment, kind)
         if not eligible:
             return
         rejected_before = FiscalDailySummaryDocument.objects.filter(
             document__in=eligible, superseded=True, summary__status=FiscalSummaryStatus.REJECTED).exists()
         if rejected_before:
             self.cmd.codes.add(RC_REJECTED)
-            self.cmd._say(f'ATENCIÓN resumen diario: fecha {day}: hay boletas de un resumen RECHAZADO. No se reenvían '
+            self.cmd._say(f'ATENCIÓN resumen diario: fecha {day}: hay {noun} de un resumen RECHAZADO. No se reenvían '
                           f'solas: corregir la causa y enviarlas con fiscal_daily_summary --apply.', error=True)
             return
         credentials = self._signing_credentials()
@@ -359,7 +373,8 @@ class _CompanyPass:
         try:
             summaries = generate_and_sign_daily_summaries(
                 self.company, day, self.environment, key_pem=credentials['key_pem'],
-                cert_pem=credentials['cert_pem'], credentials_environment=credentials.get('environment'))
+                cert_pem=credentials['cert_pem'], credentials_environment=credentials.get('environment'),
+                kinds=(kind,))
         except (fiscal_config.FiscalConfigError, FiscalError) as exc:
             self.cmd._refuse(f'fecha {day}: no se generó el resumen ({exc}).')
             return
@@ -499,8 +514,9 @@ class _CompanyPass:
             self.cmd.counts[category] += 1
             if category in _CATEGORY_RC:
                 self.cmd.codes.add(_CATEGORY_RC[category])
+            noun = 'nota(s) de boleta' if summary_kind(summary) == KIND_NOTES else 'boleta(s)'
             line = (f'  {summary.identifier}  id {summary.pk}  fecha {summary.reference_date}  '
-                    f'{summary.get_status_display()}  {summary.lines.count()} boleta(s)')
+                    f'{summary.get_status_display()}  {summary.lines.count()} {noun}')
             if summary.sunat_response_code:
                 line += f'  SUNAT {summary.sunat_response_code}'
             self.cmd._say(line, error=category in ('uncertain', 'rejected'))

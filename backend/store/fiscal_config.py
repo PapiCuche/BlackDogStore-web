@@ -46,6 +46,17 @@ class FiscalConfigError(Exception):
     """
 
 
+class FiscalNoteSeriesMissing(FiscalConfigError):
+    """
+    No active note series for the original's prefix (`resolve_note_series`). `code` names it for the screen and the
+    annulment engine: `boleta_note_series_missing` for a boleta's note (PR-6), `note_series_missing` otherwise.
+    """
+
+    def __init__(self, message: str, *, code: str):
+        super().__init__(message)
+        self.code = code
+
+
 def fiscal_enabled() -> bool:
     """
     ¿Está encendida la emisión electrónica en este servidor?
@@ -516,9 +527,17 @@ def resolve_note_series(company, *, branch=None, note_type: str,
             f'prefijo {prefix} activas sin sucursal y no hay regla para elegir.'
         )
 
-    raise FiscalConfigError(
+    if prefix == 'B':
+        # FISCAL-ANNUL-01 PR-6: its own code and a message the counter understands. The series is created by the
+        # MASTER in the panel; the code never creates a production series.
+        kind = 'crédito' if note_type == FiscalDocumentType.CREDIT_NOTE else 'débito'
+        raise FiscalNoteSeriesMissing(
+            f'Serie de nota de {kind} de boleta no configurada: no hay una serie {note_type} que empiece por B '
+            f'activa para esta empresa en el ambiente «{environment}». La crea el MASTER en Facturación › Series. '
+            f'No se gastó ningún número.', code='boleta_note_series_missing')
+    raise FiscalNoteSeriesMissing(
         f'No hay una serie de nota {note_type} con prefijo {prefix} activa para '
-        f'esta empresa en el ambiente «{environment}».'
+        f'esta empresa en el ambiente «{environment}».', code='note_series_missing'
     )
 
 

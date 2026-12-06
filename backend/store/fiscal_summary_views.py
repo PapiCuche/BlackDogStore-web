@@ -52,6 +52,19 @@ def _summary_issuer(summary: FiscalDailySummary) -> str:
         return ''
 
 
+def _listed(queryset):
+    """The summaries with what `summary_payload` reads from their lines, in the same query."""
+    from django.db.models import Count, Exists, OuterRef
+
+    from .models import FiscalDailySummaryDocument
+
+    return queryset.annotate(
+        line_count=Count('lines'),
+        void_lines=Exists(FiscalDailySummaryDocument.objects.filter(summary=OuterRef('pk'), condition_code='3')),
+        note_lines=Exists(FiscalDailySummaryDocument.objects.filter(
+            summary=OuterRef('pk'), document__document_type__in=('07', '08'))))
+
+
 def summary_payload(summary: FiscalDailySummary) -> dict:
     """
     Los metadatos del resumen. Sin el XML, sin el CDR, sin secretos.
@@ -65,13 +78,20 @@ def summary_payload(summary: FiscalDailySummary) -> dict:
     # Una marca de envío puesta: o hay un envío en curso, o uno murió a mitad y pudo
     # salir (revisión de #497). En ninguno de los dos casos se ofrece enviar.
     # Una marca vieja (envío interrumpido) es incierta: se ofrece revisar, nunca enviar.
-    from .fiscal_summary_services import CLAIM_IN_PROGRESS, CLAIM_INTERRUPTED, claim_state, is_void_summary
+    from .fiscal_summary_services import (
+        CLAIM_IN_PROGRESS, CLAIM_INTERRUPTED, KIND_BOLETAS, KIND_NOTES, claim_state, is_void_summary, summary_kind,
+    )
 
     claim = claim_state(summary) if not summary.ticket else ''
     submission_in_progress = claim == CLAIM_IN_PROGRESS
     submission_interrupted = claim == CLAIM_INTERRUPTED
     # FISCAL-ANNUL-01 PR-5: a boleta's baja (condition 3) is sent by its annulment request, never from here.
-    void_summary = is_void_summary(summary)
+    # The list annotates both (`_listed`): one query for every row, not one per row (re-review of #514).
+    void_summary = summary.void_lines if hasattr(summary, 'void_lines') else is_void_summary(summary)
+    line_count = summary.line_count if hasattr(summary, 'line_count') else summary.lines.count()
+    # PR-6: the boletas' summary or the separate one of their notes.
+    kind = ((KIND_NOTES if summary.note_lines else KIND_BOLETAS) if hasattr(summary, 'note_lines')
+            else summary_kind(summary))
     can_submit = summary.status in (
         FiscalSummaryStatus.SIGNED, FiscalSummaryStatus.SUBMISSION_ERROR) and not claim and not void_summary
     can_poll = bool(summary.ticket) and summary.status == FiscalSummaryStatus.SUBMITTED
@@ -86,8 +106,9 @@ def summary_payload(summary: FiscalDailySummary) -> dict:
         'status': summary.status,
         'status_label': summary.get_status_display(),
         'ticket': summary.ticket,
-        'lines': summary.lines.count(),
+        'lines': line_count,
         'is_void_summary': void_summary,
+        'kind': kind,
         'response_code': summary.sunat_response_code,
         'response_message': summary.sunat_response_message,
         'is_accepted': summary.is_accepted,
@@ -134,7 +155,7 @@ class AdminFiscalSummaryListView(APIView):
         if error:
             return error
         summaries = (
-            FiscalDailySummary.objects.filter(company=company).defer(*EVIDENCE_BLOBS)
+            _listed(FiscalDailySummary.objects.filter(company=company)).defer(*EVIDENCE_BLOBS)
             .order_by('-reference_date', '-correlativo')[:200]
         )
         return Response([summary_payload(s) for s in summaries])

@@ -59665,8 +59665,9 @@ class Fiscal5aNotePdfTest(Fiscal5aNoteBase):
 
 class Fiscal5aBoletaNotePendingTest(Fiscal5aNoteBase):
     """
-    NC-BOL / ND-BOL es PENDIENTE en esta fase y se falla CERRADO: ni se emite ni
-    se envía una nota de boleta por el canal individual.
+    NC-BOL / ND-BOL (FISCAL-ANNUL-01 PR-6, `test_fiscal_boleta_notes`): una nota de
+    boleta sólo nace sobre una boleta informada por un resumen ACEPTADO, y nunca se
+    envía por el canal individual: la informa el Resumen Diario.
     """
 
     def _accepted_boleta(self):
@@ -59691,11 +59692,11 @@ class Fiscal5aBoletaNotePendingTest(Fiscal5aNoteBase):
         # Una boleta se otorga al firmarse; su envío va por el Resumen.
         return sign_fiscal_document(doc, key_pem=key, cert_pem=cert)
 
-    def test_a_credit_note_of_a_boleta_is_refused_at_creation(self):
+    def test_a_credit_note_of_an_uninformed_boleta_is_refused_at_creation(self):
         from .fiscal_note_services import create_fiscal_note
         from .fiscal_services import FiscalError
-        boleta = self._accepted_boleta()
-        with self.assertRaises(FiscalError):
+        boleta = self._accepted_boleta()                 # signed, never in a daily summary
+        with self.assertRaisesMessage(FiscalError, 'resumen diario aceptado'):
             create_fiscal_note(
                 boleta, note_type=FiscalDocumentType.CREDIT_NOTE,
                 reason_code='01', reason_description='x', request_key='k')

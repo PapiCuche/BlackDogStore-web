@@ -246,6 +246,26 @@ export function AnnulmentDetail({
                 <dd className="mt-0.5 break-all font-mono text-foreground">{artifact.ticket}</dd>
               </div>
             ) : null}
+            {artifact.type === "credit_note" && artifact.summary !== undefined ? (
+              <div className="sm:col-span-2">
+                <dt className={labelClass}>Resumen diario</dt>
+                <dd className="mt-0.5 text-foreground">
+                  {artifact.summary ? (
+                    <>
+                      <span className="font-mono">{artifact.summary.identifier}</span>
+                      {" · "}
+                      {annulmentArtifactStatusLabel({ type: "rc_void", status: artifact.summary.status,
+                        status_label: artifact.summary.status_label })}
+                      {artifact.summary.ticket ? (
+                        <span className="break-all font-mono text-muted"> · ticket {artifact.summary.ticket}</span>
+                      ) : null}
+                    </>
+                  ) : (
+                    "Espera el resumen diario: la pasada programada la informa a SUNAT."
+                  )}
+                </dd>
+              </div>
+            ) : null}
           </dl>
           {artifact.type === "credit_note" ? (
             <div className="mt-2 flex flex-wrap gap-2">

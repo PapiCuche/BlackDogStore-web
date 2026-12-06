@@ -43,6 +43,10 @@ DS_NS = 'http://www.w3.org/2000/09/xmldsig#'
 #: Catálogo N.º 06, código 6 = RUC. El emisor siempre.
 DOC_RUC = '6'
 
+#: Catálogo N.º 01: la boleta y las notas que la modifican, lo único que va en un resumen.
+BOLETA = '03'
+NOTE_TYPES = ('07', '08')
+
 
 @dataclass(frozen=True)
 class SummaryLine:
@@ -62,6 +66,21 @@ class SummaryLine:
     #: La TASA del IGV de la boleta en porcentaje (18.00). Obligatoria: sin `cbc:Percent` SUNAT rechaza el resumen con
     #: 2992 «Tasa del tributo faltante para código 1000» (evidencia BETA R18, 2026-12-04; RC-IGV-RATE-01).
     tax_percent: Decimal
+    #: FISCAL-ANNUL-01 PR-6. Sólo en una NOTA (07/08): la boleta que modifica, serie-número y tipo (Guía del Resumen
+    #: Diario, campos 15–17; `cac:BillingReference`). Obligatoria en una nota informada (2524/2583) y prohibida en una
+    #: boleta (2582). El tipo es siempre `03`: este sistema no emite tickets (12) ni otros tipos.
+    reference_id: str = ''
+    reference_type: str = ''
+
+    def check(self) -> None:
+        if self.document_type in NOTE_TYPES:
+            if self.condition_code != '3' and not (self.reference_id and self.reference_type):
+                raise ValueError(f'La nota {self.document_id} no indica la boleta que modifica (2524/2583).')
+            if self.reference_id and self.reference_type != BOLETA:
+                raise ValueError(f'La nota {self.document_id} debe modificar una boleta (03); llegó '
+                                 f'{self.reference_type!r}.')
+        elif self.reference_id or self.reference_type:
+            raise ValueError(f'{self.document_id} no es una nota: no lleva comprobante de referencia (2582).')
 
 
 @dataclass(frozen=True)
@@ -90,6 +109,8 @@ class SummaryData:
                 'La fecha de generación del resumen no puede ser anterior a la '
                 'fecha de emisión de las boletas.'
             )
+        for line in self.lines:
+            line.check()
 
 
 def _q(ns: str, tag: str) -> str:
@@ -125,6 +146,12 @@ def _line(parent, line: SummaryLine, currency: str):
     customer = _el(node, CAC_NS, 'AccountingCustomerParty')
     _el(customer, CBC_NS, 'CustomerAssignedAccountID', line.customer_doc_number)
     _el(customer, CBC_NS, 'AdditionalAccountID', line.customer_doc_type)
+
+    if line.reference_id:
+        # PR-6: la boleta que la nota modifica, entre el adquirente y el estado (estructura UBL de la Guía).
+        reference = _el(_el(node, CAC_NS, 'BillingReference'), CAC_NS, 'InvoiceDocumentReference')
+        _el(reference, CBC_NS, 'ID', line.reference_id)
+        _el(reference, CBC_NS, 'DocumentTypeCode', line.reference_type)
 
     status = _el(node, CAC_NS, 'Status')
     _el(status, CBC_NS, 'ConditionCode', line.condition_code)
@@ -227,6 +254,16 @@ def validate_summary_structure(xml: bytes) -> None:
             if line.find(_q(ns, tag)) is None:
                 raise SummaryStructureError(
                     f'Línea {n}: falta {tag}.')
+        # PR-6: una nota informada indica la boleta que modifica (2524/2583); una boleta no lleva referencia (2582).
+        kind = line.findtext(_q(CBC_NS, 'DocumentTypeCode'))
+        condition = line.findtext(f'{_q(CAC_NS, "Status")}/{_q(CBC_NS, "ConditionCode")}')
+        reference = line.find(f'{_q(CAC_NS, "BillingReference")}/{_q(CAC_NS, "InvoiceDocumentReference")}')
+        if kind in NOTE_TYPES and condition != '3' and (
+                reference is None or not reference.findtext(_q(CBC_NS, 'ID'))
+                or reference.findtext(_q(CBC_NS, 'DocumentTypeCode')) != BOLETA):
+            raise SummaryStructureError(f'Línea {n}: la nota no indica la boleta que modifica (BillingReference).')
+        if kind not in NOTE_TYPES and line.find(_q(CAC_NS, 'BillingReference')) is not None:
+            raise SummaryStructureError(f'Línea {n}: sólo una nota lleva comprobante de referencia.')
         if len(line.findall(_q(SAC_NS, 'BillingPayment'))) != 3:
             raise SummaryStructureError(
                 f'Línea {n}: se esperan 3 sac:BillingPayment (gravadas, '

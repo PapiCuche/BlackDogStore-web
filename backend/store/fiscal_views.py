@@ -90,6 +90,8 @@ def config_code(company, exc) -> str:
 
     if isinstance(exc, FiscalEnvironmentUnavailable):
         return 'environment_unavailable'
+    if isinstance(exc, fiscal_config.FiscalNoteSeriesMissing) and exc.code == 'boleta_note_series_missing':
+        return exc.code                     # FISCAL-ANNUL-01 PR-6: the counter's own message, not «unavailable»
     if fiscal_config.fiscal_enabled():
         try:
             fiscal_config.resolve_environment(company)

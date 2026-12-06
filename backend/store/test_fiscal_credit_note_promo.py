@@ -227,11 +227,11 @@ class PromotedCreditNoteTest(PromotedCreditNoteBase):
         self.assertEqual(line.findall('cac:AllowanceCharge', NS), [])
         self.assertEqual(_text(line, 'cbc:LineExtensionAmount'), '10.00')
 
-    def test_a_promoted_boleta_still_gets_no_note_in_this_phase(self):
-        """NC-BOL is pending (Resumen Diario): refused before any number is reserved, discount or not."""
+    def test_a_promoted_boleta_gets_no_note_before_it_is_informed(self):
+        """NC-BOL (PR-6) needs the boleta informed by an ACCEPTED summary: refused before any number, discount or not."""
         original = self.issue(self.sale([(self.case, 1), (self.glass, 1)], Order.ReceiptType.BOLETA), accept=False)
         self.assertTrue(_lines(original.signed_xml, 'cac:InvoiceLine/cac:AllowanceCharge'))
-        with self.assertRaisesMessage(FiscalError, 'Resumen Diario'):
+        with self.assertRaisesMessage(FiscalError, 'resumen diario aceptado'):
             self.credit_note(original)
         self.assertFalse(FiscalDocument.objects.filter(original_document=original).exists())
 

@@ -127,7 +127,8 @@ def collect_facts(document: FiscalDocument, intent: str, *, today=None) -> rules
 
     lima = timezone.get_default_timezone()
     today = today or timezone.localdate(timezone=lima)
-    live = live_full_credit_note(document) if document.document_type == FiscalDocumentType.INVOICE else None
+    original = document.document_type in (FiscalDocumentType.INVOICE, FiscalDocumentType.RECEIPT)
+    live = live_full_credit_note(document) if original else None
     return rules.Facts(
         document_type=document.document_type,
         series=document.series,
@@ -142,9 +143,46 @@ def collect_facts(document: FiscalDocument, intent: str, *, today=None) -> rules
         has_live_note=_live_note_against(document) is not None,
         live_credit_note=live.document_id if live is not None else '',
         live_credit_note_unsigned=live is not None and live.status in _UNSIGNED_STATES,
-        global_discount=(document.document_type == FiscalDocumentType.INVOICE
-                         and _declares_global_discount(document)),
+        global_discount=original and _declares_global_discount(document),
+        note_series_ready=_note_series_ready(document),
     )
+
+
+def _note_series_ready(document: FiscalDocument) -> bool:
+    """
+    PR-6: whether a boleta's credit note has its B series. Only a MISSING series answers False; anything else the
+    configuration says (an environment that cannot be decided) is left to `prepare`, which stops the request with it.
+    """
+    from .fiscal_config import FiscalConfigError, FiscalNoteSeriesMissing, resolve_note_series
+
+    if document.document_type != FiscalDocumentType.RECEIPT:
+        return True
+    try:
+        resolve_note_series(document.company, branch=document.order.fulfillment_branch if document.order_id else None,
+                            note_type=FiscalDocumentType.CREDIT_NOTE, original_type=document.document_type)
+    except FiscalNoteSeriesMissing:
+        return False
+    except FiscalConfigError:
+        pass
+    return True
+
+
+def note_by_summary(note) -> bool:
+    """PR-6: a note of a boleta (B series): informed by the daily summary, never sent alone."""
+    from .accounting.fiscal_states import travels_by_summary
+
+    return note is not None and note.document_type in (FiscalDocumentType.CREDIT_NOTE, FiscalDocumentType.DEBIT_NOTE) \
+        and travels_by_summary(note)
+
+
+#: What the screen calls the mechanism. A boleta's credit note says how it reaches SUNAT (PR-6).
+BOLETA_NOTE_LABEL = 'Nota de crédito de boleta (resumen diario)'
+
+
+def mechanism_label(mechanism: str, document: FiscalDocument) -> str:
+    if mechanism == rules.MECHANISM_CREDIT_NOTE and document.document_type == FiscalDocumentType.RECEIPT:
+        return BOLETA_NOTE_LABEL
+    return dict(FiscalAnnulmentRequest.MECHANISM_CHOICES).get(mechanism, mechanism)
 
 
 def deadline_for(document: FiscalDocument):
@@ -213,15 +251,23 @@ def _preview_payload(document: FiscalDocument, facts: rules.Facts, decision: rul
         emits = f'Comunicación de baja de {document.document_id}'
     elif decision.mechanism == rules.MECHANISM_SUMMARY_VOID:
         emits = f'Resumen diario con {document.document_id} en estado «anulado» (3)'
-    elif decision.mechanism == rules.MECHANISM_CREDIT_NOTE:
+    via_summary = False
+    if decision.mechanism == rules.MECHANISM_CREDIT_NOTE:
         emits = (f'Nota de crédito motivo {decision.note_reason_code} por {document.currency} {document.total} '
                  f'sobre {document.document_id}')
+        if document.document_type == FiscalDocumentType.RECEIPT:
+            via_summary = True
+            emits = (f'Nota de crédito de boleta (serie {_note_series_name(document)}) motivo '
+                     f'{decision.note_reason_code} por {document.currency} {document.total} sobre '
+                     f'{document.document_id}. Se informa a SUNAT en el resumen diario; no se envía sola.')
     return {
         'document_id': document.pk,
         'identifier': document.document_id,
         'environment': document.environment,
         'intent': intent,
         'mechanism': decision.mechanism,
+        'mechanism_label': mechanism_label(decision.mechanism, document),
+        'via_summary': via_summary,
         'rule': decision.rule,
         'note_reason_code': decision.note_reason_code,
         'blocker_code': decision.blocker_code,
@@ -238,6 +284,17 @@ def _preview_payload(document: FiscalDocument, facts: rules.Facts, decision: rul
         'confirm_with': document.document_id,
         'matrix_version': rules.MATRIX_VERSION,
     }
+
+
+def _note_series_name(document: FiscalDocument) -> str:
+    from .fiscal_config import FiscalConfigError, resolve_note_series
+
+    try:
+        return resolve_note_series(document.company, branch=document.order.fulfillment_branch if document.order_id
+                                   else None, note_type=FiscalDocumentType.CREDIT_NOTE,
+                                   original_type=document.document_type).series
+    except FiscalConfigError:
+        return 'B'
 
 
 # --- events and status ----------------------------------------------------------------------------
@@ -288,8 +345,51 @@ def derived_status(req: FiscalAnnulmentRequest) -> str:
             return S.SENT
         return STATUS_FROM_VOID[void.status]
     if req.credit_note_id:
-        return STATUS_FROM_NOTE[req.credit_note.status]
+        note = req.credit_note
+        if note_by_summary(note):
+            return _summary_note_status(note)
+        return STATUS_FROM_NOTE[note.status]
     return req.status
+
+
+def _summary_note_status(note) -> str:
+    """
+    PR-6 — a boleta's note follows the daily summary that carries it, never its own status (it stays «firmada»):
+    unsigned → validation pending; signed and waiting for the summary → ready (the scheduled run sends it); then the
+    summary's status. A summary REJECTED released its line: the request is «rechazada» with SUNAT's code until a
+    person informs the note again (the machine never resends it), and then it follows the new summary.
+    """
+    if note.status in (DS.PENDING, DS.GENERATED):
+        return S.VALIDATION_PENDING
+    if note.status == DS.REJECTED:
+        return S.REJECTED
+    live, rejected = _note_lines(note)
+    if live is None:
+        return S.REJECTED if rejected is not None else S.READY_TO_SEND
+    summary = live.summary
+    if summary.status in (SS.SIGNED, SS.SUBMISSION_ERROR) and summary.submitting_since and not summary.ticket:
+        return S.SENT
+    if summary.status == SS.GENERATED:
+        return S.READY_TO_SEND
+    return STATUS_FROM_SUMMARY[summary.status]
+
+
+def _note_lines(note):
+    """
+    `(live, last_rejected)` summary lines of a boleta's note. Reads `summary_inclusions` (with their summary), so a
+    list that prefetched them asks nothing per row.
+    """
+    rows = sorted(note.summary_inclusions.all(), key=lambda row: row.pk)
+    live = next((row for row in rows if not row.superseded and row.condition_code in ('1', '2')), None)
+    rejected = next((row for row in reversed(rows) if row.superseded and row.summary.status == SS.REJECTED), None)
+    return live, rejected
+
+
+def _carrying_summary(note):
+    """The summary that carries (or last carried) a boleta's note: its live line's, else the last rejected one."""
+    live, rejected = _note_lines(note)
+    line = live or rejected
+    return line.summary if line is not None else None
 
 
 #: Statuses a person set (a stop for review, a withdrawal): the artifact never moves them back.
@@ -309,6 +409,8 @@ def sync(req: FiscalAnnulmentRequest, *, actor=None, request=None) -> FiscalAnnu
         if fresh.status in STICKY and new not in (S.ACCEPTED, S.REJECTED):
             return fresh
         artifact = _artifact(fresh)
+        if note_by_summary(fresh.credit_note):
+            artifact = _carrying_summary(fresh.credit_note)        # PR-6: SUNAT answers on the summary
         code = getattr(artifact, 'sunat_response_code', '') or ''
         message = getattr(artifact, 'sunat_response_message', '') or ''
         if new == fresh.status and (code, message[:500]) == (fresh.sunat_code, fresh.sunat_message):
@@ -527,7 +629,7 @@ def prepare(req: FiscalAnnulmentRequest, *, credentials: dict, actor=None, reque
     local, no network). Any refusal — delivery evidence, deadline, credentials, a service saying no — stops the
     request in `requiere_intervencion` with its code: it never stays open and the mechanism is never changed.
     """
-    from .fiscal_config import FiscalConfigError
+    from .fiscal_config import FiscalConfigError, FiscalNoteSeriesMissing
     from .fiscal_summary_services import FiscalSummaryRunBusy
 
     req = FiscalAnnulmentRequest.objects.select_related(
@@ -572,6 +674,9 @@ def prepare(req: FiscalAnnulmentRequest, *, credentials: dict, actor=None, reque
         # PR-5: another summary run (scheduled or manual) holds the company's lock. Nothing was built; the request
         # stays as it is and `check` tries again.
         return FiscalAnnulmentRequest.objects.get(pk=req.pk)
+    except FiscalNoteSeriesMissing as exc:
+        # PR-6: the B series was removed after the decision. Nothing was numbered.
+        return intervene(req, exc.code, str(exc), actor=actor, request=request)
     except FiscalConfigError as exc:
         return intervene(req, 'credentials_refused', str(exc), actor=actor, request=request)
     except FiscalError as exc:
@@ -605,8 +710,7 @@ def _prepare_summary_void(req, credentials, *, actor, request) -> None:
                 return
             line = create_void_summary(
                 FiscalDocument.objects.get(pk=req.document_id), key_pem=credentials['key_pem'],
-                cert_pem=credentials['cert_pem'], credentials_environment=credentials.get('environment'),
-                owner=current)
+                cert_pem=credentials['cert_pem'], credentials_environment=credentials.get('environment'))
             FiscalAnnulmentRequest.objects.filter(pk=req.pk).update(summary_line=line)
             _audit(req, 'fiscal_annulment_summary_void_created', actor=actor, request=request,
                    summary=line.summary.identifier)
@@ -644,6 +748,8 @@ def send(req: FiscalAnnulmentRequest, provider, *, actor=None, request=None) -> 
             if not _locked_void_check(req, actor=actor, request=request):
                 return FiscalAnnulmentRequest.objects.get(pk=req.pk)
             submit_void_communication(req.void_communication, provider, actor=actor)
+        elif req.credit_note_id and note_by_summary(req.credit_note):
+            pass                    # PR-6: the daily summary informs it (`fiscal_daily_summary_auto`); never alone
         elif req.credit_note_id:
             from .fiscal_services import submit_fiscal_document
 
@@ -700,6 +806,13 @@ def poll(req: FiscalAnnulmentRequest, provider, *, actor=None, request=None) -> 
         from .fiscal_void_services import poll_void_communication
 
         poll_void_communication(req.void_communication, provider, actor=actor)
+    elif req.credit_note_id and note_by_summary(req.credit_note):
+        # PR-6: the ticket of the summary that carries the note (`getStatus`, never a resend).
+        summary = _carrying_summary(req.credit_note)
+        if summary is not None and summary.ticket and summary.status == SS.SUBMITTED:
+            from .fiscal_summary_services import poll_daily_summary
+
+            poll_daily_summary(summary, provider, actor=actor)
     elif req.credit_note_id and derived_status(req) in (S.AWAITING_RESPONSE, S.UNCERTAIN):
         from .fiscal_services import reconcile_fiscal_document
 
@@ -842,6 +955,12 @@ def payload(req: FiscalAnnulmentRequest) -> dict:
         artifact = {'type': 'credit_note', 'id': req.credit_note_id, 'identifier': note.document_id,
                     'status': note.status, 'status_label': note.get_status_display(),
                     'has_xml': bool(note.signed_xml), 'has_cdr': bool(note.cdr_xml)}
+        if note_by_summary(note):
+            # PR-6: the summary that carries it (or last carried it), which is what SUNAT answers.
+            summary = _carrying_summary(note)
+            artifact['summary'] = None if summary is None else {
+                'id': summary.pk, 'identifier': summary.identifier, 'status': summary.status,
+                'status_label': summary.get_status_display(), 'ticket': summary.ticket}
     elif req.summary_line_id:
         summary = req.summary_line.summary
         artifact = {'type': 'rc_void', 'id': summary.pk, 'identifier': summary.identifier,
@@ -858,7 +977,7 @@ def payload(req: FiscalAnnulmentRequest) -> dict:
         'reason': req.reason_text,
         'request_key': req.request_key,
         'mechanism': req.mechanism,
-        'mechanism_label': req.get_mechanism_display(),
+        'mechanism_label': mechanism_label(req.mechanism, req.document),
         'rule': req.decision_rule,
         'note_reason_code': req.note_reason_code,
         'blocker_code': req.blocker_code,
@@ -877,3 +996,19 @@ def payload(req: FiscalAnnulmentRequest) -> dict:
         'events': [{'sequence': e.sequence, 'from': e.from_status, 'to': e.to_status, 'by': e.actor_name,
                     'at': e.created_at, 'detail': e.detail} for e in req.events.all()],
     }
+
+
+def sync_for_summary(summary) -> None:
+    """
+    After SUNAT's verdict on a summary: every request whose artifact it carried (a boleta's note, PR-6, or a baja
+    line, PR-5) follows it at once, without waiting for a person to press «Consultar». Called by
+    `fiscal_summary_services._apply_summary_cdr` once its transaction committed.
+    """
+    from .models import FiscalDailySummaryDocument
+
+    lines = FiscalDailySummaryDocument.objects.filter(summary=summary)
+    pks = set(FiscalAnnulmentRequest.objects.filter(credit_note__in=lines.values('document_id'))
+              .values_list('pk', flat=True))
+    pks |= set(FiscalAnnulmentRequest.objects.filter(summary_line__in=lines).values_list('pk', flat=True))
+    for pk in sorted(pks):
+        sync(FiscalAnnulmentRequest(pk=pk))

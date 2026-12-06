@@ -12,12 +12,13 @@ THE MECHANISMS
   credit_note   A FULL-REVERSAL credit note (Catálogo 09: 01 anulación de la operación, 02 error en el RUC, 06
                 devolución total) on an accepted factura, when the void is not possible: delivered or delivery unknown
                 (owner, 2026-12-05: a ticket or a PDF handed over is DELIVERED), past the deadline, or no provable
-                deadline.
+                deadline. PR-6: also on a boleta INFORMED by an accepted summary when its baja is not possible (M16);
+                that note has a B series and is informed by the daily summary, never sent alone.
+  rc_void       PR-5: a boleta's baja by the daily summary with condition 3 (M15).
   blocked       No valid automatic route: the reason says what to do. Nothing is sent and no number is spent.
 
-NOT HERE YET (blocked with their own code): boletas and B-series notes (the daily summary with condition 3 and the
-notes of a boleta, PR-5/PR-6), partial credit notes (PR-7), credit terms (code 13: the system only sells cash).
-A debit note never annuls anything.
+NOT HERE YET (blocked with their own code): the reversal of a B-series note itself (M17), partial credit notes
+(PR-7), credit terms (code 13: the system only sells cash). A debit note never annuls anything.
 """
 from __future__ import annotations
 
@@ -64,7 +65,7 @@ MECHANISM_SUMMARY_VOID = 'rc_void'
 BOLETA_NOT_INFORMED_STATES = frozenset({'pending_summary', 'pending_summary_after_rejection', 'in_summary_not_sent'})
 
 #: Bump when a rule changes: it is frozen with every decision.
-MATRIX_VERSION = '2026-12-06.1'
+MATRIX_VERSION = '2026-12-06.2'
 
 
 @dataclass(frozen=True)
@@ -92,6 +93,9 @@ class Facts:
     live_credit_note_unsigned: bool = False
     #: The original declares a document-level discount (coupon, `02`): the credit note cannot mirror it yet.
     global_discount: bool = False
+    #: PR-6: a boleta's credit note has an active B series to be numbered in (`fiscal_config.resolve_note_series`).
+    #: Only read on a boleta; a factura's missing series still stops its request when it is prepared.
+    note_series_ready: bool = True
 
     def as_dict(self) -> dict:
         data = asdict(self)
@@ -142,8 +146,12 @@ def _decide_boleta(facts: Facts) -> Decision:
     """
     PR-5 — a boleta is voided by the daily summary with condition 3 only when it was INFORMED by an accepted summary,
     is not delivered (attested, no evidence), is within the deadline (issue date in Lima + 7: the stricter clock — the
-    norm counts from the summary's CDR, which never comes before the issue) and has no live note. Otherwise its
-    annulment is a credit note of the boleta, which goes through the daily summary too: PR-6, blocked until then.
+    norm counts from the summary's CDR, which never comes before the issue) and has no live note.
+
+    PR-6 — otherwise its annulment is the boleta's own full-reversal credit note (M16; the summary guide: «de lo
+    contrario la anulación de la operación deberá sustentarse mediante Nota de Crédito»). It has a B series and is
+    informed by the daily summary, with the boleta it modifies. The usual case at the counter: a boleta is delivered
+    when it is born. Blocked only for what blocks a factura's note too, or for a missing B series.
     """
     if facts.state in BOLETA_NOT_INFORMED_STATES:
         return _blocked('M14', 'inform_first',
@@ -157,11 +165,27 @@ def _decide_boleta(facts: Facts) -> Decision:
     if facts.intent in PARTIAL_INTENTS:
         return _blocked('M10', 'partial_credit_note_pending',
                         'Un ajuste parcial necesita una nota de crédito parcial, que todavía no está disponible.')
+    if facts.live_credit_note:
+        if facts.live_credit_note_unsigned:
+            return _blocked('M16', 'credit_note_pending_signature',
+                            f'Hay una nota de crédito generada sin firmar ({facts.live_credit_note}). Reintenta con '
+                            f'su misma clave para firmarla.')
+        return _blocked('M16', 'already_credited',
+                        f'La boleta ya tiene la nota de crédito {facts.live_credit_note}, que la anula por completo.')
     if _void_possible(facts):
         return Decision(MECHANISM_SUMMARY_VOID, 'M15')
-    return _blocked('M16', 'boleta_note_pending',
-                    f'No procede la baja por resumen diario: {_why_not_void(facts)}. Corresponde una nota de '
-                    f'crédito de boleta, que todavía no está disponible. Requiere revisión del contador.')
+    if facts.global_discount:
+        return _blocked('M16', 'nc_global_discount_pending',
+                        'La boleta tiene un descuento global (cupón): su nota de crédito todavía no se puede '
+                        'reflejar. Requiere revisión del contador.')
+    if not facts.note_series_ready:
+        return _blocked('M16', 'boleta_note_series_missing',
+                        'Serie de nota de crédito de boleta no configurada: la nota necesita una serie propia que '
+                        'empiece por B (por ejemplo BC01). La crea el MASTER en Facturación › Series; después se '
+                        'vuelve a pedir.')
+    return Decision(MECHANISM_CREDIT_NOTE, 'M16', note_reason_code=FULL_REVERSAL_REASON[facts.intent],
+                    detail=f'No procede la baja por resumen diario: {_why_not_void(facts)}. La nota de crédito se '
+                           f'informa a SUNAT en el resumen diario, no se envía sola.')
 
 
 def decide(facts: Facts) -> Decision:
@@ -233,10 +257,11 @@ def decide(facts: Facts) -> Decision:
 
 def void_if_attested(facts: Facts) -> bool:
     """
-    Whether the ONLY thing between this document and a void (RA) is the «no otorgado» attestation: `decide` again
+    Whether the ONLY thing between this document and a void (RA or rc_void) is the «no otorgado» attestation: `decide` again
     with it, nothing else changed. Never with delivery evidence (an attestation never hides it), and never when the
     void is already possible. The screen offers the attestation step on it; the endpoint re-checks the evidence.
     """
     if facts.attested_not_granted or facts.granted:
         return False
-    return decide(replace(facts, attested_not_granted=True)).mechanism == MECHANISM_RA
+    # A factura's RA, or (PR-5/PR-6) a boleta's baja by the daily summary.
+    return decide(replace(facts, attested_not_granted=True)).mechanism in (MECHANISM_RA, MECHANISM_SUMMARY_VOID)

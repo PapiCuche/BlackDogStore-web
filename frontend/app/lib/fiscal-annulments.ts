@@ -73,6 +73,10 @@ export type AnnulmentPreview = {
   environment: string;
   intent: string;
   mechanism: AnnulmentMechanism;
+  /** The server's name for it; a boleta's credit note says it goes by the daily summary (PR-6). */
+  mechanism_label?: string;
+  /** PR-6: a boleta's credit note — informed to SUNAT in the daily summary, never sent alone. */
+  via_summary?: boolean;
   rule: string;
   note_reason_code: string;
   blocker_code: string;
@@ -103,8 +107,21 @@ export type AnnulmentArtifact = {
   ticket?: string;
   /** Sólo en `rc_void`: la condición de la línea del resumen (siempre «3», baja). */
   condition_code?: string;
+  /**
+   * Sólo en la nota de una boleta (PR-6): el resumen diario que la lleva, o `null` mientras lo espera. Ausente en
+   * la nota de una factura, que se envía sola.
+   */
+  summary?: AnnulmentCarryingSummary | null;
   has_xml: boolean;
   has_cdr: boolean;
+};
+
+export type AnnulmentCarryingSummary = {
+  id: number;
+  identifier: string;
+  status: string;
+  status_label: string;
+  ticket: string;
 };
 
 export type AnnulmentEvent = {

@@ -7,7 +7,10 @@ FISCAL-SUMMARY-OPS — the Resumen Diario de Boletas for operators. Runbook: doc
 
 `--plan` writes nothing and never talks to SUNAT. `--apply` generates and signs ONE summary for the date (or picks
 up the one signed and never claimed for sending, or proven not transmitted), sends it and polls its ticket a bounded
-number of times.
+number of times. FISCAL-ANNUL-01 PR-6: the notes of a boleta go in a SECOND, separate summary of the date, handled
+the same way right after the boletas' one; each kind is blocked only by its own uncertain or in-progress summaries,
+so a note can never strand the day's boletas, nor the reverse. The done line then adds `notas=N`, and `summary=` /
+`status=` list both.
 `--status` polls a summary that already has a ticket. Both call the SAME service functions as the API views, with
 the same audit entries, on behalf of `--actor` (an active user with `sales.fiscal.issue`, or a platform admin).
 
@@ -44,9 +47,9 @@ from store.fiscal_preflight import RECEIPT_DEADLINE_DAYS
 from store.fiscal_services import FiscalError
 from store.fiscal_summary_services import (
     CLAIM_IN_PROGRESS, CLAIM_INTERRUPTED, MAX_SUMMARY_LINES, STALE_SUBMISSION_MINUTES, FiscalSummaryInProgress,
-    FiscalSummaryInterrupted, FiscalSummaryRunBusy, _issuer_ruc, claim_state, summary_run_lock,
-    generate_and_sign_daily_summaries,
-    poll_daily_summary, select_eligible_boletas, submit_daily_summary,
+    KIND_BOLETAS, KIND_NOTES, KINDS, FiscalSummaryInterrupted, FiscalSummaryRunBusy, _issuer_ruc, claim_state,
+    generate_and_sign_daily_summaries, of_kind, poll_daily_summary, select_eligible, select_eligible_boletas,
+    select_eligible_notes, submit_daily_summary, summary_kind, summary_run_lock,
 )
 from store.models import (
     AdminAuditLog, Company, FiscalDailySummary, FiscalDocument, FiscalDocumentStatus, FiscalDocumentType,
@@ -170,6 +173,8 @@ class Command(BaseCommand):
         self._date = None
         self._summary = None
         self._boletas = 0
+        self._notes = None          # PR-6: shown as `notas=N` only when a boleta's notes were involved
+        self._handled = []          # PR-6: (summary, status) of each kind --apply handled
         self._status = 'refused'
         self._send_attempted = False
         unexpected = None
@@ -189,11 +194,17 @@ class Command(BaseCommand):
                       + (' Pudo haberse transmitido: conciliar antes de repetir '
                          '(docs/runbook-resumen-diario.md).' if rc == RC_UNCERTAIN else ' No se envió nada.'),
                       error=True)
+        shown_summary = self._summary.identifier if self._summary else '-'
+        shown_status = self._status
+        if len(self._handled) > 1:
+            shown_summary = ','.join(summary.identifier if summary else '-' for summary, _status in self._handled)
+            shown_status = ','.join(status for _summary, status in self._handled)
         self.stdout.write(
             f'SUMMARY_DONE rc={rc} company={self._company_slug} '
             f'date={self._date.isoformat() if self._date else "-"} '
-            f'summary={self._summary.identifier if self._summary else "-"} '
-            f'status={self._status} boletas={self._boletas}')
+            f'summary={shown_summary} '
+            f'status={shown_status} boletas={self._boletas}'
+            + (f' notas={self._notes}' if self._notes is not None else ''))
         if unexpected is not None:
             raise CommandError(f'Resumen diario: error inesperado ({type(unexpected).__name__}), código {rc}.',
                                returncode=rc) from None
@@ -281,6 +292,7 @@ class Command(BaseCommand):
     def _plan(self, company, environment) -> int:
         reference_date = self._date
         eligible = select_eligible_boletas(company, reference_date, environment)
+        notes = select_eligible_notes(company, reference_date, environment)
         unsigned = list(
             FiscalDocument.objects.filter(
                 company=company, environment=environment, document_type=FiscalDocumentType.RECEIPT,
@@ -301,6 +313,13 @@ class Command(BaseCommand):
         if len(eligible) > MAX_SUMMARY_LINES:
             self._say(f'AVISO: más de {MAX_SUMMARY_LINES} boletas: este comando envía un solo resumen; '
                       f'--apply se negará. Use el panel o la API.', error=True)
+        if notes:
+            # PR-6: their own summary, apart from the boletas' one.
+            self._say(f'Notas de boleta firmadas sin resumen: {len(notes)}')
+            for document in notes:
+                self._say(f'  {document.document_id}  modifica {document.original_document.document_id}  '
+                          f'total {document.total} {document.currency}  '
+                          f'cliente {mask_document(document.customer_doc_type, document.customer_doc_number)}')
         if unsigned:
             self._say(f'¡ATENCIÓN! {len(unsigned)} boleta(s) SIN FIRMAR de esa fecha quedarían FUERA del resumen. '
                       f'Firmarlas es otra operación; este comando no las firma:', error=True)
@@ -308,8 +327,9 @@ class Command(BaseCommand):
                 self._say(f'  {document.document_id}  ({document.get_status_display()})', error=True)
         self._say(f'Resúmenes de esa fecha: {len(summaries)}')
         for summary in summaries:
+            noun = 'nota(s) de boleta' if summary_kind(summary) == KIND_NOTES else 'boleta(s)'
             self._say(f'  id {summary.pk}  {summary.identifier}  {summary.get_status_display()}  '
-                      f'{summary.lines.count()} boleta(s)  ticket {"sí" if summary.ticket else "no"}'
+                      f'{summary.lines.count()} {noun}  ticket {"sí" if summary.ticket else "no"}'
                       + (f'  SUNAT {summary.sunat_response_code}' if summary.sunat_response_code else '')
                       + ('  ¡envío interrumpido: incierto, conciliar!' if is_interrupted(summary) else '')
                       + (f'  {IN_PROGRESS_MESSAGE}' if is_in_progress(summary) else ''))
@@ -327,16 +347,26 @@ class Command(BaseCommand):
             ids = ', '.join(f'{s.pk} ({s.identifier})' for s in in_progress)
             self._say(f'Resumen(es) con {IN_PROGRESS_MESSAGE}: {ids}. --apply esperará a que termine.')
 
-        resumable = [s for s in summaries if is_resumable(s)]
-        if resumable:
-            self._say(f'--apply enviaría el resumen ya firmado {resumable[0].identifier} (id {resumable[0].pk}).')
-        elif eligible:
-            self._say(f'--apply generaría, firmaría y enviaría un resumen con {len(eligible)} boleta(s).')
-        else:
+        anything = False
+        for kind, documents in ((KIND_BOLETAS, eligible), (KIND_NOTES, notes)):
+            resumable = [s for s in summaries if is_resumable(s) and summary_kind(s) == kind]
+            if resumable:
+                anything = True
+                self._say(f'--apply enviaría el resumen ya firmado {resumable[0].identifier} (id {resumable[0].pk}).')
+            elif documents and kind == KIND_NOTES:
+                anything = True
+                self._say(f'--apply generaría, firmaría y enviaría un resumen aparte con {len(documents)} nota(s) '
+                          f'de boleta.')
+            elif documents:
+                anything = True
+                self._say(f'--apply generaría, firmaría y enviaría un resumen con {len(documents)} boleta(s).')
+        if not anything:
             self._say('--apply no tendría nada que enviar.')
         if environment == FiscalEnvironment.PRODUCTION:
             self._say(f'PRODUCCIÓN: --apply exige {ACK_VARIABLE}={ack_for(company, reference_date)}')
         self._boletas = len(eligible)
+        if notes:
+            self._notes = len(notes)
         self._status = 'plan'
         return RC_DONE
 
@@ -350,52 +380,84 @@ class Command(BaseCommand):
             if os.environ.get(ACK_VARIABLE, '') != expected:
                 raise _Stop(RC_REFUSED, f'SUNAT PRODUCCIÓN: falta la confirmación. Exporte '
                                         f'{ACK_VARIABLE}={expected} y repita. No se escribió nada.')
-        # 2. An uncertain summary blocks everything: it may exist at SUNAT.
-        uncertain = list(self._uncertain(company, environment))
+        # 2. Each kind on its own (PR-6): the boletas' summary, then their notes' one. A stop of one kind is said
+        #    and the other still goes; the run ends with the worst code.
+        outcomes = []
+        for kind in KINDS:
+            self._summary, self._status = None, 'nada'
+            try:
+                rc = self._apply_kind(company, actor, environment, polls, interval, kind)
+            except _Stop as stop:
+                self._say(str(stop), error=stop.rc != RC_DONE)
+                rc = stop.rc
+                if self._status == 'nada':
+                    self._status = 'refused'               # a stop is a refusal, as before PR-6 (review of #517)
+            if rc is None:
+                continue                                   # nothing of that kind: not part of the report
+            outcomes.append(rc)
+            self._handled.append((self._summary, self._status))
+        if len(self._handled) == 1:
+            self._summary, self._status = self._handled[0]
+        return next((rc for rc in (RC_UNCERTAIN, RC_REFUSED, RC_REJECTED, RC_PENDING) if rc in outcomes), RC_DONE)
+
+    def _apply_kind(self, company, actor, environment, polls, interval, kind):
+        """
+        One kind of summary of the date. Returns its code, or None when the boletas' notes have nothing to do (they
+        are then left out of the report). Blocked only by uncertain, interrupted or in-progress summaries of ITS
+        kind: a note's summary never holds the boletas back, nor the reverse.
+        """
+        reference_date = self._date
+        notes = kind == KIND_NOTES
+        if notes and not self._notes_involved(company, environment):
+            return None
+        noun = 'notas de boleta' if notes else 'boletas'
+        # An uncertain summary of this kind blocks it: it may exist at SUNAT.
+        uncertain = list(self._uncertain(company, environment, kind))
         if uncertain:
             ids = ', '.join(f'{s.pk} ({s.identifier})' for s in uncertain)
-            raise _Stop(RC_UNCERTAIN, f'Hay resumen(es) con envío INCIERTO: {ids}. Hay que conciliar antes, no se '
-                                    f'reenvía a ciegas. Vea docs/runbook-resumen-diario.md. No se escribió nada.')
-        interrupted = list(self._interrupted(company, environment))
+            raise _Stop(RC_UNCERTAIN, f'Hay resumen(es) de {noun} con envío INCIERTO: {ids}. Hay que conciliar '
+                                      f'antes, no se reenvía a ciegas. Vea docs/runbook-resumen-diario.md. No se '
+                                      f'escribió nada.')
+        interrupted = list(self._interrupted(company, environment, kind))
         if interrupted:
             ids = ', '.join(f'{s.pk} ({s.identifier})' for s in interrupted)
             raise _Stop(RC_UNCERTAIN, f'Hay resumen(es) con envío interrumpido: {ids}. El proceso murió a mitad del '
                                       f'envío y pudo llegar a SUNAT: incierto, conciliar antes, no se reenvía a '
                                       f'ciegas. Vea docs/runbook-resumen-diario.md. No se escribió nada.')
         # 3. A send in progress (a claim inside the window) is somebody else's: wait for it.
-        in_progress = list(self._in_progress(company, environment))
+        in_progress = list(self._in_progress(company, environment, kind))
         if in_progress:
             ids = ', '.join(f'{s.pk} ({s.identifier})' for s in in_progress)
             raise _Stop(RC_REFUSED, f'Resumen(es) {ids}: {IN_PROGRESS_MESSAGE} (--status cuando termine). '
                                     f'No se escribió nada.')
 
-        unsigned = FiscalDocument.objects.filter(
+        unsigned = 0 if notes else FiscalDocument.objects.filter(
             company=company, environment=environment, document_type=FiscalDocumentType.RECEIPT,
             status__in=_UNSIGNED, issued_at__date=reference_date).count()
         if unsigned:
             self._say(f'¡ATENCIÓN! {unsigned} boleta(s) SIN FIRMAR de esa fecha quedan FUERA de este resumen.',
                       error=True)
 
-        of_date = list(self._summaries_of_date(company, environment, reference_date))
+        of_date = list(of_kind(self._summaries_of_date(company, environment, reference_date), kind))
         summary = next((s for s in of_date if is_resumable(s)), None)
         if summary is None:
-            summary = self._generate(company, actor, environment)
+            summary = self._generate(company, actor, environment, kind)
             if summary is None:
                 waiting = [s for s in of_date if s.status == FiscalSummaryStatus.SUBMITTED]
                 if waiting:
                     self._summary, self._status = waiting[0], waiting[0].status
-                    self._boletas = waiting[0].lines.count()
+                    self._count(kind, waiting[0].lines.count())
                     ids = ', '.join(f'--status {s.pk}' for s in waiting)
                     raise _Stop(RC_PENDING, f'Nada nuevo que enviar, pero {waiting[0].identifier} de esa fecha sigue '
                                             f'esperando su CDR. Consulte con {ids}.')
                 self._status = 'nada'
-                self._say(f'No hay boletas firmadas sin resumen del {reference_date.isoformat()}. Nada que enviar.')
+                self._say(f'No hay {noun} firmadas sin resumen del {reference_date.isoformat()}. Nada que enviar.')
                 return RC_DONE
         else:
             self._say(f'Se retoma el resumen {summary.identifier} (id {summary.pk}, '
                       f'{summary.get_status_display()}).')
         self._summary = summary
-        self._boletas = summary.lines.count()
+        self._count(kind, summary.lines.count())
 
         provider = self._provider(company, actor, summary)
         self._send_attempted = True
@@ -430,9 +492,26 @@ class Command(BaseCommand):
             return self._finish(summary)
         return self._poll(company, actor, summary, provider, polls, interval)
 
-    def _generate(self, company, actor, environment):
+    def _count(self, kind, lines):
+        if kind == KIND_NOTES:
+            self._notes = lines
+        else:
+            self._boletas = lines
+
+    def _notes_involved(self, company, environment) -> bool:
+        """PR-6: a boleta's notes of the date waiting for a summary, or a summary of theirs to resume or report."""
+        if select_eligible_notes(company, self._date, environment):
+            return True
+        notes = of_kind(self._summaries_of_date(company, environment, self._date), KIND_NOTES)
+        return notes.exclude(status__in=(FiscalSummaryStatus.ACCEPTED, FiscalSummaryStatus.ACCEPTED_WITH_OBSERVATION,
+                                         FiscalSummaryStatus.REJECTED)).exists() or any(
+            of_kind(query, KIND_NOTES).exists() for query in (
+                self._uncertain(company, environment), self._interrupted(company, environment),
+                self._in_progress(company, environment)))
+
+    def _generate(self, company, actor, environment, kind=KIND_BOLETAS):
         """The view's POST: credentials BEFORE generating; generate and sign as one act; audit each RC."""
-        eligible = len(select_eligible_boletas(company, self._date, environment))
+        eligible = len(select_eligible(company, self._date, environment, kind))
         if eligible > MAX_SUMMARY_LINES:
             raise _Stop(RC_REFUSED, f'Más de {MAX_SUMMARY_LINES} boletas: este comando envía un solo resumen. '
                                     f'Use el panel o la API. No se escribió nada.')
@@ -448,7 +527,7 @@ class Command(BaseCommand):
         try:
             signed = generate_and_sign_daily_summaries(
                 company, self._date, environment, key_pem=credentials['key_pem'], cert_pem=credentials['cert_pem'],
-                credentials_environment=credentials.get('environment'))
+                credentials_environment=credentials.get('environment'), kinds=(kind,))
         except fiscal_config.FiscalConfigError as exc:
             raise _Stop(RC_REFUSED, str(exc)) from None
         except FiscalError as exc:
@@ -463,8 +542,9 @@ class Command(BaseCommand):
                 target_id=summary.pk, company=company,
                 metadata={'identifier': summary.identifier, 'lines': summary.lines.count(),
                           'reference_date': str(summary.reference_date), 'via': _AUDIT_VIA})
+        noun = 'nota(s) de boleta' if kind == KIND_NOTES else 'boleta(s)'
         self._say(f'Generado y firmado {signed[0].identifier} (id {signed[0].pk}) con '
-                  f'{signed[0].lines.count()} boleta(s).')
+                  f'{signed[0].lines.count()} {noun}.')
         return signed[0]
 
     # -- status ----------------------------------------------------------------
@@ -478,7 +558,8 @@ class Command(BaseCommand):
         if summary is None:
             raise _Stop(RC_REFUSED, 'No se encontró el resumen en esa empresa.')
         self._summary, self._date = summary, summary.reference_date
-        self._boletas, self._status = summary.lines.count(), summary.status
+        self._count(summary_kind(summary), summary.lines.count())
+        self._status = summary.status
         if summary.status == FiscalSummaryStatus.SUBMISSION_UNKNOWN:
             raise _Stop(RC_UNCERTAIN, f'{summary.identifier} tiene un envío INCIERTO y no tiene ticket: no hay nada '
                                       f'que consultar ni se reenvía. Conciliar antes (docs/runbook-resumen-diario.md).')
@@ -558,31 +639,37 @@ class Command(BaseCommand):
                 .defer('cdr_raw', 'cdr_zip').order_by('pk'))
 
     @staticmethod
-    def _uncertain(company, environment):
-        return (FiscalDailySummary.objects.filter(company=company, environment=environment,
-                                                  status=FiscalSummaryStatus.SUBMISSION_UNKNOWN)
-                .exclude(lines__condition_code='3')     # a boleta's baja is its request's: never blocks a run
-                .defer('cdr_raw', 'cdr_zip').order_by('pk'))
+    def _kind(queryset, kind):
+        return of_kind(queryset, kind) if kind else queryset
+
+    @classmethod
+    def _uncertain(cls, company, environment, kind=None):
+        return cls._kind(FiscalDailySummary.objects.filter(company=company, environment=environment,
+                                                           status=FiscalSummaryStatus.SUBMISSION_UNKNOWN)
+                         .exclude(lines__condition_code='3')     # a boleta's baja is its request's: never blocks
+                         .defer('cdr_raw', 'cdr_zip').order_by('pk'), kind)
 
     @staticmethod
     def _stale_limit():
         return timezone.now() - timedelta(minutes=STALE_SUBMISSION_MINUTES)
 
     @classmethod
-    def _interrupted(cls, company, environment):
+    def _interrupted(cls, company, environment, kind=None):
         """Claims older than the window that never finalized (the same rule as `claim_state`)."""
-        return (FiscalDailySummary.objects.filter(company=company, environment=environment, status__in=_RESUMABLE,
-                                                  ticket='', submitting_since__lt=cls._stale_limit())
-                .exclude(lines__condition_code='3')     # a boleta's baja is its request's: never blocks a run
-                .defer('cdr_raw', 'cdr_zip').order_by('pk'))
+        return cls._kind(FiscalDailySummary.objects.filter(company=company, environment=environment,
+                                                           status__in=_RESUMABLE, ticket='',
+                                                           submitting_since__lt=cls._stale_limit())
+                         .exclude(lines__condition_code='3')     # a boleta's baja is its request's: never blocks
+                         .defer('cdr_raw', 'cdr_zip').order_by('pk'), kind)
 
     @classmethod
-    def _in_progress(cls, company, environment):
+    def _in_progress(cls, company, environment, kind=None):
         """Claims inside the window: a send somebody else is making right now."""
-        return (FiscalDailySummary.objects.filter(company=company, environment=environment, status__in=_RESUMABLE,
-                                                  ticket='', submitting_since__gte=cls._stale_limit())
-                .exclude(lines__condition_code='3')     # a boleta's baja is its request's: never blocks a run
-                .defer('cdr_raw', 'cdr_zip').order_by('pk'))
+        return cls._kind(FiscalDailySummary.objects.filter(company=company, environment=environment,
+                                                           status__in=_RESUMABLE, ticket='',
+                                                           submitting_since__gte=cls._stale_limit())
+                         .exclude(lines__condition_code='3')     # a boleta's baja is its request's: never blocks
+                         .defer('cdr_raw', 'cdr_zip').order_by('pk'), kind)
 
     @staticmethod
     def _audit_refusal(company, actor, action, exc, target_id='', reason='issuing_unavailable'):

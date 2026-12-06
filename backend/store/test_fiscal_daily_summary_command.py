@@ -313,6 +313,10 @@ class UncertainBlocksApplyTest(_Base):
         self.assertIn('conciliar antes, no se reenvía a ciegas', output)
         self.assertEqual(provider.submit_calls, 0)
         self.assertEqual(FiscalDailySummary.objects.count(), 1)
+        # Review of #517: a stop of the boletas' kind is still reported as a refusal, not «nada».
+        done = [line for line in output.splitlines() if line.startswith('SUMMARY_DONE')]
+        self.assertTrue(done, output)
+        self.assertIn('status=refused', done[-1])
 
     def test_status_of_an_uncertain_summary_is_rc_4_without_calling_sunat(self):
         self.boleta()
