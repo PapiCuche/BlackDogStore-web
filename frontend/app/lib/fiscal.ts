@@ -221,3 +221,28 @@ export async function downloadFiscalArtifact(
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
+
+/**
+ * FISCAL-ANNUL-01 · PR-4 — la caja dice si el comprobante de esta venta se entregó al cliente.
+ *
+ * `true` registra la ENTREGA (el otorgamiento, que cierra la comunicación de baja); `false` registra que NO se
+ * entregó, sin ser la atestación firmada de una baja. Imprimir no es entregar: sólo esto lo registra. El servidor
+ * resuelve el comprobante del pedido y comprueba empresa, sucursal y permiso de caja.
+ */
+export type FiscalDeliveryResult = {
+  document_id: number;
+  identifier: string;
+  delivered: boolean;
+  granted_at: string | null;
+  granted_method: string;
+};
+
+export async function confirmFiscalDelivery(orderId: number, delivered: boolean): Promise<FiscalDeliveryResult> {
+  const res = await fetchWithAuth(`${API_BASE}/admin/orders/${orderId}/fiscal-document/delivery/`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ delivered }),
+  });
+  if (!res.ok) throw new Error(await readDetail(res, "No se pudo registrar la entrega del comprobante."));
+  return res.json();
+}
