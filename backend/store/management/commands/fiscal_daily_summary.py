@@ -19,7 +19,8 @@ died after claiming it, maybe after it left: rc 4, never resumed. The service tu
 SUBMISSION_UNKNOWN on the next send or poll, so the API and the panel never resend it either.
 
 Exit codes: 0 done/accepted (or plan), 2 rejected, 3 still pending (also: an RC of the date still waits for its
-CDR), 4 uncertain (stop and reconcile), 1 refused/usage. The last line is `SUMMARY_DONE rc=… company=… date=…
+CDR), 4 uncertain (stop and reconcile), 1 refused/usage, 75 busy (another summary run of the company — this one
+or the scheduled `fiscal_daily_summary_auto` — holds its lock; nothing was done). The last line is `SUMMARY_DONE rc=… company=… date=…
 summary=… status=… boletas=…`, also after an unexpected error (`status=error`: rc 4 if a send was attempted in
 this run, else rc 1).
 Never prints XML, credentials or a customer's document number.
@@ -30,6 +31,7 @@ import logging
 import os
 import sys
 import time
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -42,7 +44,8 @@ from store.fiscal_preflight import RECEIPT_DEADLINE_DAYS
 from store.fiscal_services import FiscalError
 from store.fiscal_summary_services import (
     CLAIM_IN_PROGRESS, CLAIM_INTERRUPTED, MAX_SUMMARY_LINES, STALE_SUBMISSION_MINUTES, FiscalSummaryInProgress,
-    FiscalSummaryInterrupted, _issuer_ruc, claim_state, generate_and_sign_daily_summaries,
+    FiscalSummaryInterrupted, FiscalSummaryRunBusy, _issuer_ruc, claim_state, summary_run_lock,
+    generate_and_sign_daily_summaries,
     poll_daily_summary, select_eligible_boletas, submit_daily_summary,
 )
 from store.models import (
@@ -58,6 +61,8 @@ ACK_VARIABLE = 'FISCAL_SUMMARY_ACK'
 LIMA = ZoneInfo('America/Lima')
 
 RC_DONE, RC_REFUSED, RC_REJECTED, RC_PENDING, RC_UNCERTAIN = 0, 1, 2, 3, 4
+#: Another run (scheduled or manual) holds the company's lock; the same code `flock -n -E 75` gives.
+RC_BUSY = 75
 
 #: Boletas of the date that are NOT signed: a summary would leave them out.
 _UNSIGNED = (FiscalDocumentStatus.PENDING, FiscalDocumentStatus.GENERATED)
@@ -204,14 +209,26 @@ class Command(BaseCommand):
             if options.get('date'):
                 raise _Stop(RC_REFUSED, '--status no lleva --date: la fecha es la del resumen.')
             actor = self._actor(company, options.get('actor'))
-            return self._status_mode(company, actor, options['status'], polls, interval)
+            with self._run_lock(company):
+                return self._status_mode(company, actor, options['status'], polls, interval)
 
         self._date = self._reference_date(options.get('date'))
         environment = self._environment(company)
         if mode == 'plan':
             return self._plan(company, environment)
         actor = self._actor(company, options.get('actor'))
-        return self._apply(company, actor, environment, polls, interval)
+        with self._run_lock(company):
+            return self._apply(company, actor, environment, polls, interval)
+
+    @staticmethod
+    @contextmanager
+    def _run_lock(company):
+        """The company's summary lock, shared with the scheduled run (FISCAL-SUMMARY-AUTO). Busy: rc 75."""
+        try:
+            with summary_run_lock(company):
+                yield
+        except FiscalSummaryRunBusy as exc:
+            raise _Stop(RC_BUSY, str(exc)) from None
 
     # -- argument checks -------------------------------------------------------
 

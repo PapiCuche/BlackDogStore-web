@@ -179,6 +179,26 @@ fotos, visibles en la tienda, sin verificar, por origen, con licencia escrita, p
 `pending_verification`, `missing`). No imprime personas, textos de licencia o atribución, direcciones de origen ni
 direcciones de imágenes.
 
+**Portadas que oculta #489 (CATALOG-COVER-GAP).** `catalog_hidden_covers` lista, en CSV y por prioridad de reemplazo,
+cada portada que la tienda deja de mostrar: nivel (`modelo`; `variante` o `acabado` sólo si las oculta la regla del host
+de #489), modelo, color, publicado, origen (host o «subida al panel»), estado de licencia, tipo de archivo, unidades en
+stock y vendidas en 90 días (Kardex: ventas menos anulaciones y devoluciones). Prioridad 1 = publicado con stock o
+ventas, 2 = publicado, 3 = el resto. El resumen en español sale por `stderr`. Sólo lectura (transacción `READ ONLY`);
+no imprime personas, textos de licencia ni direcciones. Importa sólo lo que producción ya tenía antes de #489, así que
+corre hoy sin desplegar, pasado por `manage.py shell` (en la raíz de este repositorio, en el Mac):
+
+```
+{ cat backend/store/management/commands/catalog_hidden_covers.py
+  printf '\nfrom django.core.management import call_command\ncall_command(Command(), company="black-dog-store")\n'
+} | ssh -i ~/.ssh/blackdogstore_prod_ed25519 -o IdentitiesOnly=yes deploy@56.127.0.236 \
+  'cd /srv/blackdogstore && docker compose -f docker-compose.prod.yml --env-file deploy/.env.production exec -T \
+   -e PGOPTIONS="-c default_transaction_read_only=on" backend python manage.py shell -v 0' \
+  > portadas-ocultas-489.csv
+```
+
+Desplegado este comando: `docker compose -f docker-compose.prod.yml --env-file deploy/.env.production exec -T backend
+python manage.py catalog_hidden_covers --company black-dog-store > portadas-ocultas-489.csv`.
+
 **Procedencia:** los campos existen (`StorefrontImage`, 0182); no hace falta añadir ninguno. Si se quisiera la fecha de
 vencimiento de una licencia o el documento de la autorización, sería una propuesta aparte (`PROPUESTA`, no implementada).
 
