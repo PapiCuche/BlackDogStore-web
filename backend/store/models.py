@@ -4117,6 +4117,15 @@ class CompanySettings(models.Model):
     # Empty means no notification is sent, and that is the safe answer: silence
     # is recoverable, a leak is not.
     order_notification_email = models.EmailField(blank=True)
+    # FISCAL-MAIL-COPY — where an internal copy of each settled electronic document of THIS company
+    # goes (XML, PDF, CDR). Empty: no copy is sent. Never a customer's address, never another company's,
+    # never public (`build_storefront_config_payload` does not carry it).
+    # `db_default`: the previous release (code-only rollback) inserts settings rows without this column.
+    fiscal_copy_email = models.EmailField(blank=True, default='', db_default='')
+    #: When `fiscal_copy_email` was last changed through the settings screen. The catch-up of
+    #: `send_fiscal_copies` never mails a document settled before it (no years of history on day one).
+    #: NULL (never changed there, or changed in the Django admin): only the last few days are caught up.
+    fiscal_copy_email_set_at = models.DateTimeField(null=True, blank=True)
 
     # M12B — may a device leave the shop with a balance outstanding?
     #
@@ -11833,6 +11842,95 @@ class FiscalVoidCommunicationDocument(models.Model):
 
     def __str__(self) -> str:
         return f'{self.void_communication.identifier} · L{self.line_id}'
+
+
+class FiscalDocumentMailDelivery(models.Model):
+    """
+    FISCAL-MAIL-COPY — the outbox of the internal copy of a settled electronic document.
+
+        ONE SETTLED DOCUMENT IS ONE AUTOMATIC COPY.
+
+    When SUNAT settles a production document (01/07/08 accepted by its CDR, a boleta in an
+    accepted daily summary), a row of kind `copy` is written for it — only when the company
+    configured `CompanySettings.fiscal_copy_email`. The partial UNIQUE on the document is what
+    makes a second acceptance, a reconciliation or a retry unable to send a second copy. A
+    resend asked for by a person is a row of its own (`copy_manual`) and may repeat.
+
+    THE RECIPIENT IS FIXED PER ROW, SEALED (owner, 2026-12-05). The address configured when the
+    row is written (on settle, or on a manual resend) is sealed with the secret store
+    (`integrations.secret_store`, bound to this row by `seal_id`) in `sealed_recipient`; retries
+    go there, not to whatever is configured later. A company that cleared the setting since
+    gets SKIPPED («correo de copia retirado»). `recipient_masked` and `recipient_digest` are
+    what screens and audits show; the address is never stored in clear.
+
+    THE TARGET is a document (01/03/07/08) or a void communication (RA) accepted by SUNAT —
+    exactly one of the two.
+
+    `last_error` says what KIND of failure happened (and an SMTP code), never the server's
+    message: a refusal quotes the recipient.
+    """
+
+    class Kind(models.TextChoices):
+        COPY = 'copy', 'Copia automática'
+        COPY_MANUAL = 'copy_manual', 'Copia reenviada a mano'
+
+    class Status(models.TextChoices):
+        PENDING = 'pending', 'Pendiente'
+        SENT = 'sent', 'Enviada'
+        FAILED = 'failed', 'Fallida'
+        SKIPPED = 'skipped', 'Omitida'
+
+    MAX_ERROR = 300
+
+    company = models.ForeignKey(Company, on_delete=models.PROTECT, related_name='+')
+    document = models.ForeignKey(
+        FiscalDocument, null=True, blank=True, on_delete=models.CASCADE, related_name='mail_deliveries')
+    void_communication = models.ForeignKey(
+        FiscalVoidCommunication, null=True, blank=True, on_delete=models.CASCADE, related_name='mail_deliveries')
+    kind = models.CharField(max_length=16, choices=Kind.choices, default=Kind.COPY)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING, db_index=True)
+    recipient_masked = models.CharField(max_length=254, blank=True)
+    recipient_digest = models.CharField(max_length=64, blank=True)
+    #: The recipient, sealed for THIS row (`fiscal_mail_copy.open_recipient`). Empty only on a row whose
+    #: recipient could not be sealed (no root key): that row is FAILED and never sent.
+    sealed_recipient = models.TextField(blank=True, editable=False)
+    seal_id = models.UUIDField(default=uuid.uuid4, editable=False)
+    #: The file names that went, in order. Never their content.
+    attachments = models.JSONField(default=list, blank=True)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    #: The lease of the process sending it right now (NULL: nobody). The send runs with no lock and no
+    #: transaction open; a lease older than `fiscal_mail_copy.CLAIM_LEASE` belongs to a process that died.
+    claimed_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.CharField(max_length=MAX_ERROR, blank=True)
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    sent_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = 'Copia de comprobante por correo'
+        verbose_name_plural = 'Copias de comprobantes por correo'
+        ordering = ['-pk']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['document'], condition=models.Q(kind='copy'),
+                name='fiscal_mail_one_automatic_copy_per_document',
+            ),
+            models.UniqueConstraint(
+                fields=['void_communication'], condition=models.Q(kind='copy'),
+                name='fiscal_mail_one_automatic_copy_per_void',
+            ),
+            models.CheckConstraint(
+                condition=(models.Q(document__isnull=False, void_communication__isnull=True)
+                           | models.Q(document__isnull=True, void_communication__isnull=False)),
+                name='fiscal_mail_one_target',
+            ),
+        ]
+        indexes = [models.Index(fields=['company', 'status'])]
+
+    def __str__(self) -> str:
+        return f'{self.kind}:{self.document_id or "RA" + str(self.void_communication_id)}:{self.status}'
 
 
 # ---------------------------------------------------------------------------
