@@ -195,6 +195,8 @@ REST_FRAMEWORK = {
         'admin_pos_sale': '60/min',
         'admin_sales_quotes': '300/min',
         'admin_sales_quote_write': '60/min',
+        # TRADE-IN V2 · PR B. The live preview of an assessment, asked after each answer (with a short wait).
+        'admin_trade_in_preview': '120/min',
         'admin_sales_analytics': '120/min',
         # AUTH-B. The warning asks how long is left; «Continuar sesión» is a person.
         'session_status': '120/min',

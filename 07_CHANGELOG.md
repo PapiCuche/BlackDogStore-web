@@ -3,6 +3,23 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-05 — FISCAL-SUMMARY-AUTO: resumen diario programado (rama, sin fusionar)
+
+**Fiscal**
+- Nuevo comando `fiscal_daily_summary_auto`, pensado para las 23:30 de Lima.
+  - Consulta lo que espera en SUNAT e informa cada fecha dentro del plazo, la más antigua primero.
+  - Opción `--sign-generated`.
+  - Avisa de lo vencido, lo incierto y lo rechazado; no lo envía.
+  - Confirmación por empresa con `FISCAL_SUMMARY_AUTO_ACK`.
+  - Línea final `SUMMARY_AUTO_DONE`.
+- `fiscal_daily_summary` y la pasada programada comparten un candado de PostgreSQL por empresa: si está ocupado, código 75.
+- `sign_fiscal_document(queue_print=False)`: firma sin encolar el ticket automático. El panel sigue igual.
+- `ops_status`: nueva línea «resumen diario».
+
+**Ops**
+- `deploy/crontab.example`: la línea de la pasada y su aviso, comentadas. Requieren «GO alta programador resumen diario prod-02».
+- Runbook §7.
+
 ## 2026-12-05 — SUNAT producción: primera factura aceptada; estabilización fiscal (#494, #496–#502)
 
 **Ops**
@@ -56,6 +73,28 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
 - «GO correlativo notas de venta NV-300 prod-02»: contador NV 14 → 300.
 - Series de PRODUCCIÓN F001=60, B001=193, FC01=1, FD01=1 creadas desde la sesión MASTER del propietario.
 - Kit SUNAT: regla de minuto tranquilo corregida; prueba de aislamiento acepta el `sshd` sólo con claves.
+## 2026-12-05 — Parte de pago v2 · PR B: vista previa, etapa y clave de idempotencia (backend, sin migración)
+
+**Backend**
+- `POST /api/admin/trade-in/assessments/<id>/preview/` (`trade_in_assessment.preview`): lo que «calcular» congelaría
+  ahora, sin escribir nada (ni filas, ni auditoría, ni candados). Admite respuestas parciales y tentativas, dice las
+  preguntas que faltan, el cliente que falta, los bloqueos (`blocking`) y lo pendiente de verificar (`pending`). Con
+  todo respondido su `calculation` es exactamente la del cálculo. NO APTA sin valor (nulo). Misma capacidad
+  (`sales.tradein.value`), alcance y estados que calcular; límite propio `admin_trade_in_preview` (120/min).
+- `stage`, `stage_label`, `stage_detail` (las ocho etapas del propietario, derivadas en `trade_in_stage.py`) en las
+  respuestas de evaluaciones y cotizaciones de recepción; `progress` (`answered`/`total`) en las de detalle.
+- `Idempotency-Key` opcional en `POST /api/admin/trade-in/checks/`: la misma petición con la misma clave (misma
+  persona, 24 h) responde la comprobación original (200, `replayed`); otra petición con esa clave, 409
+  `idempotency_conflict`. Sólo el resumen con clave de la llave queda en la auditoría. Sin clave, igual que antes.
+- Respuestas distintas de las guardadas: `unsaved_changes: true` y `provisional: true` aunque estén completas
+  («calcular» sólo lee lo guardado). La lista de cotizaciones da la etapa de las revisiones reemplazadas sin una
+  consulta por fila (anotaciones de la revisión vigente).
+- Etapas: una evaluación calculada con el equipo **pendiente de verificación** es «PENDIENTE DE INSPECCIÓN», no
+  «VALORADO» (se aparta de la primera tabla del ADR §3.8; decidido en la revisión de #503: no se cotiza hasta
+  verificarlo).
+- Las preguntas de una evaluación dicen el tipo cerrado de su grupo (`group_kind`): el asistente de 10 pasos las
+  coloca por tipo, nunca por el nombre que la empresa dio al grupo.
+- Pruebas: `test_trade_in_preview` (30), `test_trade_in_check_idempotency` (13). Sin migraciones, sin frontend.
 
 ## 2026-12-04 — SUNAT: series, orden de G6, pausa y primera emisión (docs) · #491
 

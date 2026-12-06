@@ -90,6 +90,13 @@ CLEAR_RESULTS = frozenset({TradeInIdentityRecord.RESULT_NO_REPORT, TradeInIdenti
 #: A unit in one of these is no longer a device the company holds: matching it is informative, never a duplicate.
 GONE_STATUSES = (StockUnit.Status.SOLD, StockUnit.Status.WRITTEN_OFF)
 
+#: How long an `Idempotency-Key` of `POST checks/` names the check it created (docs/adr-trade-in-v2-cotizador.md §5.1).
+IDEMPOTENCY_WINDOW = timedelta(hours=24)
+#: A key is printable ASCII without spaces, at most 100 characters. Never trimmed, cut or repaired.
+_IDEMPOTENCY_KEY = re.compile(r'^[A-Za-z0-9._:-]{1,100}$')
+#: The audit action whose metadata carries a key's digest (no new table: no migration).
+CHECK_CREATED = 'trade_in_device_check_created'
+
 _EXTRA_CODE = re.compile(r'^[a-z0-9][a-z0-9_]{1,40}$')
 MAX_EXTRA = 20
 MAX_TEXT = 300
@@ -366,9 +373,66 @@ def _lock_identifiers(company_id: int, digests: list[str]) -> None:
             cursor.execute('SELECT pg_advisory_xact_lock(%s)', [key])
 
 
-def create_check(*, actor, company, data, request=None) -> TradeInDeviceCheck:
-    """Register a device offered at a branch: its identifiers as digests, the server's findings, the blockers due."""
+def clean_idempotency_key(raw) -> str:
+    """'' when there is none; the key as sent when it is well formed; a 400 otherwise (never repaired)."""
+    if raw is None or raw == '':
+        return ''
+    text = str(raw)
+    if not _IDEMPOTENCY_KEY.match(text):
+        raise TariffError('La clave de idempotencia admite letras, números y . _ : - (hasta 100, sin espacios).',
+                          field='idempotency_key')
+    return text
+
+
+def _key_digest(company_id: int, actor, key: str) -> str:
+    # Per person and per company: the same words typed by two people are two keys. Keyed, so the audit never holds
+    # the key itself.
+    return digest(company_id, f'idempotency-key|{getattr(actor, "pk", "")}|{key}')
+
+
+def _lock_key(company_id: int, key_digest: str) -> None:
+    """Two submissions with one key take turns until the first one's transaction ends (PostgreSQL)."""
+    from django.db import connection
+
+    if connection.vendor != 'postgresql':
+        return
+    lock = int.from_bytes(hashlib.sha256(f'trade-in-check-key|{company_id}|{key_digest}'.encode()).digest()[:8],
+                          'big', signed=True)
+    with connection.cursor() as cursor:
+        cursor.execute('SELECT pg_advisory_xact_lock(%s)', [lock])
+
+
+def _replayed(company, actor, key_digest, wanted: dict):
+    """The check this person created with this key inside the window, if it is THIS request; a 409 if the key was
+    spent on another one; None if the key is new. «This request» = the check it would create is that one."""
+    row = (AdminAuditLog.objects
+           .filter(company=company, actor=actor if getattr(actor, 'is_authenticated', False) else None,
+                   action=CHECK_CREATED, metadata__idempotency_key=key_digest,
+                   created_at__gte=timezone.now() - IDEMPOTENCY_WINDOW)
+           .order_by('-pk').first())
+    if row is None:
+        return None
+    original = TradeInDeviceCheck.objects.filter(company=company, pk=(row.metadata or {}).get('check_id')).first()
+    if original is None:
+        return None
+    if any(getattr(original, field) != value for field, value in wanted.items()):
+        raise TariffConflict('Esa clave ya se usó para registrar otro equipo: usa una clave nueva.',
+                             code='idempotency_conflict', field='idempotency_key')
+    original.replayed = True
+    return original
+
+
+def create_check(*, actor, company, data, request=None, idempotency_key=None) -> TradeInDeviceCheck:
+    """
+    Register a device offered at a branch: its identifiers as digests, the server's findings, the blockers due.
+
+    `idempotency_key` (optional): a retry of the SAME request with the same key, by the same person, within
+    `IDEMPOTENCY_WINDOW`, answers the check it created (marked `replayed`); the key on a different request is a 409.
+    Only the key's keyed digest is kept, in the creation's audit. Without a key nothing changes: a second identical
+    request opens a second check, which the server marks as a duplicate of the open first one (NOT ELIGIBLE).
+    """
     _require(actor, company, CAP_VALUE, 'No tienes permiso para comprobar equipos usados.')
+    key = clean_idempotency_key(idempotency_key)
     branch = _branch(actor, company, data.get('branch'))
     has_imei = data.get('has_imei', True)
     if has_imei is None:
@@ -396,6 +460,14 @@ def create_check(*, actor, company, data, request=None) -> TradeInDeviceCheck:
     # are one device, for the duplicates and for the notes. The stock lookup keeps `clean_serial`'s form.
     serial_digest = digest(company.pk, identity_form(serial)) if serial else ''
     with transaction.atomic():
+        key_digest = _key_digest(company.pk, actor, key) if key else ''
+        if key:
+            _lock_key(company.pk, key_digest)
+            original = _replayed(company, actor, key_digest, {
+                'branch_id': branch.pk, 'has_imei': has_imei, 'imei_digest': imei_digest,
+                'imei2_digest': imei2_digest, 'serial_digest': serial_digest, 'description': description})
+            if original is not None:
+                return original
         imei_digests = [d for d in (imei_digest, imei2_digest) if d]
         _lock_identifiers(company.pk, imei_digests + ([serial_digest] if serial_digest else []))
         from django.db.models import Q
@@ -419,9 +491,10 @@ def create_check(*, actor, company, data, request=None) -> TradeInDeviceCheck:
             duplicate_of=duplicate, known_to_company=known,
             required_blockers=required_blockers(tariff.policy_of(company)),
             created_by=actor if getattr(actor, 'is_authenticated', False) else None)
-        _audit(actor=actor, company=company, action='trade_in_device_check_created', check=check, request=request,
+        _audit(actor=actor, company=company, action=CHECK_CREATED, check=check, request=request,
                has_imei=has_imei, has_imei2=bool(imei2), has_serial=bool(serial),
-               imei_valid=imei_valid and imei2_valid, duplicate=duplicate, known_to_company=known)
+               imei_valid=imei_valid and imei2_valid, duplicate=duplicate, known_to_company=known,
+               **({'idempotency_key': key_digest} if key else {}))
     return check
 
 

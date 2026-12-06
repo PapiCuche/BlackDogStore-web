@@ -21,11 +21,13 @@ puedan informarse en un resumen nuevo.
 from __future__ import annotations
 
 import hashlib
+import logging
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.utils import timezone
 from lxml import etree
 
@@ -285,6 +287,46 @@ def sign_daily_summary(summary: FiscalDailySummary, *, key_pem: bytes,
     summary.save(update_fields=[
         'signed_xml', 'signed_xml_sha256', 'status', 'updated_at'])
     return summary
+
+
+#: FISCAL-SUMMARY-AUTO. First half of the PostgreSQL advisory lock that keeps ONE summary run per company at a
+#: time — the scheduled one (`fiscal_daily_summary_auto`) and the operator's (`fiscal_daily_summary --apply`/
+#: `--status`). The second half is the company's pk. «RCSD» in ASCII, inside a signed int4.
+SUMMARY_RUN_LOCK_CLASS = 0x52435344
+
+logger = logging.getLogger(__name__)
+
+
+class FiscalSummaryRunBusy(FiscalError):
+    """Another summary run (scheduled or manual) holds this company's lock. Nothing was done."""
+
+
+@contextmanager
+def summary_run_lock(company):
+    """
+    One summary run per company at a time, across processes: a SESSION advisory lock (it outlives the short
+    transactions the services open and close inside the run). Busy → `FiscalSummaryRunBusy`, at once, without
+    waiting. Released on the way out, whatever happened. Without PostgreSQL (the SQLite copy of the E2E pass)
+    there is nothing to lock against and it does not lock.
+    """
+    if connection.vendor != 'postgresql':
+        yield
+        return
+    with connection.cursor() as cursor:
+        cursor.execute('SELECT pg_try_advisory_lock(%s, %s)', [SUMMARY_RUN_LOCK_CLASS, company.pk])
+        acquired = cursor.fetchone()[0]
+    if not acquired:
+        raise FiscalSummaryRunBusy(
+            f'Otra pasada del resumen diario de {company.slug} está en curso (programada o manual): ocupado. '
+            f'No se hizo nada; repita cuando termine.')
+    try:
+        yield
+    finally:
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute('SELECT pg_advisory_unlock(%s, %s)', [SUMMARY_RUN_LOCK_CLASS, company.pk])
+        except Exception:  # noqa: BLE001 — closing the session releases it anyway
+            logger.warning('No se pudo soltar el candado del resumen diario de la empresa %s.', company.pk)
 
 
 class FiscalSummaryInProgress(FiscalError):
