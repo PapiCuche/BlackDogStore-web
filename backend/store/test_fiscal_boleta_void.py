@@ -437,12 +437,11 @@ class GenericSendGateTest(_Boletas):
 class WithdrawAndPrepareTest(_Boletas):
     """Review of #514 (MEDIUM): a withdrawn request never gets a baja line, and a line belongs to one request."""
 
-    def test_a_live_void_line_of_another_request_refuses_a_second_one(self):
+    def test_a_live_void_line_refuses_a_second_one(self):
         req, summary = self.owned_void()
         with self.assertRaises(FiscalError):
             create_void_summary(req.document, key_pem=KEY, cert_pem=CERT)
-        self.assertEqual(create_void_summary(req.document, key_pem=KEY, cert_pem=CERT, owner=req).pk,
-                         req.summary_line_id)
+        self.assertEqual(FiscalDailySummaryDocument.objects.filter(condition_code='3').count(), 1)
 
     def test_prepare_after_a_withdrawal_builds_nothing(self):
         from store import fiscal_annulment_services as engine
@@ -615,3 +614,40 @@ class ReviewConcurrencyTest(TransactionTestCase):
         finally:
             release.set()
             runner.join(10)
+
+
+class ReReviewFollowUpTest(_Boletas):
+    """Re-review of #514: the summary list reads each summary's kind without one query per row; the deadline uses
+    the void's constant; `create_void_summary` has no owner branch left."""
+
+    def test_the_summary_list_asks_a_fixed_number_of_queries(self):
+        from django.test.utils import CaptureQueriesContext
+        self.owned_void()
+        client = APIClient()
+        client.force_authenticate(user=self.issuer)
+
+        def count():
+            with CaptureQueriesContext(connection) as ctx:
+                res = client.get('/api/admin/fiscal-summaries/')
+            self.assertEqual(res.status_code, 200, res.content)
+            return len(ctx.captured_queries), res.json()
+
+        few, rows = count()
+        self.assertEqual(sorted(row['is_void_summary'] for row in rows), [False, True])
+        for n in range(3):
+            self.informed(day=self.today - timedelta(days=n + 1))
+        many, rows = count()
+        self.assertEqual(len(rows), 5)
+        self.assertEqual(many, few)
+
+    def test_the_deadline_uses_the_void_constant(self):
+        from store import fiscal_summary_services as services
+        boleta = self.informed()
+        issued = timezone.localtime(boleta.issued_at, timezone.get_default_timezone()).date()
+        with mock.patch('store.fiscal_void_services.VOID_PLAZO_DAYS', 3):
+            self.assertEqual(services.boleta_void_deadline(boleta), issued + timedelta(days=3))
+
+    def test_create_void_summary_takes_no_owner(self):
+        import inspect
+        from store import fiscal_summary_services as services
+        self.assertNotIn('owner', inspect.signature(services.create_void_summary).parameters)

@@ -605,8 +605,7 @@ def _prepare_summary_void(req, credentials, *, actor, request) -> None:
                 return
             line = create_void_summary(
                 FiscalDocument.objects.get(pk=req.document_id), key_pem=credentials['key_pem'],
-                cert_pem=credentials['cert_pem'], credentials_environment=credentials.get('environment'),
-                owner=current)
+                cert_pem=credentials['cert_pem'], credentials_environment=credentials.get('environment'))
             FiscalAnnulmentRequest.objects.filter(pk=req.pk).update(summary_line=line)
             _audit(req, 'fiscal_annulment_summary_void_created', actor=actor, request=request,
                    summary=line.summary.identifier)

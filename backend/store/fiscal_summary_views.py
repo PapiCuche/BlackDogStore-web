@@ -52,6 +52,17 @@ def _summary_issuer(summary: FiscalDailySummary) -> str:
         return ''
 
 
+def _listed(queryset):
+    """The summaries with what `summary_payload` reads from their lines, in the same query."""
+    from django.db.models import Count, Exists, OuterRef
+
+    from .models import FiscalDailySummaryDocument
+
+    return queryset.annotate(
+        line_count=Count('lines'),
+        void_lines=Exists(FiscalDailySummaryDocument.objects.filter(summary=OuterRef('pk'), condition_code='3')))
+
+
 def summary_payload(summary: FiscalDailySummary) -> dict:
     """
     Los metadatos del resumen. Sin el XML, sin el CDR, sin secretos.
@@ -71,7 +82,9 @@ def summary_payload(summary: FiscalDailySummary) -> dict:
     submission_in_progress = claim == CLAIM_IN_PROGRESS
     submission_interrupted = claim == CLAIM_INTERRUPTED
     # FISCAL-ANNUL-01 PR-5: a boleta's baja (condition 3) is sent by its annulment request, never from here.
-    void_summary = is_void_summary(summary)
+    # The list annotates both (`_listed`): one query for every row, not one per row (re-review of #514).
+    void_summary = summary.void_lines if hasattr(summary, 'void_lines') else is_void_summary(summary)
+    line_count = summary.line_count if hasattr(summary, 'line_count') else summary.lines.count()
     can_submit = summary.status in (
         FiscalSummaryStatus.SIGNED, FiscalSummaryStatus.SUBMISSION_ERROR) and not claim and not void_summary
     can_poll = bool(summary.ticket) and summary.status == FiscalSummaryStatus.SUBMITTED
@@ -86,7 +99,7 @@ def summary_payload(summary: FiscalDailySummary) -> dict:
         'status': summary.status,
         'status_label': summary.get_status_display(),
         'ticket': summary.ticket,
-        'lines': summary.lines.count(),
+        'lines': line_count,
         'is_void_summary': void_summary,
         'response_code': summary.sunat_response_code,
         'response_message': summary.sunat_response_message,
@@ -134,7 +147,7 @@ class AdminFiscalSummaryListView(APIView):
         if error:
             return error
         summaries = (
-            FiscalDailySummary.objects.filter(company=company).defer(*EVIDENCE_BLOBS)
+            _listed(FiscalDailySummary.objects.filter(company=company)).defer(*EVIDENCE_BLOBS)
             .order_by('-reference_date', '-correlativo')[:200]
         )
         return Response([summary_payload(s) for s in summaries])

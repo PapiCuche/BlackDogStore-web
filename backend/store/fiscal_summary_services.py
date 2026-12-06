@@ -230,11 +230,13 @@ def boleta_void_deadline(document):
     summary informed it. RS 097-2012 art. 14.2 counts from the day after the summary's CDR (from 01-01-2027, from the
     generation), never before the issue: the issue date is the stricter clock, the one SUNAT's validation 2957 uses.
     """
+    from . import fiscal_void_services
+
     informed = informing_line(document)
     if informed is None or not informed.summary.is_accepted:
         return None
     issued = timezone.localtime(document.issued_at, timezone.get_default_timezone()).date()
-    return issued + timedelta(days=7)
+    return issued + timedelta(days=fiscal_void_services.VOID_PLAZO_DAYS)
 
 
 class FiscalVoidSummaryBlocked(FiscalError):
@@ -284,16 +286,15 @@ def void_summary_blocked_reason(summary, *, today=None):
 
 
 def create_void_summary(document, *, key_pem: bytes, cert_pem: bytes, credentials_environment: str | None = None,
-                        issue_date: date | None = None, owner=None) -> FiscalDailySummaryDocument:
+                        issue_date: date | None = None) -> FiscalDailySummaryDocument:
     """
     The boleta's baja: a summary of its own with ONE line, condition 3 («anulado»), of the boleta's issue date
     (RS 097-2012 art. 14.2: «un resumen diario correspondiente al día de emisión»), generated AND signed as one act —
     the same builder, signature and correlativo reservation as any summary. Returns the line.
 
     Under the boleta's row lock: the boleta must be INFORMED by a live condition-1 line in an ACCEPTED summary, and
-    have no live void line (the partial unique index backs that). A live void line of THIS request (`owner`) is
-    returned as is; one of any other request — or of none — refuses (review of #514): never two bajas, never one a
-    request does not own. Its own summary, never mixed with the day's
+    have no live void line (the partial unique index backs that): a live one refuses, whoever made it (review of
+    #514) — the engine only calls this for a request that has no line yet. Its own summary, never mixed with the day's
     condition-1 lines: a rejection of one never frees the other. Sending is `submit_daily_summary`, polling
     `poll_daily_summary`; the caller (the annulment engine) re-checks the void's conditions before each.
     """
@@ -310,8 +311,6 @@ def create_void_summary(document, *, key_pem: bytes, cert_pem: bytes, credential
                 f'todavía (primero se informa).')
         existing = void_line(boleta)
         if existing is not None:
-            if owner is not None and existing.annulment_requests.filter(pk=owner.pk).exists():
-                return existing
             raise FiscalError(
                 f'{boleta.document_id} ya tiene una baja en curso ({existing.summary.identifier}): no se arma otra.')
         reference_date = timezone.localtime(boleta.issued_at, timezone.get_default_timezone()).date()
