@@ -81,6 +81,7 @@ class PreviewEqualsCalculationTest(PreviewBase):
         created = self.answered(answers, **over)
         seen = self.preview(created['id'], data)
         self.assertEqual((seen['complete'], seen['provisional'], seen['unanswered']), (True, False, []))
+        self.assertFalse(seen['unsaved_changes'])
         done = self.post(f'assessments/{created["id"]}/calculate/', data or {}, expect=200)
         self.assertEqual(seen['calculation'], done['calculation'])
         for key in SAME:
@@ -162,6 +163,8 @@ class PreviewEqualsCalculationTest(PreviewBase):
         created = self.answered({'pantalla': 'works', 'bateria': '90'})
         seen = self.preview(created['id'], {'answers': {'bateria': '70'}})
         self.assertEqual((seen['computed_value'], seen['complete']), ('950.00', True))
+        # Complete, but not what is saved: still provisional, and said so.
+        self.assertEqual((seen['unsaved_changes'], seen['provisional']), (True, True))
         # And the same answers, saved and calculated, give the same thing.
         self.post(f'assessments/{created["id"]}/answers/', {'answers': {'bateria': '70'}}, method='put', expect=200)
         done = self.post(f'assessments/{created["id"]}/calculate/', {}, expect=200)
@@ -183,6 +186,23 @@ class PartialPreviewTest(PreviewBase):
         self.assertEqual((half['unanswered'], half['computed_value'], half['eligibility']),
                          (['bateria'], '900.00', 'eligible_with_deductions'))
         self.assertEqual([line['factor'] for line in half['calculation']['lines']], ['pantalla'])
+
+    def test_body_answers_equal_to_the_stored_ones_are_not_unsaved_changes(self):
+        created = self.answered({'pantalla': 'detail', 'bateria': '75'})
+        for body in ({}, {'answers': {'bateria': '75'}}, {'answers': {'pantalla': 'detail', 'bateria': 75}}):
+            with self.subTest(body=body):
+                seen = self.preview(created['id'], body)
+                self.assertEqual((seen['unsaved_changes'], seen['provisional'], seen['complete']),
+                                 (False, False, True))
+
+    def test_any_difference_from_what_is_saved_is_an_unsaved_change(self):
+        created = self.answered({'pantalla': 'detail', 'bateria': '75'})
+        # «75.0» is stored as written: saving it would change the answer's text, so it is a change too.
+        for body in ({'answers': {'pantalla': 'works'}}, {'answers': {'bateria': ''}},
+                     {'answers': {'bateria': '75.0'}}):
+            with self.subTest(body=body):
+                seen = self.preview(created['id'], body)
+                self.assertEqual((seen['unsaved_changes'], seen['provisional']), (True, True))
 
     def test_an_empty_answer_in_the_body_takes_a_stored_one_out_of_the_preview(self):
         created = self.answered({'pantalla': 'detail', 'bateria': '75'})
@@ -247,6 +267,16 @@ class BlockedPreviewTest(PreviewBase):
 # ---------------------------------------------------------------------------------------------------------------
 # Nothing is written
 # ---------------------------------------------------------------------------------------------------------------
+
+class QuestionKindTest(PreviewBase):
+    def test_each_question_names_its_groups_closed_kind(self):
+        """The guided assessment puts each question in its step by the group's KIND (closed vocabulary), never by the
+        company's words for the group."""
+        created = self.opened()
+        rows = self.api(self.valuer).get(f'{URL}assessments/{created["id"]}/questions/').json()['results']
+        self.assertEqual({row['code']: (row['group'], row['group_kind']) for row in rows},
+                         {'pantalla': ('Estética', 'cosmetic'), 'bateria': ('Batería', 'battery')})
+
 
 class PreviewWritesNothingTest(PreviewBase):
     def test_the_service_issues_no_write_and_takes_no_lock(self):
@@ -433,3 +463,36 @@ class StageInPayloadsTest(PreviewBase):
         self.assertEqual((body['stage'], body['stage_label'], body['stage_detail']),
                          ('rejected', 'RECHAZADO', 'No aceptada por el cliente'))
         self.assertEqual(self.listed(done['id'])['stage'], 'rejected')
+
+
+class QuoteListQueriesTest(PreviewBase):
+    """The list says each row's stage without a query per row, superseded revisions included."""
+
+    def revised_quotes(self, revisions):
+        done = self.calculated()
+        quote = quotes.generate(actor=self.valuer, company=self.company,
+                                assessment=TradeInAssessment.objects.get(pk=done['id']))
+        for _ in range(revisions):
+            quote = quotes.revise(actor=self.valuer, company=self.company, quote=TradeInQuote.objects.get(pk=quote.pk))
+        return quote
+
+    def count_list(self):
+        from django.test.utils import CaptureQueriesContext
+
+        api = self.api(self.valuer)
+        with CaptureQueriesContext(connection) as captured:
+            res = api.get(f'{URL}quotes/', {'status': 'all'})
+        self.assertEqual(res.status_code, 200)
+        return len(captured.captured_queries), res.json()['results']
+
+    def test_superseded_rows_cost_no_extra_query(self):
+        self.revised_quotes(1)
+        few, rows = self.count_list()
+        self.revised_quotes(3)
+        self.revised_quotes(2)
+        many, rows = self.count_list()
+        self.assertEqual(len(rows), 2 + 4 + 3)
+        self.assertEqual(many, few)
+        superseded = [row for row in rows if row['status'] == 'superseded']
+        self.assertEqual(len(superseded), 6)
+        self.assertTrue(all(row['stage'] == 'approved' and row['stage_detail'] == 'Sin emitir' for row in superseded))

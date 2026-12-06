@@ -43,14 +43,17 @@ def _public_url(q):
 def quote_stage(q) -> dict:
     """The owner's stage of the device this revision quotes (docs/adr-trade-in-v2-cotizador.md §3.8). A superseded
     revision reads its number's current one: «reemplazada» is never a stage."""
-    current = q
-    if q.status == TradeInQuote.STATUS_SUPERSEDED:
+    if q.status != TradeInQuote.STATUS_SUPERSEDED:
+        current = (q.status, q.valid_until, q.eligibility)
+    elif hasattr(q, 'current_status'):          # the list's annotations (`_quotes`): no query per row
+        current = (q.current_status, q.current_valid_until, q.current_eligibility)
+    else:
         current = (TradeInQuote.objects.filter(company_id=q.company_id, number=q.number)
-                   .exclude(status=TradeInQuote.STATUS_SUPERSEDED).order_by('-revision').first()) or q
-    return stages.payload(stages.stage_of(
-        assessment_status=q.assessment.status, eligibility=current.eligibility,
-        quote_status=None if current.status == TradeInQuote.STATUS_SUPERSEDED else current.status,
-        quote_valid_until=current.valid_until))
+                   .exclude(status=TradeInQuote.STATUS_SUPERSEDED).order_by('-revision')
+                   .values_list('status', 'valid_until', 'eligibility').first()) or (None, None, q.eligibility)
+    status, valid_until, verdict = current
+    return stages.payload(stages.stage_of(assessment_status=q.assessment.status, eligibility=verdict,
+                                          quote_status=status, quote_valid_until=valid_until))
 
 
 def quote_payload(user, company, q, *, full=True) -> dict:
@@ -122,9 +125,17 @@ class _Base(APIView):
 
 
 def _quotes(user, company):
+    from django.db.models import OuterRef, Subquery
+
+    current = (TradeInQuote.objects.filter(company=OuterRef('company'), number=OuterRef('number'))
+               .exclude(status=TradeInQuote.STATUS_SUPERSEDED).order_by('-revision'))
     return (TradeInQuote.objects.filter(company=company, branch__in=visible_branches(user, company))
             .select_related('branch', 'assessment__device_check', 'approved_by', 'issued_by', 'decided_by',
-                            'created_by'))
+                            'created_by')
+            # The number's current revision, for a superseded row's stage (`quote_stage`) without a query per row.
+            .annotate(current_status=Subquery(current.values('status')[:1]),
+                      current_valid_until=Subquery(current.values('valid_until')[:1]),
+                      current_eligibility=Subquery(current.values('eligibility')[:1])))
 
 
 class AdminTradeInQuoteListView(_Base):

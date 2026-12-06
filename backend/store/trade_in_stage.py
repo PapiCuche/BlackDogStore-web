@@ -15,6 +15,9 @@ Precedence (first match wins):
   4. calculated: needs an approver → PENDIENTE DE APROBACIÓN; the device is still to be verified → PENDIENTE DE
      INSPECCIÓN; otherwise → VALORADO
   5. draft with at least one answer → PENDIENTE DE INSPECCIÓN; with none → BORRADOR
+
+Departure from the ADR's first table (§3.8, decided in the review of PR #503): a calculated assessment whose device is
+still PENDING VERIFICATION is «PENDIENTE DE INSPECCIÓN», not «VALORADO» — it cannot be quoted until it is verified.
 """
 from __future__ import annotations
 

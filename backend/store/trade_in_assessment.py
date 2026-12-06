@@ -346,7 +346,10 @@ def questions(company, assessment, version=None) -> list[dict]:
         if not valuation.applies(factor, device):
             continue
         out.append({'code': code, 'label': factor.label, 'input': factor.input, 'options': list(factor.options),
-                    'group': snap['groups'][meta['group']]['name'], 'requires_photo': meta.get('requires_photo', False),
+                    'group': snap['groups'][meta['group']]['name'],
+                    # The group's closed kind (battery, cosmetic…): the guided assessment places a question by it.
+                    'group_kind': snap['groups'][meta['group']].get('kind', ''),
+                    'requires_photo': meta.get('requires_photo', False),
                     'sort_order': meta.get('sort_order', 0)})
     return sorted(out, key=lambda q: (q['sort_order'], q['label']))
 
@@ -601,6 +604,8 @@ def preview(*, actor, company, assessment, data=None) -> dict:
     capability, same reach, same editable states, same `compute`. It takes no lock and writes no row, no audit, no
     answer, no state: the answers it is sent are tentative. With some questions (or the customer) still missing it
     counts what is there and says what is not; with nothing missing its `calculation` is exactly the calculation.
+    Answers that differ from the saved ones (`unsaved_changes`) keep it provisional even when complete: «calcular»
+    reads only saved answers.
     """
     _require(actor, company, CAP_VALUE, 'No tienes permiso para valorizar equipos usados.')
     data = data or {}
@@ -611,18 +616,22 @@ def preview(*, actor, company, assessment, data=None) -> dict:
     check = assessment.device_check
     if check.status != TradeInDeviceCheck.STATUS_OPEN:
         raise TariffStateError('La comprobación del equipo está cerrada.', code='check_closed')
+    stored = stored_answers(assessment)
     given = _tentative_answers(company, assessment, data.get('answers'))
+    # As `set_answers` would store them: any difference means the preview is not what «calcular» would see now.
+    unsaved = given != stored
     done = compute(actor=actor, company=company, assessment=assessment, check=check, data=data,
                    today=tariff.company_today(company), answers=given, partial=True)
     blocking, pending = _reasons(done, check)
     complete = not done['unanswered'] and not done['customer_missing']
+    provisional = not complete or unsaved
 
     def money(value):
         return None if value is None else str(value)
 
     return {
         'assessment': assessment.pk,
-        'complete': complete, 'provisional': not complete,
+        'complete': complete, 'provisional': provisional, 'unsaved_changes': unsaved,
         'unanswered': done['unanswered'], 'customer_missing': done['customer_missing'],
         'blocking': blocking, 'pending': pending,
         'eligibility': done['eligibility'], 'eligibility_label': LABELS.get(done['eligibility'], ''),
