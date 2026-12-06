@@ -25,6 +25,7 @@ import {
 } from "../../lib/trade-in-api";
 import { FilterBar, internalButtonClass, internalPrimaryButtonClass } from "../internal-ui";
 import { TariffEntryPanel } from "./TariffEntryPanel";
+import { TariffBulkPanel } from "./TariffBulkPanel";
 import { TariffImportPanel } from "./TariffImportPanel";
 import { TariffTermsFields, emptyTerms } from "./TariffTermsFields";
 import { Badge, ErrorNotice, SuccessNotice, fieldClass, labelClass } from "./trade-in-ui";
@@ -102,7 +103,9 @@ export function TariffWorkspace() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
-  const [panel, setPanel] = useState<null | "new" | "import">(null);
+  const [panel, setPanel] = useState<null | "new" | "import" | "bulk">(null);
+  // Devices chosen for an operation in bulk (D1). Kept across pages; cleared after it is applied.
+  const [chosen, setChosen] = useState<Set<number>>(new Set());
   const [reload, setReload] = useState(0);
   const lastOpener = useRef<HTMLButtonElement | null>(null);
 
@@ -170,6 +173,17 @@ export function TariffWorkspace() {
             <input type="checkbox" checked={Boolean(filters.pending)} onChange={(event) => filter({ pending: event.target.checked })} />
             Sólo con cambios pendientes
           </label>
+          <label className={labelClass}>
+            Sin evaluaciones en
+            <select value={filters.unassessed_days ?? ""} onChange={(event) => filter({ unassessed_days: Number(event.target.value) || undefined })}
+              className={fieldClass}>
+              <option value="">Cualquier fecha</option>
+              <option value="30">30 días</option>
+              <option value="90">90 días</option>
+              <option value="180">180 días</option>
+              <option value="365">un año</option>
+            </select>
+          </label>
         </div>
       </FilterBar>
 
@@ -181,6 +195,10 @@ export function TariffWorkspace() {
           <button type="button" onClick={exportXlsx} className={internalButtonClass}>Exportar a Excel</button>
           {can.manage ? (
             <>
+              <button type="button" aria-expanded={panel === "bulk"} disabled={chosen.size === 0}
+                onClick={() => setPanel(panel === "bulk" ? null : "bulk")} className={internalButtonClass}>
+                {`Operaciones en bloque (${chosen.size})`}
+              </button>
               <button type="button" aria-expanded={panel === "import"} onClick={() => setPanel(panel === "import" ? null : "import")}
                 className={internalButtonClass}>Importar Excel</button>
               <button type="button" aria-expanded={panel === "new"} onClick={() => setPanel(panel === "new" ? null : "new")}
@@ -192,6 +210,10 @@ export function TariffWorkspace() {
 
       <SuccessNotice message={notice} />
       {panel === "import" && can.manage ? <TariffImportPanel onApplied={refresh} /> : null}
+      {panel === "bulk" && can.manage && chosen.size ? (
+        <TariffBulkPanel entries={[...chosen]} onClose={() => setPanel(null)}
+          onApplied={() => { setChosen(new Set()); refresh(); }} />
+      ) : null}
       {panel === "new" && can.manage ? (
         <NewEntryForm
           today={data?.today ?? ""}
@@ -220,6 +242,7 @@ export function TariffWorkspace() {
             <caption className="sr-only">Tarifario de parte de pago</caption>
             <thead className="border-b border-bd-border text-[11px] uppercase tracking-widest text-muted">
               <tr>
+                {can.manage ? <th scope="col" className="w-10 px-4 py-3"><span className="sr-only">Elegir</span></th> : null}
                 <th scope="col" className="px-4 py-3">Equipo</th>
                 <th scope="col" className="px-4 py-3 text-right">Valor base</th>
                 <th scope="col" className="px-4 py-3 text-right">Máximo</th>
@@ -231,6 +254,17 @@ export function TariffWorkspace() {
             <tbody>
               {data.results.map((row) => (
                 <tr key={row.id} className={`border-b border-bd-border/60 align-top last:border-0 ${selected === row.id ? "bg-foreground/[0.03]" : ""}`}>
+                  {can.manage ? (
+                    <td className="px-4 py-3">
+                      <input type="checkbox" className="h-5 w-5" checked={chosen.has(row.id)}
+                        aria-label={`Elegir ${row.brand} ${row.model_name} ${deviceName(row)}`}
+                        onChange={(event) => setChosen((current) => {
+                          const next = new Set(current);
+                          if (event.target.checked) next.add(row.id); else next.delete(row.id);
+                          return next;
+                        })} />
+                    </td>
+                  ) : null}
                   <td className="px-4 py-3">
                     <span className="block text-xs text-muted">{row.brand}</span>
                     <span className="font-semibold">{row.model_name}</span>

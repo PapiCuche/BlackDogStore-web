@@ -91,6 +91,9 @@ def assessment_payload(user, company, a, *, full=True) -> dict:
         'adjustment_reason': a.adjustment_reason,
         'answers': {ans.factor.code: ans.value for ans in a.answers.select_related('factor')},
         'calculation': a.calculation or None,
+        # NO APTO PARA RECEPCIÓN: each cause, with what can be done about it (owner's decision, 2026-12-05).
+        'blocking': (assessments.reasons_of(a.calculation, check)[0]
+                     if a.eligibility == assessments.NOT_ELIGIBLE and a.calculation else []),
         'calculated_by': _person(a.calculated_by), 'calculated_at': a.calculated_at,
         'approved_by': _person(a.approved_by), 'approved_at': a.approved_at, 'approval_note': a.approval_note,
         'created_by': _person(a.created_by), 'cancel_reason': a.cancel_reason,

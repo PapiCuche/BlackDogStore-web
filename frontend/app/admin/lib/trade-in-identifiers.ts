@@ -5,7 +5,7 @@
  * Puro: sin red ni almacenamiento. Lo que se valida aquí es una ayuda para quien escribe o escanea; el servidor
  * vuelve a leer cada identificador (`trade_in_eligibility.read_imei`, `device_identity.clean_serial`) y es quien
  * decide. Un IMEI de 15 dígitos cuyo dígito verificador no cuadra NO se corrige: es el hallazgo (`imei_invalid`,
- * NO ELEGIBLE), así que la pantalla lo avisa y pide confirmarlo en vez de impedirlo.
+ * NO APTO PARA RECEPCIÓN), así que la pantalla lo avisa y pide confirmarlo en vez de impedirlo.
  *
  * En pantalla, fuera del campo, sólo se ven los últimos 4 (`•••• 1234`), como los muestra el servidor.
  */
@@ -48,7 +48,7 @@ export const IMEI_PROBLEM_TEXT: Record<Exclude<ImeiProblem, "">, string> = {
   digits: "El IMEI sólo lleva números.",
   length: "El IMEI son 15 dígitos.",
   check_digit:
-    "El dígito verificador no cuadra. Revisa que esté bien escrito: si el equipo muestra este IMEI, el equipo queda NO ELEGIBLE.",
+    "El dígito verificador no cuadra. Revisa que esté bien escrito: si el equipo muestra este IMEI, el equipo queda NO APTO PARA RECEPCIÓN.",
 };
 
 /** The serial as the server keeps it: no spaces, upper case. */

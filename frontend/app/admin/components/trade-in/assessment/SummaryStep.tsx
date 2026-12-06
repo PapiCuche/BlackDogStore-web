@@ -6,7 +6,7 @@
  * Lo que el servidor congeló: valor base, deducciones aplicadas y las que no se cuentan dos veces (y por qué), topes
  * de grupo, valor calculado, ajuste manual con motivo (hacia arriba pide aprobación y nunca pasa del máximo del
  * tarifario) y la elegibilidad con su explicación. Si es parte de pago: el precio del equipo que compra y la
- * diferencia, que NO es un descuento. NO ELEGIBLE no muestra importes.
+ * diferencia, que NO es un descuento. NO APTO PARA RECEPCIÓN no muestra importes.
  */
 import { useEffect, useState } from "react";
 import { formatMoney } from "../../../lib/trade-in-api";
@@ -14,7 +14,9 @@ import {
   differenceText,
   eligibilityExplanation,
   explainError,
+  percentText,
   summaryOf,
+  versionsText,
   type Explained,
   type StepId,
 } from "../../../lib/trade-in-assessment-flow";
@@ -25,7 +27,7 @@ import { EligibilityBadge, ExplainedNotice, Fact } from "./assessment-ui";
 
 export function CalculationSummary({ assessment, questions, blockerLabels }: {
   assessment: Pick<Assessment, "eligibility" | "eligibility_label" | "calculation" | "computed_value" | "offered_value"
-    | "adjustment_reason" | "purpose" | "target_price" | "difference">;
+    | "adjustment_reason" | "purpose" | "target_price" | "difference"> & Partial<Pick<Assessment, "blocking">>;
   questions: Question[];
   blockerLabels?: Record<string, string>;
 }) {
@@ -41,6 +43,14 @@ export function CalculationSummary({ assessment, questions, blockerLabels }: {
       <div className="space-y-2">
         <EligibilityBadge eligibility={assessment.eligibility} label={assessment.eligibility_label} />
         <p className="text-sm text-foreground">{eligibilityExplanation(assessment, blockerLabels)}</p>
+        {notEligible && assessment.blocking?.length ? (
+          <ul aria-label="Qué se puede hacer" className="space-y-1 text-sm text-foreground">
+            {assessment.blocking.map((reason) => (
+              <li key={`${reason.source}-${reason.code}`}><span className="font-semibold">{reason.label}</span>{reason.action ? ` — ${reason.action}` : ""}</li>
+            ))}
+          </ul>
+        ) : null}
+        {versionsText(calculation) ? <p className="text-xs text-muted">{`Calculado con ${versionsText(calculation)}.`}</p> : null}
       </div>
       {notEligible ? null : (
         <>
@@ -56,7 +66,7 @@ export function CalculationSummary({ assessment, questions, blockerLabels }: {
                 {summary.applied.map((line) => (
                   <li key={line.factor} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
                     <span>{`${line.label}: ${line.outcome}`}{line.group ? <span className="text-xs text-muted">{` · ${line.group}`}</span> : null}</span>
-                    <span className="font-mono">{`− ${money(line.amount)}`}</span>
+                    <span className="font-mono">{`− ${money(line.amount)}${percentText(line.percent)}`}</span>
                   </li>
                 ))}
               </ul>
@@ -69,7 +79,7 @@ export function CalculationSummary({ assessment, questions, blockerLabels }: {
                 {summary.suppressed.map((line) => (
                   <li key={line.factor} className="space-y-0.5 px-3 py-2 text-sm">
                     <p className="flex flex-wrap justify-between gap-2"><span>{`${line.label}: ${line.outcome}`}</span>
-                      <span className="font-mono text-muted line-through">{money(line.amount)}</span></p>
+                      <span className="font-mono text-muted line-through">{`${money(line.amount)}${percentText(line.percent)}`}</span></p>
                     <p className="text-xs text-muted">{line.reason}</p>
                   </li>
                 ))}
@@ -92,6 +102,9 @@ export function CalculationSummary({ assessment, questions, blockerLabels }: {
           ) : null}
           <dl className="grid gap-4 sm:grid-cols-3">
             <Fact term="Valor ofrecido">{money(assessment.offered_value)}</Fact>
+            {calculation.totals.rounding_step ? (
+              <Fact term="Redondeo de la empresa">{`Hacia abajo, múltiplo de ${money(calculation.totals.rounding_step)}`}</Fact>
+            ) : null}
             <Fact term="Máximo autorizado del tarifario">{money(calculation.totals.maximum)}</Fact>
             {assessment.adjustment_reason ? <Fact term="Motivo del ajuste">{assessment.adjustment_reason}</Fact> : null}
           </dl>

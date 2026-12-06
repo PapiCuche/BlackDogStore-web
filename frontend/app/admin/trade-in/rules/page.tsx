@@ -21,7 +21,7 @@ export default function TradeInRulesPage() {
             <PageHeader
               eyebrow="Parte de pago"
               title="Reglas de valorización"
-              description="Qué se pregunta al evaluar un equipo y cuánto descuenta cada respuesta. Un bloqueo de seguridad nunca es un descuento: deja el equipo no elegible."
+              description="Qué se pregunta al evaluar un equipo y cuánto descuenta cada respuesta. Un bloqueo de seguridad nunca es un descuento: deja el equipo no apto para recepción."
             />
             <RulesWorkspace />
           </div>

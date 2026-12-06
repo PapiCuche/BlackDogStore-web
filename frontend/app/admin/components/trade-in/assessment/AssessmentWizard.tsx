@@ -9,7 +9,7 @@
  *     guardan en el servidor al cambiar de paso y antes de calcular (`PUT answers/`, el mismo de siempre).
  *   * Impacto inmediato: cada cambio pide al servidor, con una espera de ~400 ms, la vista previa del valor
  *     (`POST preview/`, que no escribe nada) con las respuestas aún sin guardar. «Provisional» mientras falte algo;
- *     NO APTA muestra los motivos y ningún importe. Aquí no se calcula ningún precio.
+ *     NO APTO PARA RECEPCIÓN muestra cada causa con lo que se puede hacer, y ningún importe. Aquí no se calcula ningún precio.
  *   * Cada botón sale de las `actions` del servidor; sin permiso de edición todo se ve y nada se cambia.
  *
  * `?assessment=<id>` retoma una evaluación en curso. Valorizar no es comprar: nada de esto recibe un equipo, paga,
@@ -508,7 +508,7 @@ export function AssessmentWizard() {
       <div className={showImpact ? "grid gap-4 lg:grid-cols-[minmax(0,1fr)_18rem] lg:items-start" : ""}>
         {showImpact ? (
           <div className="lg:sticky lg:top-4 lg:order-2">
-            <ImpactPanel preview={preview} busy={previewBusy} error={previewError} />
+            <ImpactPanel preview={preview} busy={previewBusy} error={previewError} questions={questions ?? []} />
           </div>
         ) : null}
         <section aria-labelledby={STEP_HEADING_ID} className="min-w-0 space-y-4 rounded-xl border border-bd-border bg-surface p-4 sm:p-6 lg:order-1">
@@ -557,6 +557,7 @@ export function AssessmentWizard() {
           ) : null}
           {current === "review" && assessment ? (
             <ReviewStep assessment={assessment} check={check} onCheck={onCheck} quote={quote} onAssessment={setAssessment} onExit={startOver}
+              questions={all}
               onQuote={(next) => { setQuote(next); fetchAssessment(assessment.id).then(setAssessment).catch(() => undefined); }}
               onGoTo={(next) => void goTo(next)} />
           ) : null}

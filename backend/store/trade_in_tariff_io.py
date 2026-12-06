@@ -329,16 +329,20 @@ def apply(*, actor, company, batch, request=None) -> dict:
                 f'El tarifario cambió desde la vista previa (filas {shown}). No se aplicó nada: sube el archivo otra '
                 'vez para revisarlo con los datos de ahora.', code=import_freshness.PREVIEW_STALE)
         created = proposed = approved = 0
+        # A bulk change or a duplicate proposes like a file does; its versions say where they came from.
+        source = {TradeInTariffImport.KIND_BULK: TradeInTariffVersion.SOURCE_BULK,
+                  TradeInTariffImport.KIND_COPY: TradeInTariffVersion.SOURCE_COPY}.get(
+            batch.kind, TradeInTariffVersion.SOURCE_IMPORT)
         for row in rows:
             data = {**row['identity'], **row['terms']}
             if row['action'] == ACTION_CREATE:
                 _, version = tariff.create_entry(actor=actor, company=company, data=data, request=request,
-                                                 source=TradeInTariffVersion.SOURCE_IMPORT, batch=batch)
+                                                 source=source, batch=batch)
                 created += 1
             elif row['action'] == ACTION_UPDATE:
                 entry = TradeInTariffEntry.objects.get(company=company, pk=row['entry'])
                 version = tariff.propose_version(actor=actor, company=company, entry=entry, data=data,
-                                                 request=request, source=TradeInTariffVersion.SOURCE_IMPORT,
+                                                 request=request, source=source,
                                                  batch=batch)
                 proposed += 1
             else:
@@ -355,6 +359,7 @@ def apply(*, actor, company, batch, request=None) -> dict:
 
         AdminAuditLog.log(actor=actor, action='trade_in_tariff_import_applied', target_type='trade_in_tariff_import',
                           target_id=batch.pk, metadata={'company_id': company.pk, 'import_id': batch.pk,
-                                                        'file_sha256': batch.file_sha256, **result},
+                                                        'kind': batch.kind, 'file_sha256': batch.file_sha256,
+                                                        **result},
                           request=request, company=company)
     return result

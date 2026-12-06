@@ -41,7 +41,7 @@ describe('identificadores', () => {
     expect(imeiProblem('12345')).toBe('length');
     expect(imeiProblem('35693803564300A')).toBe('digits');
     expect(imeiProblem(WRONG)).toBe('check_digit');
-    expect(IMEI_PROBLEM_TEXT.check_digit).toMatch(/NO ELEGIBLE/);
+    expect(IMEI_PROBLEM_TEXT.check_digit).toMatch(/NO APTO PARA RECEPCIÓN/);
   });
 
   it('el dígito verificador es el de Luhn', () => {
@@ -140,7 +140,7 @@ describe('resumen del cálculo', () => {
     ]);
   });
 
-  it('la elegibilidad se explica; NO ELEGIBLE nombra los bloqueos sin importes', () => {
+  it('la elegibilidad se explica; NO APTO PARA RECEPCIÓN nombra los bloqueos sin importes', () => {
     const text = eligibilityExplanation({
       eligibility: 'not_eligible', calculation: { security: { blocked: ['activation_lock'] }, flags: [] },
     } as never, { activation_lock: 'Bloqueo de activación' });
