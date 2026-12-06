@@ -517,6 +517,14 @@ def compute(*, actor, company, assessment, check, data, today, answers=None, par
         raise TariffError('Responde todas las preguntas antes de calcular.', code='unanswered',
                           extra={'questions': missing})
     ignored = sorted(set(given) - asked)
+    # F: the condition photos. The company's policy decides whether a calculation needs the required shots.
+    from . import trade_in_photos
+
+    photos_missing = (trade_in_photos.requirements(assessment)['missing']
+                      if tariff.policy_of(company).require_condition_photos else [])
+    if photos_missing and not partial:
+        raise TariffError('Faltan fotos del estado del equipo: tómalas en «Fotografías».', code='photos_missing',
+                          extra={'views': photos_missing})
     try:
         result = valuation.calculate(
             base=tariff_version.base_reception_value, maximum=tariff_version.max_reception_value,
@@ -567,6 +575,8 @@ def compute(*, actor, company, assessment, check, data, today, answers=None, par
         **result,
         'totals': totals,
         'negotiation': negotiation,
+        # F: the photos valued, by id and hash (never their address); never on a customer's paper.
+        'photos': trade_in_photos.snapshot(assessment),
         'rules_eligibility': result['eligibility'],
         'eligibility': overall,
         'eligibility_label': LABELS[overall],
@@ -582,7 +592,7 @@ def compute(*, actor, company, assessment, check, data, today, answers=None, par
     return {'tariff_version': tariff_version, 'rules_version': rules_version, 'calculation': calculation,
             'eligibility': overall, 'computed': computed, 'offered': offered, 'reason': reason,
             'needs_approval': needs_approval, 'price': price, 'difference': difference,
-            'unanswered': missing, 'customer_missing': customer_missing,
+            'unanswered': missing, 'customer_missing': customer_missing, 'photos_missing': photos_missing,
             'factor_labels': {code: factor.label for code, factor in factors.items()}}
 
 
@@ -718,7 +728,7 @@ def preview(*, actor, company, assessment, data=None) -> dict:
     done = compute(actor=actor, company=company, assessment=assessment, check=check, data=data,
                    today=tariff.company_today(company), answers=given, partial=True)
     blocking, pending = reasons_of(done['calculation'], check, done['factor_labels'])
-    complete = not done['unanswered'] and not done['customer_missing']
+    complete = not done['unanswered'] and not done['customer_missing'] and not done['photos_missing']
     provisional = not complete or unsaved
 
     def money(value):
@@ -728,6 +738,7 @@ def preview(*, actor, company, assessment, data=None) -> dict:
         'assessment': assessment.pk,
         'complete': complete, 'provisional': provisional, 'unsaved_changes': unsaved,
         'unanswered': done['unanswered'], 'customer_missing': done['customer_missing'],
+        'photos_missing': done['photos_missing'],
         'blocking': blocking, 'pending': pending,
         'eligibility': done['eligibility'], 'eligibility_label': LABELS.get(done['eligibility'], ''),
         'computed_value': money(done['computed']), 'offered_value': money(done['offered']),

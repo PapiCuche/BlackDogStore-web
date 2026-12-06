@@ -3,6 +3,31 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-06 — Parte de pago v2 · F: fotos privadas del estado del equipo
+
+**Backend** (migración `0212_trade_in_photos`, aditiva, tras la 0211 de E1)
+- `TradeInAssessmentPhoto`: cada foto se decodifica en el servidor (el decodificador decide el tipo), se vuelve a
+  codificar desde los píxeles sin EXIF ni GPS, se reduce y comprime (`evidence_images`) y se guarda en el almacén
+  PRIVADO de evidencias (`evidence_storage`) con una clave que hace el servidor. Tope 960 KB por foto (bajo el límite
+  general de 1 MiB del proxy: subirlo es un cambio de `deploy/` con su GO) y 12 por evaluación.
+- `GET/POST assessments/<id>/photos/`, `GET/DELETE assessments/<id>/photos/<id>/`: sólo para quien puede ver (o
+  valorizar) la evaluación, en su empresa y en una sucursal que alcanza (lo ajeno, 404); URL firmada corta del bucket
+  o bytes por aquí, `no-store`, `nosniff`; cada vista y cada cambio se auditan sin la clave de almacenamiento.
+- Tomas requeridas: frente, posterior, bordes, pantalla encendida y evidencia de daño cuando una prueba reporta daño.
+  `require_condition_photos` (política, apagado por omisión) hace que el cálculo las exija (`photos_missing`).
+- Una foto que puede mostrar un identificador (pantalla del IMEI) se rechaza en la API y en la base de datos
+  (`trade_in_photo_no_identifier_until_d6`) hasta D6.
+- El cálculo congela las fotos por id y hash; el papel del cliente y la página pública nunca las muestran. Retirar una
+  foto deja su fila y su hash y borra el objeto; `purge_trade_in_photos` (simulación por omisión) purga las de
+  evaluaciones anuladas hace más de N días.
+- Pruebas: `test_trade_in_photos` (16).
+
+**Frontend**
+- «Fotografías» real: cada toma con cámara del teléfono (`capture="environment"`) o archivo, reducida en el teléfono
+  (`prepareTradeInPhoto`), miniaturas servidas por la API, retirar con motivo, toma de identificación bloqueada (D6).
+  Política: «Exigir las fotos del estado del equipo para calcular».
+- Pruebas: `__tests__/trade-in-photos.test.tsx` (6).
+
 ## 2026-12-06 — Parte de pago v2 · E1: preguntas numéricas, tope por regla, bloqueo de operador, negociación y opciones del equipo
 
 **Backend** (migración `0211_trade_in_engine_e1`, aditiva, tras la 0210 del tarifario)

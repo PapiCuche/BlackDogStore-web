@@ -149,6 +149,7 @@ describe('la política', () => {
       optional_blockers: ['mdm_enrolled'],
       extra_blockers: [{ code: 'sin_factura', label: 'Sin comprobante de compra' }, { code: 'equipo_mojado', label: 'Equipo con humedad' }],
       value_rounding_step: null,
+      require_condition_photos: false,
     });
     expect(await screen.findByText('Política guardada.')).toBeInTheDocument();
   });

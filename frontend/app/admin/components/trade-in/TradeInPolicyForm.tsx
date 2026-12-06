@@ -31,6 +31,7 @@ type Draft = {
   optional_blockers: string[];
   extra_blockers: ExtraBlocker[];
   value_rounding_step: string;
+  require_condition_photos: boolean;
 };
 
 function draftOf(policy: TradeInPolicy): Draft {
@@ -44,6 +45,7 @@ function draftOf(policy: TradeInPolicy): Draft {
     optional_blockers: [...policy.optional_blockers],
     extra_blockers: policy.extra_blockers.map((b) => ({ ...b })),
     value_rounding_step: policy.value_rounding_step ?? "",
+    require_condition_photos: Boolean(policy.require_condition_photos),
   };
 }
 
@@ -66,6 +68,7 @@ export function bodyOf(draft: Draft): PolicyInput {
       .map((b) => ({ code: b.code.trim(), label: b.label.trim(), ...((b.action ?? "").trim() ? { action: (b.action ?? "").trim() } : {}) }))
       .filter((b) => b.code || b.label),
     value_rounding_step: draft.value_rounding_step.trim() || null,
+    require_condition_photos: draft.require_condition_photos,
   };
 }
 
@@ -174,6 +177,11 @@ export function TradeInPolicyForm() {
               <input type="checkbox" checked={draft.require_identified_customer}
                 onChange={(e) => set({ require_identified_customer: e.target.checked })} />
               Exigir cliente identificado en cada evaluación
+            </label>
+            <label className="flex min-h-11 items-center gap-2 text-sm text-foreground sm:col-span-2">
+              <input type="checkbox" checked={draft.require_condition_photos}
+                onChange={(e) => set({ require_condition_photos: e.target.checked })} />
+              Exigir las fotos del estado del equipo para calcular (frente, posterior, bordes, pantalla encendida y daños)
             </label>
           </div>
 

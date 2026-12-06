@@ -3,6 +3,13 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-06 — Parte de pago v2 · F (rama `feat/tradein-photos`, sobre E1 + master; sin fusionar ni desplegar)
+
+- Fotos privadas del estado del equipo en el almacén de evidencias, sin EXIF/GPS, servidas sólo al personal; tomas
+  requeridas (exigibles por política, apagada por omisión); fotos con identificador bloqueadas hasta D6. Migración
+  `0212` (tras la 0211 de E1). Pendiente con GO: línea de cron de `purge_trade_in_photos`; ampliar el límite del proxy
+  para esta ruta si 960 KB no basta.
+
 ## 2026-12-06 — Parte de pago v2 · E1 (rama `feat/tradein-engine-e1`, sobre D; sin fusionar ni desplegar)
 
 - Preguntas numéricas, tope por regla, `carrier_lock`, precio que pide el cliente con la negociación congelada y

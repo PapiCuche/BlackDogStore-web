@@ -335,6 +335,11 @@ def clean_policy(data) -> dict:
         if len(text) > 2000:
             raise TariffError('Las condiciones admiten hasta 2000 caracteres.', field='quote_conditions')
         out['quote_conditions'] = text
+    if 'require_condition_photos' in data:
+        raw = data.get('require_condition_photos')
+        if not isinstance(raw, bool):
+            raise TariffError('Indica sí o no.', field='require_condition_photos')
+        out['require_condition_photos'] = raw
     if 'value_rounding_step' in data:
         raw = data.get('value_rounding_step')
         text = '' if raw is None else str(raw).strip().replace(',', '.')

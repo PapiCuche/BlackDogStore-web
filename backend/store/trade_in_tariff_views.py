@@ -525,6 +525,7 @@ def policy_payload(policy) -> dict:
         'quote_validity_hours': policy.quote_validity_hours,
         'quote_conditions': policy.quote_conditions,
         'value_rounding_step': _money(policy.value_rounding_step),
+        'require_condition_photos': policy.require_condition_photos,
         'blockers': _blocker_catalogue(),
     }
 

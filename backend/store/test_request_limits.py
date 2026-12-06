@@ -197,6 +197,8 @@ class LimitTableTest(SimpleTestCase):
             # TRADE-IN VALUATION PRO · Phase 1: the tariff workbook, on the general tier with its own cap
             # (`DEFAULT_TIER_UPLOADS`).
             'AdminTradeInTariffImportPreviewView',
+            # Trade-in v2 · F: a condition photo, on the general tier with its own cap (`DEFAULT_TIER_UPLOADS`).
+            'AdminTradeInAssessmentPhotosView',
         }, 'a view changed its parsers: give its upload route a tier in request_limits')
 
 
@@ -206,11 +208,19 @@ def _tariff_upload_cap():
     return MAX_TARIFF_UPLOAD_BYTES
 
 
+def _trade_in_photo_cap():
+    from store.trade_in_photos import MAX_UPLOAD_BYTES
+
+    return MAX_UPLOAD_BYTES
+
+
 #: Upload views that stay on the GENERAL tier on purpose (no proxy change: the owner's GO for Caddy is its own), each
 #: with the cap it enforces itself, which must be below the general limit. View name → its cap.
 DEFAULT_TIER_UPLOADS = {
     # TRADE-IN VALUATION PRO · Phase 1: a tariff workbook is a few hundred rows (tens of KB).
     'AdminTradeInTariffImportPreviewView': _tariff_upload_cap,
+    # Trade-in v2 · F: one condition photo, reduced on the device before it is sent (960 KB, under the 1 MiB tier).
+    'AdminTradeInAssessmentPhotosView': _trade_in_photo_cap,
 }
 
 

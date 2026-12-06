@@ -44,7 +44,7 @@ export function outputType(transparent: boolean): { type: "image/jpeg" | "image/
   return transparent ? { type: "image/png", extension: "png" } : { type: "image/jpeg", extension: "jpg" };
 }
 
-type Decoded = { source: CanvasImageSource; width: number; height: number; release: () => void };
+export type Decoded = { source: CanvasImageSource; width: number; height: number; release: () => void };
 
 function loadImage(url: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -56,7 +56,7 @@ function loadImage(url: string): Promise<HTMLImageElement> {
   });
 }
 
-async function decode(file: File, url: () => string): Promise<Decoded> {
+export async function decode(file: File, url: () => string): Promise<Decoded> {
   if (typeof createImageBitmap === "function") {
     try {
       const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });

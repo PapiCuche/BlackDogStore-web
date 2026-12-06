@@ -696,7 +696,8 @@ def update_policy(*, actor, company, data, request=None) -> TradeInPolicy:
                   'require_identified_customer': policy.require_identified_customer,
                   'quote_validity_hours': policy.quote_validity_hours,
                   'quote_conditions_length': len(policy.quote_conditions or ''),
-                  'value_rounding_step': None if policy.value_rounding_step is None else str(policy.value_rounding_step)}
+                  'value_rounding_step': None if policy.value_rounding_step is None else str(policy.value_rounding_step),
+                  'require_condition_photos': policy.require_condition_photos}
         for key, value in clean_policy(data).items():
             setattr(policy, key, value)
         if 'tariff_approval_mode' in data:
@@ -719,7 +720,8 @@ def update_policy(*, actor, company, data, request=None) -> TradeInPolicy:
                  'require_identified_customer': policy.require_identified_customer,
                  'quote_validity_hours': policy.quote_validity_hours,
                  'quote_conditions_length': len(policy.quote_conditions or ''),
-                  'value_rounding_step': None if policy.value_rounding_step is None else str(policy.value_rounding_step)}
+                  'value_rounding_step': None if policy.value_rounding_step is None else str(policy.value_rounding_step),
+                  'require_condition_photos': policy.require_condition_photos}
         AdminAuditLog.log(
             actor=actor, action='trade_in_policy_updated', target_type='trade_in_policy', target_id=policy.pk,
             metadata={'company_id': company.pk, 'before': before, 'after': after}, request=request,
