@@ -56075,6 +56075,9 @@ class H412bFrontendLegacyRoleParityTest(TestCase):
         'sales/quotes/page.tsx': ('sales.quotes.view', frozenset()),
         'sales/quotes/[id]/page.tsx': ('sales.quotes.view', frozenset()),
         'sales/quotes/new/page.tsx': ('sales.quotes.manage', frozenset()),
+        # FISCAL-ANNUL-01 PR-3 — «Anulaciones y ajustes SUNAT» (`fiscal_annulment_views`): `has_capability` with
+        # `_NO_LEGACY_BRIDGE`; the list and the detail read with `sales.fiscal.view`, acting is `sales.fiscal.annul`.
+        'sales/fiscal-adjustments/page.tsx': ('sales.fiscal.view', frozenset()),
         # COMMERCE-ADMIN-UX-01 — «Registrar artículo» (the product form's
         # authority), «Publicación e-commerce» (the product list's) and «Stock y
         # disponibilidad» (the inventory's).
