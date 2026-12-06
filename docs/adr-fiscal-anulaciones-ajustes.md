@@ -398,11 +398,12 @@ El estado de la solicitud **se deriva** del estado de su artefacto con una tabla
 |---|---|---|
 | `fiscal_document_downloaded_internal` | Descarga del PDF A4 u 80 mm, del XML o del CDR por el personal o el contador. Una petición HEAD no registra nada. | No |
 | `fiscal_document_printed` | El agente confirma que el ticket ESC/POS salió de la impresora. | No |
-| `fiscal_document_delivered_to_customer` | La caja confirma «Entregado al cliente» (`POST admin/orders/{id}/fiscal-document/delivery/`, permiso `sales.pos.use`). | Sí (`pos_print`) |
-| `fiscal_document_sent_to_customer` | El PDF enviado al correo PROPIO del cliente y aceptado por el servicio de correo. La evidencia dice `smtp_accepted: true`, `effective_delivery: false`. | Sí (`email`) |
+| `fiscal_document_delivered_to_customer` | La caja confirma «Entregado al cliente» (`POST admin/orders/{id}/fiscal-document/delivery/`, permiso `sales.pos.use`). Sólo ventas de caja y dentro de las 24 horas de la venta; ningún botón toma el foco. | Sí (`pos_print`) |
+| `fiscal_document_sent_to_customer` | El PDF enviado al correo del cliente que figura en el pedido y aceptado por el servicio de correo. La evidencia dice `smtp_accepted: true`, `effective_delivery: false`. | Sí (`email`) |
+| `fiscal_document_sent_to_other_address` | El PDF enviado a cualquier otra dirección que no sea de la empresa (una factura de mostrador no trae el correo del cliente). | Sí (`email`, `order_address: false`) |
 | `fiscal_document_accessed_by_customer` | El cliente lo descarga desde su cuenta. Hoy no existe esa descarga: el evento queda listo. | Sí (`ecommerce_portal`) |
 
-No son entrega: la copia interna de #499, un correo a otra dirección (su contador, un buzón o el personal de la empresa: `fiscal_document_sent_to_other_address`), ni lo que la caja marca como «No entregado» (`fiscal_document_not_delivered_reported`, que tampoco es la atestación firmada).
+No son entrega: la copia interna de #499, un correo a un buzón de la empresa o de su personal (`fiscal_document_sent_to_company_address`), ni lo que la caja marca como «No entregado» (`fiscal_document_not_delivered_reported`, que tampoco es la atestación firmada).
 
 **Atestación «no otorgado».** Sigue auditada y nunca tapa una evidencia: con cualquier evento de entrega, envío o acceso registrado se niega. Un evento posterior no la borra: queda registrado, la contradicción se marca para revisión (`fiscal_document_delivery_contradiction`) y la puerta de la baja se niega. La ausencia de eventos no prueba nada: la baja exige la atestación Y ninguna evidencia. La puerta se revisa al crear, antes de firmar y, bajo el bloqueo del comprobante, justo antes de transmitir.
 
