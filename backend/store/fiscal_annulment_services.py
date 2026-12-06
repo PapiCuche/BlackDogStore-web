@@ -173,6 +173,8 @@ def preview(document: FiscalDocument, *, intent: str, today=None) -> dict:
         'detail': decision.detail,
         'emits': emits,
         'void_deadline': facts.void_deadline.isoformat() if facts.void_deadline else None,
+        # The void would apply once a person attests it was NOT delivered (`not-granted/`); then preview again.
+        'void_if_attested': rules.void_if_attested(facts),
         'facts': facts.as_dict(),
         'consequences': consequences(document),
         'never': ['No devuelve dinero.', 'No repone stock ni mueve el Kardex.',
