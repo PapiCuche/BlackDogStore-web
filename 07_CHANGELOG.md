@@ -3,6 +3,19 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-06 — Ops: R19 `6cc8080f` desplegada en prod-02
+
+**Ops**
+- «GO despliegue 6cc8080 prod-02»: cambio de contenedores a las 01:55; migraciones 0202 y 0203; comprobaciones posteriores en verde salvo Caddy.
+  - Caddy no se recreó: el kit validó con una ruta relativa.
+  - Script de corrección listo, espera su GO.
+- R19 incluye:
+  - #496, #497, #498, #499, #502, #505 y #508;
+  - #483 (revisión 1033);
+  - #484, #485 y #489 (catálogo: 29 portadas sin licencia ocultas);
+  - #486, #491 y #495.
+- Primera boleta real B001-193, informada en RC-20261205-1 (aceptado).
+
 ## 2026-12-05 — FISCAL-SUMMARY-AUTO: resumen diario programado (rama, sin fusionar)
 
 **Fiscal**
