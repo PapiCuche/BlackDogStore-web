@@ -190,6 +190,12 @@ export type Calculation = {
   computed_on?: string;
 };
 
+/** The owner's eight stages (docs/adr-trade-in-v2-cotizador.md §3.8), derived by the server, never stored. */
+export type Stage =
+  | "draft" | "pending_inspection" | "valued" | "pending_approval" | "approved" | "rejected" | "expired" | "cancelled";
+
+export type StageFields = { stage?: Stage; stage_label?: string; stage_detail?: string };
+
 export type AssessmentActions = { edit: boolean; calculate: boolean; approve: boolean; cancel: boolean; quote: boolean };
 
 export type AssessmentRow = {
@@ -212,9 +218,11 @@ export type AssessmentRow = {
   offered_value: string | null;
   needs_approval: boolean;
   created_at: string;
-};
+} & StageFields;
 
 export type Assessment = AssessmentRow & {
+  /** How many of the questions this device must answer are answered (`total` null: no rules in force). */
+  progress?: { answered: number; total: number | null };
   target_product: number | null;
   target_sales_quote: number | null;
   target_price: string | null;
@@ -240,6 +248,8 @@ export type Question = {
   input: "check" | "percent" | "choice" | "boolean";
   options: string[];
   group: string;
+  /** The group's closed kind (battery, cosmetic, functional, repairs, accessories, custom): it decides the step. */
+  group_kind?: string;
   requires_photo: boolean;
   sort_order: number;
 };
@@ -291,6 +301,37 @@ export function calculateAssessment(id: number, adjustment: { offered_value?: st
   return json(`${BASE}assessments/${id}/calculate/`, send("POST", body), "No se pudo calcular.");
 }
 
+/** Why a device is NOT ELIGIBLE, or what is still to verify: named by the server. */
+export type PreviewReason = { source: "security" | "rule" | "identifier"; code: string; label: string };
+
+/**
+ * What «calcular» would freeze NOW (`POST assessments/<id>/preview/`): written nowhere. `provisional` while a question,
+ * the customer or a saved answer is missing; NOT ELIGIBLE has no amounts (null), never zero.
+ */
+export type AssessmentPreview = {
+  assessment: number;
+  complete: boolean;
+  provisional: boolean;
+  unsaved_changes: boolean;
+  unanswered: string[];
+  customer_missing: boolean;
+  blocking: PreviewReason[];
+  pending: PreviewReason[];
+  eligibility: Eligibility;
+  eligibility_label: string;
+  computed_value: string | null;
+  offered_value: string | null;
+  needs_approval: boolean;
+  target_price: string | null;
+  difference: string | null;
+  calculation: Calculation;
+};
+
+export function previewAssessment(id: number, answers: Record<string, string> = {}): Promise<AssessmentPreview> {
+  const body = Object.keys(answers).length ? { answers } : {};
+  return json(`${BASE}assessments/${id}/preview/`, send("POST", body), "No se pudo calcular la vista previa.");
+}
+
 export function approveAssessment(id: number, note: string): Promise<Assessment> {
   return json(`${BASE}assessments/${id}/approve/`, send("POST", note ? { note } : {}), "No se pudo aprobar.");
 }
@@ -327,7 +368,7 @@ export type QuoteRow = {
   valid_until: string | null;
   valid_until_display: string;
   created_at: string;
-};
+} & StageFields;
 
 export type QuoteActions = { approve: boolean; reject: boolean; issue: boolean; decide: boolean; cancel: boolean; revise: boolean };
 

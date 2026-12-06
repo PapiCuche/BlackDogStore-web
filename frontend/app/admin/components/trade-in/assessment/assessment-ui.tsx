@@ -7,7 +7,7 @@
  */
 import { useId, useState } from "react";
 import { cleanImei, cleanSerial, maskIdentifier } from "../../../lib/trade-in-identifiers";
-import { ELIGIBILITY_TONE, QUOTE_STATUS_TONE, STEPS, type Explained, type StepId } from "../../../lib/trade-in-assessment-flow";
+import { ELIGIBILITY_TONE, QUOTE_STATUS_TONE, STEPS, resolveStep, type Explained, type StepId } from "../../../lib/trade-in-assessment-flow";
 import type { Eligibility, QuoteStatus } from "../../../lib/trade-in-assessment-api";
 import { internalButtonClass } from "../../internal-ui";
 import { Badge, fieldClass, labelClass } from "../trade-in-ui";
@@ -67,7 +67,7 @@ export function IdentifierField({
 /** The server's refusal, what to do about it and, in the guided flow, a way to the step that fixes it. */
 export function ExplainedNotice({ explained, onGoTo }: { explained: Explained | null; onGoTo?: (step: StepId) => void }) {
   if (!explained) return null;
-  const step = explained.step ? STEPS.find((s) => s.id === explained.step) : null;
+  const step = explained.step ? STEPS.find((s) => s.id === resolveStep(explained.step as StepId)) : null;
   return (
     <div role="alert" className="space-y-2 rounded-lg border border-danger-border bg-danger-surface px-4 py-3 text-sm text-danger">
       <p>{explained.message}</p>

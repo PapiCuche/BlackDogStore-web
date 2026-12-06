@@ -450,7 +450,7 @@ describe('2 · Procedencia y seguridad', () => {
     expect(within(panel).getByText('NO ELEGIBLE')).toBeInTheDocument();
     expect(within(panel).getByText(/Bloqueo de activación/)).toBeInTheDocument();
     expect(screen.queryByText(/S\//)).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Continuar al checklist' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Continuar' })).not.toBeInTheDocument();
     expect(onContinue).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'Cerrar la comprobación' })).toBeInTheDocument();
     // A marked blocker is not undone from here: the way out is closing the check (audited) and starting again.
@@ -702,7 +702,7 @@ describe('5 · Revisión', () => {
     const { onGoTo } = renderReview();
     fireEvent.click(screen.getByRole('button', { name: 'Generar la cotización' }));
     expect(await screen.findByText(/Cambió desde el cálculo: la tarifa/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Ir a «Resumen del cálculo»' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Ir a «Valorización»' }));
     expect(onGoTo).toHaveBeenCalledWith('summary');
   });
 
@@ -836,7 +836,7 @@ describe('la evaluación guiada', () => {
     expect(await screen.findByText(/«Ver comprobaciones de parte de pago»/)).toBeInTheDocument();
   });
 
-  it('empieza en Identificación con los demás pasos cerrados, y lista lo que está en curso', async () => {
+  it('empieza en «Equipo» con los otros nueve pasos cerrados, y lista lo que está en curso', async () => {
     route({
       'GET trade-in/assessments/context/': () => reply(200, context()),
       'GET trade-in/assessments/': () => reply(200, { results: [assessment({ number: 'EVA-000009', id: 9 })] }),
@@ -844,7 +844,7 @@ describe('la evaluación guiada', () => {
     });
     await act(async () => { render(<AssessmentWizard />); });
     const steps = within(await screen.findByRole('navigation', { name: 'Pasos de la evaluación' })).getAllByRole('button');
-    expect(steps.map((s) => (s as HTMLButtonElement).disabled)).toEqual([false, true, true, true, true]);
+    expect(steps.map((s) => (s as HTMLButtonElement).disabled)).toEqual([false, ...Array(9).fill(true)]);
     expect(steps[0]).toHaveAttribute('aria-current', 'step');
     expect(await screen.findAllByText(/EVA-000009/)).not.toHaveLength(0);
   });
@@ -876,7 +876,7 @@ describe('la evaluación guiada', () => {
       'GET trade-in/quotes/41/': () => reply(200, quote()),
     });
     await act(async () => { render(<AssessmentWizard />); });
-    expect(await screen.findByRole('heading', { name: 'Revisión' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Confirmación' })).toBeInTheDocument();
     expect(await screen.findByText('Cotización CRE-000004')).toBeInTheDocument();
   });
 
@@ -891,10 +891,10 @@ describe('la evaluación guiada', () => {
     await act(async () => { render(<AssessmentWizard />); });
     expect(await screen.findByText('No encontrado.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Empezar una evaluación nueva' }));
-    expect(await screen.findByRole('heading', { name: 'Identificación' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Equipo', level: 2 })).toBeInTheDocument();
   });
 
-  it('?assessment= retoma una evaluación calculada en su resumen', async () => {
+  it('?assessment= retoma una evaluación calculada en su valorización', async () => {
     window.history.replaceState(null, '', '/admin/trade-in/assessments/new?assessment=11');
     route({
       'GET trade-in/assessments/context/': () => reply(200, context()),
@@ -903,8 +903,8 @@ describe('la evaluación guiada', () => {
       'GET trade-in/assessments/11/questions/': () => reply(200, { results: QUESTIONS }),
     });
     await act(async () => { render(<AssessmentWizard />); });
-    expect(await screen.findByRole('heading', { name: 'Resumen del cálculo' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Valorización' })).toBeInTheDocument();
     const steps = within(screen.getByRole('navigation', { name: 'Pasos de la evaluación' })).getAllByRole('button');
-    expect(steps.map((s) => (s as HTMLButtonElement).disabled)).toEqual([false, false, false, false, false]);
+    expect(steps.map((s) => (s as HTMLButtonElement).disabled)).toEqual(Array(10).fill(false));
   });
 });

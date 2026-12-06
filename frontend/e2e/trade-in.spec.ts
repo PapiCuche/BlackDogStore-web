@@ -62,7 +62,26 @@ function api(who: Who) {
   return context.request;
 }
 
-const stepSection = (page: Page) => page.getByRole("region", { name: /^(Identificación|Procedencia y seguridad|Checklist técnico|Resumen del cálculo|Revisión)$/ });
+const STEP_LABELS = ["Equipo", "Configuración", "Estado exterior", "Pantalla y batería", "Pruebas funcionales",
+  "Seguridad y procedencia", "Accesorios", "Fotografías", "Valorización", "Confirmación"];
+const stepSection = (page: Page) => page.getByRole("region", { name: new RegExp(`^(${STEP_LABELS.join("|")})$`) });
+
+/** Through the stepper (leaving a step saves its answers), and wait for the step's title. */
+async function goStep(page: Page, label: string) {
+  await page.getByRole("navigation", { name: "Pasos de la evaluación" }).getByRole("button", { name: new RegExp(`${label}$`) }).click();
+  await expect(page.getByRole("heading", { name: label, level: 2 })).toBeVisible({ timeout: 30_000 });
+}
+
+/** The checklist answers, each in the step of its group's kind; then «Valorización» calculates them. */
+async function answerAndCalculate(page: Page, screenOutcome: string, battery: string) {
+  await goStep(page, "Estado exterior");
+  await page.getByRole("radiogroup", { name: "Pantalla" }).getByText(screenOutcome).click();
+  await goStep(page, "Pantalla y batería");
+  await page.getByLabel("Salud de batería (%)").fill(battery);
+  await goStep(page, "Valorización");
+  await page.getByRole("button", { name: "Guardar y calcular" }).click();
+  await expect(page.getByRole("region", { name: "Deducciones aplicadas" })).toBeVisible({ timeout: 30_000 });
+}
 
 async function openWizard(page: Page) {
   await page.goto("/admin/trade-in/assessments/new", { waitUntil: "domcontentloaded" });
@@ -82,7 +101,7 @@ async function identify(page: Page, imeiValue: string) {
   await expect(field).toHaveValue(new RegExp(`${imeiValue.slice(-4)}$`));
   await expect(field).not.toHaveValue(imeiValue);
   await page.getByRole("button", { name: "Registrar el equipo y continuar" }).click();
-  await expect(page.getByRole("heading", { name: "Procedencia y seguridad" })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole("heading", { name: "Configuración", level: 2 })).toBeVisible({ timeout: 30_000 });
 }
 
 /** Paso 2: cada bloqueo «Sin problema», uno por uno, hasta que no quede ninguno sin responder. */
@@ -117,6 +136,7 @@ async function clearBlockers(page: Page) {
  * de la empresa. `onForm` mira la pantalla con el formulario de verificación abierto (el más ancho del paso).
  */
 async function secure(page: Page, onForm?: () => Promise<void>) {
+  await goStep(page, "Seguridad y procedencia");
   await page.getByLabel("Buscar cliente").fill(CUSTOMER_LAST);
   await page.getByRole("button", { name: `Cliente ${CUSTOMER_LAST}` }).click();
   // Wait for the SAVED customer, not for its name: the search result just clicked already reads «Cliente …». When the
@@ -135,8 +155,8 @@ async function secure(page: Page, onForm?: () => Promise<void>) {
   await identity.getByRole("button", { name: "Registrar" }).click();
   await expect(identity.getByText("Sin reporte")).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText("Seguridad del equipo:").locator("..")).toContainText("APTO");
-  await page.getByRole("button", { name: "Continuar al checklist" }).click();
-  await expect(page.getByRole("heading", { name: "Checklist técnico" })).toBeVisible();
+  await page.getByRole("button", { name: "Continuar", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Accesorios", level: 2 })).toBeVisible();
 }
 
 /**
@@ -147,7 +167,7 @@ async function secure(page: Page, onForm?: () => Promise<void>) {
 async function toReview(page: Page, line: string) {
   await expect(page.getByRole("region", { name: "Deducciones aplicadas" })).toContainText(line);
   await page.getByRole("button", { name: "Continuar a la revisión" }).click();
-  await expect(page.getByRole("heading", { name: "Revisión" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Confirmación", level: 2 })).toBeVisible();
 }
 
 test.describe("parte de pago de punta a punta", () => {
@@ -175,13 +195,11 @@ test.describe("parte de pago de punta a punta", () => {
 
     await secure(page);
 
-    // Paso 3 · checklist: la pantalla no funciona (requiere aprobación) y la batería al 75 % (−S/ 50).
-    await page.getByRole("radiogroup", { name: "Pantalla" }).getByText("No funciona").click();
-    await page.getByLabel("Salud de batería (%)").fill("75");
-    await page.getByRole("button", { name: "Guardar y calcular" }).click();
+    // Estado exterior y Pantalla y batería: la pantalla no funciona (requiere aprobación) y la batería al 75 % (−S/ 50).
+    await answerAndCalculate(page, "No funciona", "75");
 
-    // Paso 4 · resumen: base, deducción, valor calculado y la elegibilidad con su explicación.
-    await expect(page.getByRole("heading", { name: "Resumen del cálculo" })).toBeVisible({ timeout: 30_000 });
+    // Valorización: base, deducción, valor calculado y la elegibilidad con su explicación.
+    await expect(page.getByRole("heading", { name: "Valorización", level: 2 })).toBeVisible({ timeout: 30_000 });
     const summary = stepSection(page);
     await expect(summary.getByText("REQUIERE APROBACIÓN").first()).toBeVisible();
     await expect(summary.getByText("S/ 1000.00").first()).toBeVisible();
@@ -189,9 +207,9 @@ test.describe("parte de pago de punta a punta", () => {
     await expect(summary.getByText("S/ 950.00").first()).toBeVisible();
     await toReview(page, "Salud de batería");
 
-    // Paso 5 · revisión: generar es solicitar la aprobación. Quien valorizó TIENE `sales.tradein.approve` (no
+    // Confirmación: generar es solicitar la aprobación. Quien valorizó TIENE `sales.tradein.approve` (no
     // `approve_own`): lo que le impide aprobar su propia valorización es la regla de los cuatro ojos.
-    await expect(page.getByRole("heading", { name: "Revisión" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Confirmación", level: 2 })).toBeVisible();
     await expect(page.getByRole("button", { name: "Aprobar la valorización" })).toHaveCount(0);
     await page.getByRole("button", { name: "Solicitar aprobación (generar la cotización)" }).click();
     const quoteBox = page.getByRole("region", { name: /^Cotización CRE-/ });
@@ -313,6 +331,7 @@ test.describe("parte de pago de punta a punta", () => {
     const page = await as(browser, "valuer");
     await openWizard(page);
     await identify(page, IMEIS.blocked);
+    await goStep(page, "Seguridad y procedencia");
     const walker = page.getByRole("region", { name: "Bloqueos de seguridad" });
     await walker.getByRole("group", { name: /^Respuesta: / }).getByRole("button", { name: "Bloqueado" }).click();
 
@@ -323,11 +342,11 @@ test.describe("parte de pago de punta a punta", () => {
     // Read-only: no answer buttons, no checklist, no customer, no amounts anywhere in the step.
     await expect(walker.getByRole("group", { name: /^Respuesta: / })).toHaveCount(0);
     await expect(walker.getByText("Con un bloqueo marcado no se cambian respuestas")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Continuar al checklist" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Continuar", exact: true })).toHaveCount(0);
     await expect(page.getByRole("region", { name: "Verificación de identidad" })).toHaveCount(0);
     expect(await section.innerText()).not.toMatch(/S\/\s?\d/);
     const stepper = page.getByRole("navigation", { name: "Pasos de la evaluación" });
-    for (const name of ["Checklist técnico", "Resumen del cálculo", "Revisión"]) {
+    for (const name of ["Estado exterior", "Valorización", "Confirmación"]) {
       await expect(stepper.getByRole("button", { name: new RegExp(name) })).toBeDisabled();
     }
 
@@ -472,14 +491,13 @@ test.describe("parte de pago de punta a punta", () => {
     await openWizard(page);
     await expectNoPageOverflow(page, "evaluación · identificación");
     await identify(page, IMEIS.mobile);
-    await expectNoPageOverflow(page, "evaluación · seguridad");
+    await expectNoPageOverflow(page, "evaluación · configuración");
     await secure(page, () => expectNoPageOverflow(page, "evaluación · registrar verificación"));
-    await expectNoPageOverflow(page, "evaluación · checklist");
+    await expectNoPageOverflow(page, "evaluación · accesorios");
     // A detail on the screen (−10 %) and a healthy battery: APTO CON DESCUENTOS, no approval needed.
-    await page.getByRole("radiogroup", { name: "Pantalla" }).getByText("Con detalle").click();
-    await page.getByLabel("Salud de batería (%)").fill("92");
-    await page.getByRole("button", { name: "Guardar y calcular" }).click();
-    await expect(page.getByRole("heading", { name: "Resumen del cálculo" })).toBeVisible({ timeout: 30_000 });
+    await answerAndCalculate(page, "Con detalle", "92");
+    await expectNoPageOverflow(page, "evaluación · valor en vivo");
+    await expect(page.getByRole("heading", { name: "Valorización", level: 2 })).toBeVisible({ timeout: 30_000 });
     await expect(stepSection(page).getByText("APTO CON DESCUENTOS").first()).toBeVisible();
     await expect(stepSection(page).getByText("S/ 900.00").first()).toBeVisible();
     // The summary as it finally reads (its lines named by the questions), not the first paint, is what must fit.

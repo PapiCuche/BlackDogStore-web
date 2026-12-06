@@ -86,6 +86,22 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
 - «GO correlativo notas de venta NV-300 prod-02»: contador NV 14 → 300.
 - Series de PRODUCCIÓN F001=60, B001=193, FC01=1, FD01=1 creadas desde la sesión MASTER del propietario.
 - Kit SUNAT: regla de minuto tranquilo corregida; prueba de aislamiento acepta el `sshd` sólo con claves.
+## 2026-12-05 — Parte de pago v2 · PR C: asistente de inspección en 10 pasos (sólo frontend)
+
+**Frontend**
+- La evaluación guiada pasa de 5 a 10 pasos: Equipo, Configuración, Estado exterior, Pantalla y batería, Pruebas
+  funcionales, Seguridad y procedencia, Accesorios, Fotografías (aviso: las fotos llegan con PR F, sin subir nada),
+  Valorización y Confirmación. Barra de avance (paso N de 10 y preguntas respondidas) y la etapa del propietario.
+- Cada pregunta va al paso del **tipo** de su grupo (`group_kind`, de PR B), nunca por el nombre que le dio la empresa;
+  sus resultados son los chips de «Vender equipo por modelo» (`ConfiguratorStep`).
+- Borradores: las respuestas se guardan con el `PUT answers/` de siempre al cambiar de paso y antes de calcular;
+  volver atrás no pierde nada. Valor en vivo con la vista previa del servidor (espera de 400 ms, respuestas sin guardar
+  en el cuerpo): «Provisional», «Sin guardar», lo pendiente de verificar y NO APTA con sus motivos y sin importes.
+  Ningún precio se calcula en el navegador.
+- Sin `edit` del servidor todo es de sólo lectura y no se pide vista previa. Sin efecto fiscal ni de inventario.
+- Pruebas: `__tests__/trade-in-wizard-v2.test.tsx` (15); `trade-in-assessment-flow` y `trade-in-assessment-ui`
+  adaptadas a los 10 pasos. E2E `trade-in.spec.ts` adaptada al nuevo orden (no se corrió en local).
+
 ## 2026-12-05 — Parte de pago v2 · PR B: vista previa, etapa y clave de idempotencia (backend, sin migración)
 
 **Backend**

@@ -125,6 +125,12 @@ Esta entrada registra el estado real; no da por terminado nada que siga pendient
 - Series de PRODUCCIÓN creadas desde la sesión MASTER del propietario: F001=60, B001=193, FC01=1, FD01=1.
 - NV-300 aplicado: próxima nota de venta NV-000300.
 - SUNAT producción sigue apagado; G6 apagado. Faltan los GO de credenciales, interruptores y consola.
+## 2026-12-05 — Parte de pago v2 · PR C (rama `feat/tradein-wizard`, sobre PR B; sin fusionar ni desplegar)
+
+- Asistente de inspección en 10 pasos con borradores, avance, chips de la caja y valor en vivo de la vista previa del
+  servidor (docs/adr-trade-in-v2-cotizador.md §6). Sólo frontend. Pendiente: color con foto en «Configuración» (espera
+  `device_options`, PR E1) y fotos de estado (PR F).
+
 ## 2026-12-05 — Parte de pago v2 · PR B (rama `feat/tradein-preview`, sin fusionar ni desplegar)
 
 - Vista previa del valor de una evaluación sin escribir nada, etapas del propietario derivadas y clave de idempotencia
