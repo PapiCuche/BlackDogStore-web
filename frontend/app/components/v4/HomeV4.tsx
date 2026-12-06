@@ -19,6 +19,7 @@
  */
 
 import Link from "next/link";
+import { ImagePending } from "../ImagePending";
 import { ProductImage } from "../ProductImage";
 import { StoreLink } from "../StoreLink";
 import { useStorefront } from "../StorefrontProvider";
@@ -127,9 +128,8 @@ function ModelCardV4({ model, lines, eager }: { model: CatalogModelCard; lines: 
             fetchPriority={eager ? "high" : undefined}
           />
         ) : (
-          <span aria-hidden="true" className="flex h-full items-center justify-center text-5xl font-bold text-[color:var(--v4-line-strong)]">
-            {model.name.trim().charAt(0).toUpperCase() || "·"}
-          </span>
+          // CATALOG-COVER-GAP: the shop's «Imagen pendiente», as on the model page — never a monogram.
+          <ImagePending decorative className="text-[color:var(--v4-muted)]" />
         )}
         {caption ? <span className="v4-image-label">{caption}</span> : null}
       </div>
