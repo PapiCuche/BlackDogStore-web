@@ -57124,9 +57124,11 @@ class FiscalTicketStatusTest(SimpleTestCase):
         r = self.p._interpret_ticket(_soap_getstatus_ticket('7'), 200, 'h')
         self.assertEqual(r.status, TicketStatus.UNKNOWN_RESPONSE)
 
-    def test_a_soap_fault_is_a_transport_error(self):
+    def test_a_soap_fault_is_an_unknown_response_not_a_transport_error(self):
+        """FISCAL-SUMMARY-OPS: SUNAT answered; a fault is read by a person, not polled in a loop."""
         r = self.p._interpret_ticket(_soap_fault(), 200, 'h')
-        self.assertEqual(r.status, TicketStatus.TRANSPORT_ERROR)
+        self.assertEqual(r.status, TicketStatus.UNKNOWN_RESPONSE)
+        self.assertEqual(r.status_code, '0100')
 
     def test_a_500_is_a_transport_error(self):
         r = self.p._interpret_ticket(b'<x/>', 500, 'h')
@@ -59301,17 +59303,25 @@ class Fiscal5aCreditNoteTest(Fiscal5aNoteBase):
 
     def test_a_second_note_on_the_same_original_is_legal(self):
         # §20: varias notas sobre un mismo original son legales (con claves
-        # distintas). No hay get_or_create(original).
+        # distintas). No hay get_or_create(original). Pero la NC de este módulo es
+        # siempre una anulación TOTAL, y dos anulaciones totales vivas acreditarían
+        # dos veces el comprobante: la segunda NC se niega (FISCAL-ANNUL-01 H4,
+        # `test_fiscal_annul_guards.py`). Una ND junto a la NC sigue siendo legal.
         from .fiscal_note_services import create_fiscal_note
+        from .fiscal_services import FiscalError
         original = self._accepted_invoice()
         a, _ = create_fiscal_note(
             original, note_type=FiscalDocumentType.CREDIT_NOTE,
             reason_code='01', reason_description='x', request_key='a')
         b, _ = create_fiscal_note(
-            original, note_type=FiscalDocumentType.CREDIT_NOTE,
-            reason_code='01', reason_description='x', request_key='b')
+            original, note_type=FiscalDocumentType.DEBIT_NOTE,
+            reason_code='02', reason_description='x', request_key='b',
+            taxable_amount=Decimal('10.00'), tax_amount=Decimal('1.80'))
         self.assertNotEqual(a.pk, b.pk)
-        self.assertNotEqual(a.number, b.number)
+        with self.assertRaises(FiscalError):
+            create_fiscal_note(
+                original, note_type=FiscalDocumentType.CREDIT_NOTE,
+                reason_code='01', reason_description='x', request_key='c')
 
     def test_signing_the_note_does_not_touch_the_original(self):
         # §15: el original es inmutable. Emitir una nota no lo altera.
@@ -59485,9 +59495,17 @@ class Fiscal5aNoteApiTest(TestCase):
                                FISCAL_KEY_PEM=self.key_pem):
             return self._as(user or self.emisor).post(
                 f'/api/admin/fiscal-documents/{self.original.pk}/{kind}/',
-                body or {'reason_code': '01',
-                         'reason_description': 'ANULACION DE LA OPERACION'},
+                self._with_key(kind, body or {'reason_code': '01',
+                                              'reason_description': 'ANULACION DE LA OPERACION'}),
                 format='json')
+
+    @staticmethod
+    def _with_key(kind, body):
+        # FISCAL-ANNUL-01 (revisión de #502): una NC exige su clave de idempotencia.
+        # Una clave fija y determinista, salvo que la prueba traiga la suya.
+        if kind == 'credit-notes':
+            return {'request_key': 'nc-api-0001', **body}
+        return body
 
     def test_the_issuer_creates_a_signed_credit_note(self):
         res = self._post_note()
@@ -59573,7 +59591,8 @@ class Fiscal5aNoteApiTest(TestCase):
                                FISCAL_KEY_PEM=self.key_pem):
             res = self._as(self.emisor).post(
                 f'/api/admin/fiscal-documents/{doc.pk}/credit-notes/',
-                {'reason_code': '01', 'reason_description': 'x'}, format='json')
+                {'reason_code': '01', 'reason_description': 'x', 'request_key': 'nc-api-0002'},
+                format='json')
         self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_a_credit_note_ignores_body_amounts_over_http(self):

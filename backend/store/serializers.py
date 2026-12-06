@@ -1970,6 +1970,8 @@ class CompanySettingsSerializer(serializers.ModelSerializer):
             'used_warranty_days',
             # notifications
             'order_notification_email',
+            # FISCAL-MAIL-COPY — the internal copy of each settled electronic document. `company.manage`.
+            'fiscal_copy_email',
             # CLIENT-SEC-01 — reviewing orders. Both off as created; changing
             # them also takes `settings.manage` (see the view).
             'risk_review_amount', 'hold_orders_pending_review',
@@ -2052,6 +2054,21 @@ class CompanySettingsSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 'Sube el logotipo desde este panel: tiene que ser una imagen de tu tienda.')
         return value
+
+    def validate_fiscal_copy_email(self, value):
+        """
+        FISCAL-MAIL-COPY. ONE plain address, or empty (no copy). The same check as the copy of a sale
+        (`order_document_copy.normalise_recipient`): no display name, no list, no line break.
+        """
+        from .order_document_copy import CopyAddressError, normalise_recipient
+
+        value = (value or '').strip()
+        if not value:
+            return ''
+        try:
+            return normalise_recipient(value)
+        except CopyAddressError as exc:
+            raise serializers.ValidationError(str(exc)) from None
 
     def validate_warranty_policy_text(self, value):
         """

@@ -3,6 +3,71 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-05 (noche) — SUNAT PRODUCCIÓN ACTIVA · primera factura real F001-60 aceptada · punto de control fiscal
+
+Esta entrada registra el estado real; no da por terminado nada que siga pendiente.
+
+**Producción (prod-02, R18.1 `6df349dc`, esquema 0201)**
+- **Cadena de activación**, cada paso con su GO del propietario:
+  - 12:03: migración de las credenciales a G6.
+  - 13:03: interruptor de producción encendido.
+  - 13:05: versión de PRODUCCIÓN activada por el MASTER.
+  - 14:03: interruptor G6 encendido.
+  - 15:34: consola en PRODUCCIÓN, con el preflight de producción en GO.
+- **Usuario SOL secundario el usuario secundario:** tiene los programas de envío del SEE. Credencial propia de la empresa, versión 4 activa.
+- **Primera factura real, F001-60:**
+  - Pedido #19, cliente con RUC, S/ 10.00, efectivo, Tienda principal.
+  - Primer envío: `0102 / 401 Authentication Failed`. Causa: el campo Clave del ingreso web de SOL tiene `maxlength=12` y corta sin avisar, así que la clave guardada era más larga que la real.
+  - La consulta de constancia (`0127`) confirmó que SUNAT no tenía el documento antes de reenviarlo.
+  - **Aceptada** a las 17:01: código 0, CDR guardado.
+  - El portal oficial de validez dice «comprobante de pago válido».
+  - Siguientes números: F001-61 y B001-193.
+- **Boletas: ninguna real todavía.** Falta una venta legítima y su GO. No hay ningún resumen diario.
+
+**Fusionado en master (nada desplegado)**
+- #496: aviso de producción sin el texto de «pruebas», y Clave SOL rechazada (401) en la consulta de constancia.
+- #497: comando `fiscal_daily_summary` para el resumen diario. Un envío interrumpido o incierto nunca se reenvía; también aplica a las comunicaciones de baja.
+- #498 (FISCAL-PDF-01): los descuentos se ven en A4, ticket de 80 mm y ESC/POS, tomados del XML firmado.
+- #499: copia por correo de cada comprobante aceptado, con XML, PDF y CDR.
+  - Destinatario cifrado por fila; panel de copias; migración `0203`.
+  - Tarea programada preparada, **sin instalar**.
+- #500: ADR de anulaciones y ajustes, con 15 preguntas abiertas para el propietario y el contador.
+- #502: plazo de baja con los dos relojes; notas de crédito sólo con los motivos 01, 02 y 06; una sola nota total viva.
+- #494: R18.1 y SUNAT-UNIFY.
+- #501: ADR Trade-In v2.
+
+**Implementado, parcial y pendiente**
+| Tema | Estado |
+|---|---|
+| Factura real en producción | IMPLEMENTADO (F001-60 aceptada) |
+| Boleta real y resumen diario | PENDIENTE: comando en master sin desplegar, falta venta y GO |
+| Copia fiscal por correo | IMPLEMENTADO en master; falta desplegar, configurar el correo y dar el GO de la tarea programada |
+| Descuentos en XML | IMPLEMENTADO |
+| Descuentos en A4 y ticket | IMPLEMENTADO en master |
+| Notas sobre boletas y baja de boletas | PENDIENTE (PR-5 y PR-6 del ADR) |
+| Motor y pantalla de anulaciones | PENDIENTE (PR-2 y PR-3 del ADR) |
+| Registro automático de la entrega (H3) | PENDIENTE (PR-4) |
+
+## 2026-12-05 — SUNAT-UNIFY-01: una sola integración SUNAT (#495 fusionado `e354629f`, sin desplegar) · migración de credenciales ensayada
+- Producción sigue en R18.1 `6df349dc`, esquema 0201, sana. Interruptores SUNAT y G6 apagados; 0 credenciales por
+  empresa; series de producción F001=60, B001=193, FC01=1, FD01=1 sin usar.
+- **Credenciales:** las de Configuración › Integraciones › SUNAT sirven para BETA y PRODUCCIÓN (comprobación de sólo
+  lectura, 06:45). No hay que volver a escribirlas: el kit `backups/sunat-g6-import-r181/` las copia a borradores de
+  black-dog-store con el código de R18.1 (ensayo sobre copia aislada PASS, 08:03).
+- **Fuente definitiva** con G6 encendido: la versión propia y activa de la empresa; la consola queda como origen de la
+  migración y respaldo sólo para la dueña de su RUC (ADR G6 §14).
+- #495 (página unificada, importación desde el panel, vista de estado) en master; se desplegará en una release propia
+  (puede ser R18.2 sin 0202) con su kit y su GO. No hace falta para activar SUNAT.
+- **Siguiente GO:** «GO migración credenciales SUNAT black-dog-store incluye borrador de producción».
+
+## 2026-12-04 noche — R18.1 `6df349dc` DESPLEGADA · BETA R18.1 completa (Resumen Diario aceptado) · series de producción creadas · NV-300 aplicado
+
+- R18.1 (#493): el Resumen Diario declara la tasa del IGV; SUNAT BETA lo rechazaba con 2992. Desplegada 21:57 con su GO;
+  R181POST sin fallos.
+- Evidencia BETA R18.1: factura, NC, ND, Resumen Diario y Comunicación de Baja aceptados por SUNAT BETA real.
+- Series de PRODUCCIÓN creadas desde la sesión MASTER del propietario: F001=60, B001=193, FC01=1, FD01=1.
+- NV-300 aplicado: próxima nota de venta NV-000300.
+- SUNAT producción sigue apagado; G6 apagado. Faltan los GO de credenciales, interruptores y consola.
 ## 2026-12-05 — Parte de pago v2 · PR C (rama `feat/tradein-wizard`, sobre PR B; sin fusionar ni desplegar)
 
 - Asistente de inspección en 10 pasos con borradores, avance, chips de la caja y valor en vivo de la vista previa del

@@ -29,12 +29,15 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .fiscal_config import FiscalConfigError, resolve_provider
+from .fiscal_note_services import FullCreditNoteExists
 from .fiscal_services import FiscalError
+from .fiscal_summary_services import CLAIM_IN_PROGRESS, CLAIM_INTERRUPTED, claim_state
 from .fiscal_views import (
-    CAP_FISCAL_ISSUE, CAP_FISCAL_VIEW, _NO_LEGACY_BRIDGE, _fiscal_document, issuing_credentials,
+    CAP_FISCAL_ISSUE, CAP_FISCAL_VIEW, _NO_LEGACY_BRIDGE, _fiscal_document, full_credit_note_refusal,
+    issuing_credentials,
 )
 from .fiscal_void_services import (
-    FiscalVoidInProgress, attest_not_granted, create_void_communication,
+    FiscalVoidInProgress, FiscalVoidInterrupted, attest_not_granted, create_void_communication,
     poll_void_communication, record_grant, sign_void_communication,
     submit_void_communication, void_deadline, void_send_blocked_reason,
 )
@@ -64,11 +67,17 @@ def void_payload(void: FiscalVoidCommunication) -> dict:
     # el estado por sí solo decía «sí» sobre una baja cuyo plazo ya había vencido, y
     # la interfaz seguía ofreciendo el botón. Un botón que ofrece lo que el backend va
     # a negar no es cortesía, es una trampa.
+    # Una marca de envío puesta: en curso, o interrumpido y quizá transmitido (revisión de #497).
+    # Una marca vieja (envío interrumpido) es incierta: se ofrece revisar, nunca enviar.
+    claim = claim_state(void) if not void.ticket else ''
+    submission_in_progress = claim == CLAIM_IN_PROGRESS
+    submission_interrupted = claim == CLAIM_INTERRUPTED
     can_submit = (
         void.status in (FiscalVoidStatus.SIGNED, FiscalVoidStatus.SUBMISSION_ERROR)
+        and not claim
         and void_send_blocked_reason(void) is None)
     can_poll = bool(void.ticket) and void.status == FiscalVoidStatus.SUBMITTED
-    can_recover = void.status == FiscalVoidStatus.SUBMISSION_UNKNOWN
+    can_recover = void.status == FiscalVoidStatus.SUBMISSION_UNKNOWN or submission_interrupted
     return {
         'id': void.pk,
         'identifier': void.identifier,
@@ -93,6 +102,8 @@ def void_payload(void: FiscalVoidCommunication) -> dict:
         'has_xml': bool(void.signed_xml),
         'has_cdr': bool(void.cdr_xml),
         'can_submit': can_submit,
+        'submission_interrupted': submission_interrupted,
+        'submission_in_progress': submission_in_progress,
         'can_poll': can_poll,
         # Resultado incierto: investigar en SUNAT, NO reenviar.
         'can_recover': can_recover,
@@ -248,6 +259,9 @@ class AdminFiscalDocumentVoidView(APIView):
             void = create_void_communication(
                 document.company, targets=[(document, reason)],
                 request_key=request_key)
+        except FullCreditNoteExists as exc:
+            # La baja la frena una NC total viva: se nombra igual que en la nota.
+            return full_credit_note_refusal(exc)
         except FiscalError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         except FiscalConfigError as exc:
@@ -324,8 +338,8 @@ class AdminFiscalVoidSubmitView(APIView):
         if refused:
             return refused
         try:
-            void = submit_void_communication(void, provider)
-        except FiscalVoidInProgress as exc:
+            void = submit_void_communication(void, provider, actor=request.user)
+        except (FiscalVoidInProgress, FiscalVoidInterrupted) as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
         except FiscalError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -363,7 +377,9 @@ class AdminFiscalVoidStatusView(APIView):
         if refused:
             return refused
         try:
-            result = poll_void_communication(void, provider)
+            result = poll_void_communication(void, provider, actor=request.user)
+        except FiscalVoidInterrupted as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
         except FiscalError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 

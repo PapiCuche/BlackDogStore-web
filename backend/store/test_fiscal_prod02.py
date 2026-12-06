@@ -129,7 +129,8 @@ class IssuingSwitchedOffSpendsNothingTest(_Base):
         with override_settings(**OFF):
             response = self.client_for().post(
                 f'/api/admin/fiscal-documents/{original.pk}/credit-notes/',
-                {'reason_code': '01', 'reason_description': 'ANULACION DE LA OPERACION'}, format='json')
+                {'reason_code': '01', 'reason_description': 'ANULACION DE LA OPERACION',
+                 'request_key': 'nc-0001'}, format='json')
         self.assert_refused_and_untouched(response, before, 1)
 
     def test_a_debit_note_reserves_nothing_when_issuing_is_off(self):

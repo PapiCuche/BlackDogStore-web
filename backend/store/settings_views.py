@@ -443,6 +443,7 @@ class AdminCompanySettingsView(APIView):
             # con la fila bloqueada antes de guardar y la anterior se libera
             # después, igual que las imágenes de la portada.
             previous_logo = settings_row.document_logo_url
+            previous_copy_email = settings_row.fiscal_copy_email
             with transaction.atomic():
                 if 'document_logo_url' in settings_changed:
                     try:
@@ -452,6 +453,28 @@ class AdminCompanySettingsView(APIView):
                     except DjangoValidationError as exc:
                         return Response(exc.message_dict, status=status.HTTP_400_BAD_REQUEST)
                 settings_ser.save()
+                if 'fiscal_copy_email' in settings_changed:
+                    # FISCAL-MAIL-COPY: the catch-up of `send_fiscal_copies` never mails what was settled
+                    # before the address existed.
+                    from django.utils import timezone
+
+                    from .order_document_copy import mask_email, recipient_digest
+
+                    CompanySettings.objects.filter(pk=settings_row.pk).update(
+                        fiscal_copy_email_set_at=timezone.now())
+                    new_copy_email = settings_ser.validated_data['fiscal_copy_email']
+                    # Owner, 2026-12-05: every change, both addresses masked and as digests, never in clear.
+                    AdminAuditLog.log(
+                        actor=request.user, action='fiscal_copy_email_changed',
+                        target_type='company', target_id=company.pk, company=company, request=request,
+                        metadata={
+                            'company_id': company.pk,
+                            'old_masked': mask_email(previous_copy_email) if previous_copy_email else '',
+                            'old_digest': recipient_digest(previous_copy_email) if previous_copy_email else '',
+                            'new_masked': mask_email(new_copy_email) if new_copy_email else '',
+                            'new_digest': recipient_digest(new_copy_email) if new_copy_email else '',
+                        },
+                    )
                 if 'document_logo_url' in settings_changed:
                     storefront_media.release(
                         [previous_logo], company=company, actor=request.user, request=request)

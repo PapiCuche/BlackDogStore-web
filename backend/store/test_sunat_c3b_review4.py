@@ -59,7 +59,8 @@ class ANoteAfterAPauseInTheWindowTest(_OrderRaceBase):
 
         with mock.patch('store.fiscal_config.resolve_note_series', side_effect=paused_meanwhile):
             response = self.cashier.post(f'/api/admin/fiscal-documents/{original.pk}/credit-notes/',
-                                         {'reason_code': '01', 'reason_description': 'ANULACION DE LA OPERACION'},
+                                         {'reason_code': '01', 'reason_description': 'ANULACION DE LA OPERACION',
+                                          'request_key': 'nc-0001'},
                                          format='json')
         self.assertEqual(seen.get('answer'), 200, response.content)
         self.assertEqual((response.status_code, response.json()['code']), (400, 'issuing_paused'))
@@ -76,7 +77,8 @@ class NotesSayWhyTheyCannotBeIssuedTest(_IssueBase):
         original = _accepted_original(self)
         with mock.patch('store.fiscal_config.new_documents_paused', return_value=True):
             response = self.cashier.post(f'/api/admin/fiscal-documents/{original.pk}/credit-notes/',
-                                         {'reason_code': '01', 'reason_description': 'ANULACION DE LA OPERACION'},
+                                         {'reason_code': '01', 'reason_description': 'ANULACION DE LA OPERACION',
+                                          'request_key': 'nc-0001'},
                                          format='json')
         self.assertEqual((response.status_code, response.json()['code']), (400, 'issuing_paused'))
 

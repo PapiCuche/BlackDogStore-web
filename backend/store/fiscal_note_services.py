@@ -42,8 +42,149 @@ from .models import (
     FiscalDocumentStatus, FiscalDocumentType,
 )
 
-#: Anulación total / devolución total: la nota refleja el original entero.
-FULL_REVERSAL_CREDIT_REASONS = ('01', '06')
+#: Los motivos del Catálogo N.º 09 que SIGNIFICAN una reversión total: 01 anulación
+#: de la operación, 02 anulación por error en el RUC y 06 devolución total. La nota de
+#: crédito de este módulo SIEMPRE refleja el original entero, así que son los únicos
+#: que admite (FISCAL-ANNUL-01, H2). Los demás (03 corrección de la descripción, 04/05
+#: descuentos, 07 devolución por ítem, 08 bonificación, 09 disminución en el valor, 10
+#: otros, 11/12 ajustes, 13 cuotas del crédito) piden importes propios —una NC
+#: parcial, que todavía no existe— y con el importe total declararían algo falso.
+FULL_REVERSAL_CREDIT_REASONS = ('01', '02', '06')
+
+
+def _refuse_partial_credit_reason(note_type: str, reason_code: str) -> None:
+    """
+    Niega un motivo de NC que no es una reversión total (H2). Antes de reservar nada.
+
+    También se llama al FIRMAR: una nota GENERADA antes de esta puerta con otro motivo
+    no se firma (defensa en profundidad).
+    """
+    if note_type != FiscalDocumentType.CREDIT_NOTE or reason_code in FULL_REVERSAL_CREDIT_REASONS:
+        return
+    extra = ''
+    if reason_code == '13':
+        extra = (' El motivo 13 corrige el monto pendiente o las cuotas de una factura AL CRÉDITO, con '
+                 'importe total 0 (validaciones 3260 y 3315 de SUNAT); este sistema sólo emite al contado.')
+    raise FiscalError(
+        f'Motivo {reason_code} del Catálogo N.º 09 no admitido: esta nota de crédito anula siempre el '
+        f'comprobante completo, así que sólo acepta los motivos 01, 02 y 06 (anulación de la operación, '
+        f'anulación por error en el RUC y devolución total).{extra} La nota de crédito parcial todavía no '
+        f'existe; no se gastó ningún número.')
+
+
+#: Una nota GENERADA sin clave de idempotencia y más vieja que esto se da por
+#: ABANDONADA: nadie puede reanudarla (reanudar es repetir la clave) y su firma ya no
+#: ocurrirá en la petición que la creó. El mismo margen que un envío en curso.
+ABANDONED_KEYLESS_NOTE_MINUTES = 30
+
+#: Estados en los que una nota no se firmó todavía.
+_UNSIGNED_STATES = (FiscalDocumentStatus.PENDING, FiscalDocumentStatus.GENERATED)
+
+
+class FiscalNoteConflict(FiscalError):
+    """La clave de idempotencia ya atendió OTRA petición sobre este original (409)."""
+
+
+class FullCreditNoteExists(FiscalError):
+    """
+    El original ya tiene una NC total VIVA (H4), y se dice CUÁL.
+
+    Si esa nota está GENERADA SIN FIRMAR (`pending_signature`), la petición nueva no es
+    una segunda nota: es casi siempre la misma, reintentada con otra clave porque el
+    cliente perdió la suya tras un fallo al firmar. No se firma aquí —una petición con
+    otra clave no reanuda nada en silencio—: se devuelven la nota y su clave para que el
+    cliente la reanude EXPLÍCITAMENTE con esa misma clave. Sin esto la nota bloquearía
+    para siempre la NC y la baja del comprobante.
+    """
+
+    def __init__(self, original: FiscalDocument, note: FiscalDocument, *, for_void: bool = False):
+        self.note = note
+        self.pending_signature = note.status in _UNSIGNED_STATES
+        if self.pending_signature:
+            tail = ('No se da de baja mientras esa nota exista.' if for_void
+                    else 'No se emite una segunda.')
+            message = (f'Hay una nota de crédito generada sin firmar ({note.document_id}) sobre '
+                       f'{original.document_id}. Reintenta con su misma clave para firmarla. {tail}')
+        elif for_void:
+            message = (f'{original.document_id} tiene la nota de crédito {note.document_id} '
+                       f'({note.get_status_display().lower()}) que lo anula por completo: no se da de baja.')
+        else:
+            message = (f'{original.document_id} ya tiene la nota de crédito {note.document_id} '
+                       f'({note.get_status_display().lower()}), que lo anula por completo: no se emite una '
+                       f'segunda. Sólo si SUNAT la rechaza o se da de baja se puede emitir otra.')
+        super().__init__(message)
+
+    @property
+    def code(self) -> str:
+        return 'credit_note_pending_signature' if self.pending_signature else 'credit_note_exists'
+
+    def note_payload(self) -> dict:
+        """Lo que el cliente necesita para reanudarla. La clave no es secreta: es la suya."""
+        return {'id': self.note.pk, 'identifier': self.note.document_id, 'status': self.note.status,
+                'request_key': self.note.note_request_key, 'note_reason_code': self.note.note_reason_code}
+
+
+def _dead_unsigned_note_q():
+    """
+    Las notas sin firmar que YA NO pueden firmarse ni reanudarse, y por eso no
+    bloquean el original (revisión de #502, hallazgo 1):
+
+    - una NC GENERADA con un motivo fuera de 01/02/06 —creada antes de la puerta H2—:
+      `sign_fiscal_note` la rechaza para siempre;
+    - una nota GENERADA SIN CLAVE con más de `ABANDONED_KEYLESS_NOTE_MINUTES`: la clave
+      es ahora obligatoria en la NC, y sin ella nadie puede volver a pedirla.
+
+    SU NÚMERO QUEDA GASTADO Y SIN ENVIAR. Nunca se borra ni se recicla: el correlativo
+    tiene un hueco que SUNAT no conoce, y qué se hace con él (dejarlo documentado,
+    explicarlo en una fiscalización) lo decide el contador, no este módulo. Hasta esta
+    puerta, el único camino que creaba notas era `create_fiscal_note` —desde
+    `POST …/credit-notes|debit-notes/` y `fiscal_beta_smoke`—, que aceptaba cualquier
+    motivo del Catálogo 09 y una clave vacía.
+    """
+    from datetime import timedelta
+
+    from django.db.models import Q
+
+    limite = timezone.now() - timedelta(minutes=ABANDONED_KEYLESS_NOTE_MINUTES)
+    return Q(status__in=_UNSIGNED_STATES) & (
+        ~Q(note_reason_code__in=FULL_REVERSAL_CREDIT_REASONS)
+        | (Q(note_request_key='') & Q(created_at__lt=limite)))
+
+
+def live_full_credit_note(original: FiscalDocument, *, exclude_pk=None) -> FiscalDocument | None:
+    """
+    La nota de crédito VIVA que ya anula `original` por completo, o `None` (H4).
+
+    Toda NC de este módulo es una reversión total, así que cualquiera cuenta, sea cual
+    sea su motivo. VIVA = todo lo que no sea rechazado por SUNAT ni dado de baja por
+    una RA ACEPTADA: generada (y reanudable por su clave), firmada, enviada, con error
+    de envío (se reintenta la misma), incierta y aceptada. Una RA todavía en vuelo no la
+    libera —falla cerrado: si SUNAT rechaza la baja, la nota sigue en pie—, y una RA
+    rechazada ya marcó su línea como superada. Las generadas que ya no pueden firmarse
+    no cuentan (`_dead_unsigned_note_q`).
+    """
+    from django.db.models import Exists, OuterRef
+
+    from .models import FiscalVoidCommunicationDocument, FiscalVoidStatus
+
+    dada_de_baja = FiscalVoidCommunicationDocument.objects.filter(
+        document=OuterRef('pk'), superseded=False,
+        void_communication__status__in=(FiscalVoidStatus.ACCEPTED,
+                                        FiscalVoidStatus.ACCEPTED_WITH_OBSERVATION))
+    qs = (FiscalDocument.objects
+          .filter(original_document=original, document_type=FiscalDocumentType.CREDIT_NOTE)
+          .exclude(status=FiscalDocumentStatus.REJECTED)
+          .exclude(Exists(dada_de_baja))
+          .exclude(_dead_unsigned_note_q()))
+    if exclude_pk is not None:
+        qs = qs.exclude(pk=exclude_pk)
+    return qs.defer('cdr_raw', 'cdr_zip', 'signed_xml').order_by('pk').first()
+
+
+def _refuse_second_full_credit_note(original: FiscalDocument, *, exclude_pk=None) -> None:
+    live = live_full_credit_note(original, exclude_pk=exclude_pk)
+    if live is not None:
+        raise FullCreditNoteExists(original, live)
 
 
 def _original_is_eligible(original: FiscalDocument) -> None:
@@ -118,16 +259,30 @@ def create_fiscal_note(original: FiscalDocument, *, note_type: str,
     if reason_code not in catalog:
         raise FiscalError(
             f'Motivo {reason_code!r} no está en el Catálogo N.º {which}.')
+    # H2: y en la NC, sólo los motivos de una reversión total. Antes de reservar nada.
+    _refuse_partial_credit_reason(note_type, reason_code)
+    # Y con CLAVE (revisión de #502): una NC sin clave que quedara GENERADA —la firma
+    # falló después del número— no se podría reanudar y bloquearía el original.
+    if note_type == FiscalDocumentType.CREDIT_NOTE and not request_key:
+        raise FiscalError(
+            'Una nota de crédito exige una clave de idempotencia (request_key): sin ella, un reintento '
+            'no puede reanudar la nota ya numerada. No se gastó ningún número.')
 
     _original_is_eligible(original)
 
-    # Idempotencia: una misma clave sobre el mismo original da la MISMA nota.
+    # Idempotencia: una misma clave sobre el mismo original da la MISMA nota, si es la
+    # MISMA petición; si no, `FiscalNoteConflict`.
+    asked = dict(note_type=note_type, reason_code=reason_code,
+                 taxable_amount=taxable_amount, tax_amount=tax_amount)
     if request_key:
-        existing = FiscalDocument.objects.filter(
-            original_document=original, note_request_key=request_key,
-        ).exclude(status=FiscalDocumentStatus.REJECTED).order_by('-pk').first()
+        existing = _same_request(original, request_key, **asked)
         if existing is not None:
             return existing, False
+
+    # H4: una sola NC total viva por original. Aquí, la negativa rápida; la que manda
+    # es la de abajo, bajo el bloqueo de la fila del original.
+    if note_type == FiscalDocumentType.CREDIT_NOTE:
+        _refuse_second_full_credit_note(original)
 
     # Importes por TIPO, no por lo que traiga el cuerpo:
     #
@@ -189,6 +344,19 @@ def create_fiscal_note(original: FiscalDocument, *, note_type: str,
             # a console switched to another environment meanwhile is `environment_changed`.
             fiscal_config.lock_environment(exclusive=False)
             issuing_still_running(had_console=had_console)
+            # BAJO EL BLOQUEO DE LA FILA DEL ORIGINAL, antes del número. Dos notas con
+            # claves distintas, o una nota y una baja (`create_void_communication` toma el
+            # mismo bloqueo), llegan a la vez: la fila las pone en cola y la segunda relee
+            # lo que la primera ya confirmó. Una negativa aquí no gasta nada.
+            locked = (FiscalDocument.objects.select_for_update()
+                      .defer('cdr_raw', 'cdr_zip').get(pk=original.pk))
+            _original_is_eligible(locked)
+            if request_key:
+                existing = _same_request(original, request_key, **asked)
+                if existing is not None:
+                    return existing, False
+            if note_type == FiscalDocumentType.CREDIT_NOTE:
+                _refuse_second_full_credit_note(original)        # H4
             number = _reserve(series)
             _environment_still(original.company, series, None)
             note = FiscalDocument.objects.create(
@@ -225,13 +393,42 @@ def create_fiscal_note(original: FiscalDocument, *, note_type: str,
     except IntegrityError:
         # Carrera de idempotencia: otra petición con la misma clave ganó.
         if request_key:
-            existing = FiscalDocument.objects.filter(
-                original_document=original, note_request_key=request_key,
-            ).exclude(status=FiscalDocumentStatus.REJECTED).order_by('-pk').first()
+            existing = _same_request(original, request_key, **asked)
             if existing is not None:
                 return existing, False
         raise
     return note, True
+
+
+def _same_request(original: FiscalDocument, request_key: str, *, note_type: str, reason_code: str,
+                  taxable_amount: Decimal | None, tax_amount: Decimal | None) -> FiscalDocument | None:
+    """
+    La nota que ya atendió esta clave sobre este original (no rechazada), si la hay.
+
+    Y COMPRUEBA QUE SEA LA MISMA PETICIÓN (revisión de #502, hallazgo 2). La clave es
+    única por original sin mirar el tipo (`fiscal_note_idempotent_per_original`), así
+    que devolver lo que haya bajo ella daría un «listo» sobre una nota distinta de la
+    pedida: otro tipo, otro motivo u otro cargo. Ante ese choque, `FiscalNoteConflict`.
+    """
+    existing = FiscalDocument.objects.filter(
+        original_document=original, note_request_key=request_key,
+    ).exclude(status=FiscalDocumentStatus.REJECTED).defer('cdr_raw', 'cdr_zip').order_by('-pk').first()
+    if existing is None:
+        return None
+    differs = []
+    if existing.document_type != note_type:
+        differs.append('el tipo de nota')
+    if existing.note_reason_code != reason_code:
+        differs.append('el motivo')
+    if (note_type == FiscalDocumentType.DEBIT_NOTE and existing.document_type == note_type
+            and (existing.taxable_amount, existing.tax_amount) != (taxable_amount, tax_amount)):
+        differs.append('el importe')
+    if differs:
+        raise FiscalNoteConflict(
+            f'La clave de idempotencia {request_key!r} ya se usó para {existing.document_id} sobre '
+            f'{original.document_id} con otro contenido ({", ".join(differs)}). Use una clave nueva para '
+            f'otra petición: reutilizarla daría por hecha una nota que no se pidió.')
+    return existing
 
 
 def _discounted_original_lines(signed_xml) -> list[bool]:
@@ -350,6 +547,12 @@ def sign_fiscal_note(note: FiscalDocument, *, key_pem: bytes,
     # G6: and only with credentials resolved for THIS note's environment.
     from .fiscal_config import refuse_credentials_of_another_environment
     refuse_credentials_of_another_environment(credentials_environment, note.environment)
+    # H2, defensa en profundidad: una nota generada antes de la puerta con otro motivo.
+    _refuse_partial_credit_reason(note.document_type, note.note_reason_code)
+    # H4 al firmar: una NC generada que dejó de contar (abandonada) no se resucita si
+    # entretanto otra NC total ocupó su lugar.
+    if note.document_type == FiscalDocumentType.CREDIT_NOTE:
+        _refuse_second_full_credit_note(note.original_document, exclude_pk=note.pk)
 
     data = _note_to_data(note)
     try:

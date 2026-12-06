@@ -23,15 +23,26 @@ autorización.
 
 DOS PUERTAS QUE FALLAN CERRADO
 ------------------------------
-1. El PLAZO se cuenta desde `cdr_accepted_at` (artículo 14.1.b: «hasta el sétimo
-   día calendario contado a partir del día calendario siguiente de haber recibido la
-   respectiva CDR con estado de aceptada»). Sin esa fecha no hay plazo demostrable y
+1. El PLAZO son DOS relojes, y manda el que vence antes (FISCAL-ANNUL-01, H1):
+   - la norma (artículo 14.1.b, texto de la RS 114-2019) cuenta siete días
+     calendario «a partir del día calendario siguiente de haber recibido la
+     respectiva CDR con estado de aceptada» → `cdr_accepted_at` + 7;
+   - el validador de SUNAT (error 2957, hoja «Comunicación de Baja1_0») rechaza la
+     baja si entre su recepción y la FECHA DE EMISIÓN del documento hay más de siete
+     días → fecha de emisión en Lima + 7. Desde el 01-01-2027 la RS 000048-2026
+     cuenta también desde la generación.
+   `cdr_accepted_at` es el momento en que ESTE sistema registró la aceptación (al
+   enviar o al conciliar, quizá días después de emitir), así que por sí solo podía
+   permitir una baja que SUNAT rechaza. Sin fecha de CDR no hay plazo demostrable y
    no se emite.
 2. El OTORGAMIENTO: sólo se da de baja lo NO otorgado. `granted_at` nulo significa
    DESCONOCIDO, no «no otorgado», así que también niega. Hoy nada registra la
-   entrega —el mostrador imprime y entrega sin dejar rastro—, de modo que en la
-   práctica esta puerta niega casi todo: es deliberado. Es la diferencia entre
-   negarse y anular la numeración de un comprobante que el cliente ya tiene.
+   entrega —el mostrador imprime el ticket, el PDF se descarga y la copia por correo
+   sale (`order_document_copy`) sin llamar a `record_grant`—, de modo que la puerta
+   DESCANSA ENTERA en la atestación de una persona (`attest_not_granted`). Registrar
+   la entrega automáticamente es FISCAL-ANNUL-01 PR-4 (GRANT-EVIDENCE-01). Mientras
+   tanto esta puerta niega casi todo: es deliberado. Es la diferencia entre negarse y
+   anular la numeración de un comprobante que el cliente ya tiene.
 """
 
 from __future__ import annotations
@@ -48,15 +59,22 @@ from .fiscal import packaging, schema, signing
 from .fiscal.provider import ProviderOutcome, SummaryOutcome, TicketStatus
 from .fiscal.void import VoidData, VoidLine, VoidStructureError, build_void_xml
 from .fiscal_services import FiscalError, keep_unreadable_zip, record_cdr_evidence, refuse_other_environment
-from .fiscal_summary_services import STALE_SUBMISSION_MINUTES
+from .fiscal_summary_services import (
+    STALE_SUBMISSION_MINUTES, interrupted_message, mark_interrupted, settle_interrupted_claim,
+)
 from .models import (
     FiscalDocument, FiscalDocumentStatus, FiscalDocumentType, FiscalGrantMethod,
     FiscalVoidCommunication, FiscalVoidCommunicationDocument, FiscalVoidStatus,
 )
 
 #: Artículo 14.1.b: hasta el SÉPTIMO día calendario contado a partir del día
-#: siguiente de haber recibido la CDR aceptada.
+#: siguiente de haber recibido la CDR aceptada. Y el validador (2957) lo cuenta desde
+#: la emisión: se aplican los dos relojes (`void_deadline_basis`).
 VOID_PLAZO_DAYS = 7
+
+#: Qué reloj fija el plazo, tal como se nombra en un rechazo.
+DEADLINE_FROM_ISSUE = 'la fecha de emisión (validación 2957 de SUNAT)'
+DEADLINE_FROM_CDR = 'la recepción de la CDR aceptada (artículo 14.1.b)'
 
 #: Los tipos que se dan de baja por ESTE canal. La boleta no está: se anula
 #: informándola en el Resumen Diario, que es otro documento y otro plazo
@@ -83,10 +101,18 @@ _CDR_OUTCOME_TO_STATUS = {
 
 #: Los bytes del CDR y el ZIP del comprobante: un recorrido de líneas no los necesita (#179).
 _DOCUMENT_BLOBS = ('document__cdr_raw', 'document__cdr_zip')
+_OWN_BLOBS = ('cdr_raw', 'cdr_zip')
 
 
 class FiscalVoidInProgress(Exception):
     """Ya hay un envío de esta comunicación en curso. No es un error del usuario."""
+
+
+_VOID_INTERRUPTED_ACTION = 'fiscal_void_submission_interrupted'
+
+
+class FiscalVoidInterrupted(FiscalError):
+    """Un envío anterior empezó y nunca terminó: la comunicación pasó a incierta. No se envía."""
 
 
 @dataclass
@@ -174,15 +200,39 @@ def attest_not_granted(document: FiscalDocument, *, actor, reason: str
 
 # --- elegibilidad -----------------------------------------------------------
 
+def void_deadline_basis(document: FiscalDocument):
+    """
+    `(último día, reloj que lo fija)` de la baja de este comprobante, o `(None, '')`
+    si no se puede determinar.
+
+    DOS RELOJES, MANDA EL MÁS ESTRICTO (H1). La fecha de emisión es la LEGAL, la del
+    XML firmado (`issued_at` congelado), en hora de Lima (`TIME_ZONE`): a las 23:30
+    de Lima ya es el día siguiente en UTC, y contar sobre la fecha UTC daría un día
+    de más. Sin fecha de CDR aceptada el plazo no es demostrable aunque la emisión
+    lo sea: falla cerrado, como siempre.
+    """
+    if document.cdr_accepted_at is None or document.issued_at is None:
+        return None, ''
+    # La zona de la instalación (`TIME_ZONE`, America/Lima), no la que una petición
+    # pudiera haber activado.
+    lima = timezone.get_default_timezone()
+    por_emision = (timezone.localtime(document.issued_at, lima).date()
+                   + timedelta(days=VOID_PLAZO_DAYS))
+    por_cdr = (timezone.localtime(document.cdr_accepted_at, lima).date()
+               + timedelta(days=VOID_PLAZO_DAYS))
+    # La CDR nunca llega antes de emitir (`issued_at` ≤ `cdr_accepted_at`), así que en la
+    # práctica manda la emisión; el segundo reloj queda como defensa y sostiene la negativa sin CDR.
+    if por_emision <= por_cdr:
+        return por_emision, DEADLINE_FROM_ISSUE
+    return por_cdr, DEADLINE_FROM_CDR
+
+
 def void_deadline(document: FiscalDocument):
     """
     El ÚLTIMO día en que se admite la baja de este comprobante, o `None` si no se
     puede determinar (sin fecha de CDR aceptada no hay plazo demostrable).
     """
-    if document.cdr_accepted_at is None:
-        return None
-    recibido = timezone.localtime(document.cdr_accepted_at).date()
-    return recibido + timedelta(days=VOID_PLAZO_DAYS)
+    return void_deadline_basis(document)[0]
 
 
 def void_send_blocked_reason(void: FiscalVoidCommunication, *, today=None):
@@ -204,14 +254,15 @@ def void_send_blocked_reason(void: FiscalVoidCommunication, *, today=None):
     """
     today = today or timezone.localdate()
     for row in void.lines.select_related('document').defer(*_DOCUMENT_BLOBS).all():
-        limite = void_deadline(row.document)
+        limite, reloj = void_deadline_basis(row.document)
         if limite is None:
             return (f'No consta cuándo se recibió la CDR aceptada de '
                     f'{row.document.document_id}: el plazo no es demostrable. '
                     f'REQUIERE REVISIÓN OPERATIVA/TRIBUTARIA.')
         if today > limite:
             return (f'El plazo para dar de baja {row.document.document_id} venció el '
-                    f'{limite.isoformat()}. Una comunicación firmada fuera de plazo '
+                    f'{limite.isoformat()}, siete días calendario desde {reloj}. '
+                    f'Una comunicación firmada fuera de plazo '
                     f'no se transmite: su fecha de generación está congelada y no se '
                     f'puede refrescar sin emitir otra.')
     return None
@@ -254,9 +305,10 @@ def check_void_eligible(document: FiscalDocument, *, today=None) -> None:
             f'{document.document_id} no tiene CDR aceptada: la comunicación de baja '
             f'exige que SUNAT ya lo haya aceptado.')
 
-    # PUERTA DEL PLAZO (artículo 14.1.b). Sin fecha demostrable de recepción de la
-    # CDR aceptada no se inventa una: se niega y se pide revisión.
-    limite = void_deadline(document)
+    # PUERTA DEL PLAZO (artículo 14.1.b y validación 2957): los dos relojes, el más
+    # estricto. Sin fecha demostrable de recepción de la CDR aceptada no se inventa
+    # una: se niega y se pide revisión.
+    limite, reloj = void_deadline_basis(document)
     if limite is None:
         raise FiscalError(
             f'{document.document_id} está aceptado pero no consta CUÁNDO se recibió '
@@ -265,13 +317,16 @@ def check_void_eligible(document: FiscalDocument, *, today=None) -> None:
     if today > limite:
         raise FiscalError(
             f'El plazo para dar de baja {document.document_id} venció el '
-            f'{limite.isoformat()} (siete días calendario desde el día siguiente de '
-            f'recibir la CDR aceptada). No se emite la baja, y NO se sustituye por '
+            f'{limite.isoformat()} (siete días calendario desde el día siguiente a '
+            f'{reloj}). No se emite la baja, y NO se sustituye por '
             f'una nota de crédito automáticamente: si el comprobante no fue '
             f'otorgado, REQUIERE REVISIÓN OPERATIVA/TRIBUTARIA.')
 
     # PUERTA DEL OTORGAMIENTO. El artículo 14 sólo admite dar de baja documentos NO
-    # OTORGADOS, y eso hay que DEMOSTRARLO, no deducirlo de un silencio.
+    # OTORGADOS, y eso hay que DEMOSTRARLO, no deducirlo de un silencio. HOY descansa
+    # sólo en la atestación de una persona: ni el ticket del mostrador, ni la
+    # descarga del PDF, ni la copia por correo registran la entrega (H3; el registro
+    # automático es FISCAL-ANNUL-01 PR-4).
     if document.granted_at is not None:
         raise FiscalError(
             f'{document.document_id} fue OTORGADO el '
@@ -301,6 +356,17 @@ def check_void_eligible(document: FiscalDocument, *, today=None) -> None:
         raise FiscalError(
             f'{document.document_id} tiene una nota ACEPTADA en su contra: se '
             f'corrigió con una nota, no se da de baja. La nota no se invalida.')
+
+    # Y en sentido inverso de la nota: una NC total VIVA —aún sin aceptar— ya anula el
+    # comprobante. Dar de baja su numeración mientras esa nota viaja dejaría dos
+    # anulaciones en vuelo, y la nota ya niega una baja viva (`_original_is_eligible`).
+    from .fiscal_note_services import FullCreditNoteExists, live_full_credit_note
+
+    nota = live_full_credit_note(document)
+    if nota is not None:
+        # Si está GENERADA sin firmar, el rechazo la nombra igual que el de la nota:
+        # con su clave, para que se reanude (o la decida el contador).
+        raise FullCreditNoteExists(document, nota, for_void=True)
 
     if FiscalVoidCommunicationDocument.objects.filter(
             document=document, superseded=False).exists():
@@ -401,6 +467,15 @@ def create_void_communication(company, *, targets, environment=None,
     for _ in range(5):
         try:
             with transaction.atomic():
+                # El MISMO bloqueo que toma una nota (`create_fiscal_note`): las filas de
+                # los comprobantes, en orden de pk. Una nota y una baja sobre el mismo
+                # comprobante se ponen en cola, y la segunda relee lo que la primera
+                # confirmó antes de reservar nada.
+                frescos = {
+                    d.pk: d for d in FiscalDocument.objects.select_for_update()
+                    .filter(pk__in=esperados).defer(*_OWN_BLOBS).order_by('pk')}
+                for document, _motivo in targets:
+                    check_void_eligible(frescos[document.pk])
                 usados = list(
                     FiscalVoidCommunication.objects.select_for_update().filter(
                         company=company, environment=environment,
@@ -510,7 +585,7 @@ def sign_void_communication(void: FiscalVoidCommunication, *, key_pem: bytes,
 
 # --- envío y consulta -------------------------------------------------------
 
-def submit_void_communication(void: FiscalVoidCommunication, provider
+def submit_void_communication(void: FiscalVoidCommunication, provider, *, actor=None
                               ) -> FiscalVoidCommunication:
     """
     Envía la comunicación por `sendSummary` y PERSISTE el ticket antes de nada.
@@ -519,6 +594,10 @@ def submit_void_communication(void: FiscalVoidCommunication, provider
     se llama a SUNAT y se guarda el ticket bajo bloqueo. Dos envíos simultáneos no
     crean dos tickets. Un envío TRANSMITIDO SIN TICKET queda INCIERTO y no se
     reenvía por el flujo normal: podría duplicar la baja en SUNAT.
+
+    Igual que el resumen: una marca «en curso» que nunca se cerró y ya pasó la ventana
+    es un envío interrumpido que pudo salir. Pasa a SUBMISSION_UNKNOWN, se audita y se
+    niega con `FiscalVoidInterrupted`; nunca se reenvía.
     """
     refuse_other_environment(void, provider)
     if not void.signed_xml:
@@ -553,8 +632,15 @@ def submit_void_communication(void: FiscalVoidCommunication, provider
         if fresh.submitting_since and fresh.submitting_since >= limite:
             raise FiscalVoidInProgress(
                 f'Ya hay un envío en curso para {fresh.identifier}. Espere.')
-        fresh.submitting_since = timezone.now()
-        fresh.save(update_fields=['submitting_since', 'updated_at'])
+        interrupted = fresh.submitting_since is not None
+        if interrupted:
+            mark_interrupted(fresh, unknown_status=FiscalVoidStatus.SUBMISSION_UNKNOWN,
+                             action=_VOID_INTERRUPTED_ACTION, target_type='fiscal_void_communication', actor=actor)
+        else:
+            fresh.submitting_since = timezone.now()
+            fresh.save(update_fields=['submitting_since', 'updated_at'])
+    if interrupted:
+        raise FiscalVoidInterrupted(interrupted_message(fresh.identifier))
 
     name = packaging.void_name(
         _issuer_ruc(fresh), fresh.issue_date, fresh.correlativo)
@@ -587,7 +673,7 @@ def submit_void_communication(void: FiscalVoidCommunication, provider
     return fresh
 
 
-def poll_void_communication(void: FiscalVoidCommunication, provider
+def poll_void_communication(void: FiscalVoidCommunication, provider, *, actor=None
                             ) -> VoidPollResult:
     """
     Consulta el ticket (`getStatus`) y aplica el CDR-Baja si el proceso terminó.
@@ -597,6 +683,12 @@ def poll_void_communication(void: FiscalVoidCommunication, provider
     """
     refuse_other_environment(void, provider)
     if not void.ticket:
+        # Como el resumen: una marca de envío vieja sin ticket es un envío interrumpido.
+        if settle_interrupted_claim(
+                FiscalVoidCommunication, void.pk, submittable=_SUBMITTABLE_STATES,
+                unknown_status=FiscalVoidStatus.SUBMISSION_UNKNOWN, action=_VOID_INTERRUPTED_ACTION,
+                target_type='fiscal_void_communication', actor=actor):
+            raise FiscalVoidInterrupted(interrupted_message(void.identifier))
         raise FiscalError(
             'La comunicación de baja no tiene ticket: no se ha enviado o el envío '
             'quedó incierto. Envíela antes de consultar.')
@@ -655,6 +747,12 @@ def _apply_void_cdr(void: FiscalVoidCommunication, cdr) -> VoidPollResult:
             # para poder intentarlo en otra. NO se da por dado de baja nada, y NO se
             # borra la intención: la fila queda, marcada como superada.
             fresh.lines.update(superseded=True)
+        elif fresh.is_accepted:
+            # FISCAL-MAIL-COPY: la copia interna de la baja aceptada. La fila se escribe aquí (savepoint
+            # propio, nunca rompe esta transacción); el envío, un intento, sale después del commit.
+            from .fiscal_mail_copy import enqueue as enqueue_fiscal_copy
+
+            enqueue_fiscal_copy(send=True, void_ids=[fresh.pk])
 
     return VoidPollResult(fresh, 'reconciled', sunat_code=cdr.response_code,
                           safe_message=cdr.safe_message)

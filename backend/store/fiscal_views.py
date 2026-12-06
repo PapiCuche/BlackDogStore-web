@@ -253,6 +253,9 @@ def document_payload(document: FiscalDocument) -> dict:
         'original_document_id': document.original_document_id,
         'note_reason_code': document.note_reason_code,
         'note_reason_description': document.note_reason_description,
+        # La clave de idempotencia de la nota. No es secreta: es la del propio cliente,
+        # y es lo único que reanuda una nota que quedó generada sin firmar.
+        'request_key': document.note_request_key,
         # El código y el mensaje de SUNAT ya vienen saneados por el adaptador.
         'response_code': document.sunat_response_code,
         'response_message': document.sunat_response_message,
@@ -534,6 +537,18 @@ class AdminOrderFiscalDocumentView(APIView):
         )
 
 
+def full_credit_note_refusal(exc) -> Response:
+    """
+    H4 dicho con la nota que lo causa. Una NC GENERADA sin firmar es 409
+    `credit_note_pending_signature`, con su id, número, clave y motivo: el cliente la
+    reanuda repitiendo ESA clave (nunca se firma en una petición que trajo otra). Una
+    firmada o posterior mantiene el 400 de siempre, ahora con su id y número.
+    """
+    return Response({'detail': str(exc), 'code': exc.code, 'note': exc.note_payload()},
+                    status=(status.HTTP_409_CONFLICT if exc.pending_signature
+                            else status.HTTP_400_BAD_REQUEST))
+
+
 def _parse_note_amount(raw) -> "Decimal | None":
     """Un importe del cuerpo, si viene. Vacío = ausente. Basura = error."""
     from decimal import Decimal, InvalidOperation
@@ -571,7 +586,9 @@ class _AdminFiscalNoteView(APIView):
     note_type: str = ''
 
     def post(self, request, pk):
-        from .fiscal_note_services import create_fiscal_note, sign_fiscal_note
+        from .fiscal_note_services import (
+            FiscalNoteConflict, FullCreditNoteExists, create_fiscal_note, sign_fiscal_note,
+        )
 
         original, error = _fiscal_document(request, pk, CAP_FISCAL_ISSUE)
         if error:
@@ -591,6 +608,14 @@ class _AdminFiscalNoteView(APIView):
         if not reason_code or not reason_description:
             return Response(
                 {'detail': 'Una nota necesita un motivo y su descripción.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if self.note_type == FiscalDocumentType.CREDIT_NOTE and not request_key:
+            # Revisión de #502: sin clave, una NC que quedara generada (la firma falló
+            # después del número) no se podría reanudar. El servicio lo niega también.
+            return Response(
+                {'detail': 'Una nota de crédito exige una clave de idempotencia (request_key): '
+                           'sin ella, un reintento no puede reanudar la nota ya numerada.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -637,6 +662,12 @@ class _AdminFiscalNoteView(APIView):
         except FiscalEnvironmentUnavailable as exc:
             return config_refusal(request, original.company, exc, endpoint=f'fiscal_note_{self.note_type}',
                                   target_type='fiscal_document', target_id=original.pk)
+        except FiscalNoteConflict as exc:
+            # La clave ya atendió otra petición: no es un error del contenido, es un choque.
+            return Response({'detail': str(exc), 'code': 'request_key_conflict'},
+                            status=status.HTTP_409_CONFLICT)
+        except FullCreditNoteExists as exc:
+            return full_credit_note_refusal(exc)
         except FiscalError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         except FiscalConfigError as exc:
@@ -920,6 +951,176 @@ class AdminFiscalDocumentCdrView(APIView):
         response = _artifact_response(document.cdr_xml, name)
         response['X-CDR-Evidence'] = 'text-only'
         return response
+
+
+def _send_copy_response(request, company, target, *, document=None, void=None):
+    """
+    FISCAL-MAIL-COPY. One manual copy of a document or a void communication, audited, answered.
+
+    To the address the target's company has configured NOW (sealed on the new row), never to one written in the
+    request: the body is not read. The audit row and the answer carry the address masked, never in clear.
+    """
+    from . import fiscal_mail_copy
+    from .models import FiscalDocumentMailDelivery as Delivery
+
+    try:
+        delivery = fiscal_mail_copy.send_manual_copy(actor=request.user, document=document, void=void)
+    except fiscal_mail_copy.FiscalCopyUnavailable as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    if delivery is None:
+        return Response({'detail': 'Ya se está enviando esta copia. Inténtalo en un momento.'},
+                         status=status.HTTP_409_CONFLICT)
+
+    sent = delivery.status == Delivery.Status.SENT
+    AdminAuditLog.log(
+        actor=request.user,
+        action='fiscal_document_copy_sent' if sent else 'fiscal_document_copy_failed',
+        target_type='fiscal_document' if document is not None else 'fiscal_void_communication',
+        target_id=target.pk,
+        company=company,
+        metadata={
+            **({'document_id': document.pk, 'document': document.document_id,
+                'document_type': document.document_type} if document is not None
+               else {'void_communication_id': void.pk, 'void_communication': void.identifier}),
+            'delivery_id': delivery.pk,
+            'recipient_masked': delivery.recipient_masked,
+            'recipient_digest': delivery.recipient_digest,
+            'attachments': delivery.attachments,
+            'result': delivery.status,
+            'error': delivery.last_error,
+        },
+        request=request,
+    )
+    body = {
+        'delivery_id': delivery.pk,
+        'status': delivery.status,
+        'recipient_masked': delivery.recipient_masked,
+        'attachments': delivery.attachments,
+    }
+    if sent:
+        return Response({**body, 'detail': f'Copia enviada a {delivery.recipient_masked}.'})
+    if delivery.status == Delivery.Status.SKIPPED:
+        return Response({**body, 'detail': delivery.last_error}, status=status.HTTP_400_BAD_REQUEST)
+    return Response(
+        {**body, 'code': 'smtp_failed',
+         'detail': 'El servidor de correo no aceptó el envío. Revisa la configuración de correo e '
+                   'inténtalo de nuevo.'},
+        status=status.HTTP_502_BAD_GATEWAY,
+    )
+
+
+class AdminFiscalDocumentSendCopyView(APIView):
+    """
+    POST /api/admin/fiscal-documents/{pk}/send-copy/ — FISCAL-MAIL-COPY: volver a enviar la copia interna.
+
+    A la dirección que la EMPRESA DEL COMPROBANTE tiene configurada (`fiscal_copy_email`), sellada en la fila
+    nueva (`copy_manual`); nunca a una que se escriba aquí. `company.manage`, porque esa dirección es parte de
+    la configuración de la empresa. Otra empresa u otra sucursal: 404, como uno que no existe. Auditado con la
+    dirección ENMASCARADA y su huella.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+    throttle_classes = [FiscalIssueThrottle]
+
+    def post(self, request, pk):
+        document, error = _fiscal_document(request, pk, 'company.manage')
+        if error:
+            return error
+        return _send_copy_response(request, document.company, document, document=document)
+
+
+class AdminFiscalVoidSendCopyView(APIView):
+    """
+    POST /api/admin/fiscal-void-communications/{pk}/send-copy/ — la copia interna de una baja ACEPTADA.
+
+    Igual que la del comprobante: `company.manage`, la dirección configurada ahora (sellada), auditada
+    enmascarada. Una baja de otra empresa o de otra sucursal: 404.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+    throttle_classes = [FiscalIssueThrottle]
+
+    def post(self, request, pk):
+        from .fiscal_void_views import _void
+
+        company, void, error = _void(request, pk, 'company.manage')
+        if error:
+            return error
+        return _send_copy_response(request, company, void, void=void)
+
+
+class AdminFiscalCopiesView(APIView):
+    """
+    GET /api/admin/fiscal-copies/?company=<id> — «Copias fiscales por correo».
+
+    `company.view`. The address MASKED unless the caller holds `company.manage`; the counts (sent today,
+    pending, failed), the last send, and the last 20 pending or failed copies — of documents the caller can
+    see (`visible_orders`) and of void communications of those documents. Never the sealed recipient.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+    throttle_classes = [FiscalReadThrottle]
+
+    ROWS = 20
+
+    def get(self, request):
+        from django.db.models import Q
+        from django.utils import timezone
+
+        from .company_settings import get_company_settings
+        from .models import FiscalDocumentMailDelivery as Delivery
+        from .order_document_copy import mask_email
+        from .tenancy import has_capability
+
+        company, error = _company_context(request, 'company.view', _NO_LEGACY_BRIDGE)
+        if error:
+            return error
+        may_manage = has_capability(request.user, company, 'company.manage')
+        visible = visible_orders(request.user, company)
+        scoped = Delivery.objects.filter(company=company).filter(
+            Q(document__order__in=visible)
+            | Q(void_communication__lines__document__order__in=visible)).distinct()
+
+        row = get_company_settings(company)
+        raw = (getattr(row, 'fiscal_copy_email', '') or '').strip()
+        today = timezone.localtime().replace(hour=0, minute=0, second=0, microsecond=0)
+        last = (scoped.filter(status=Delivery.Status.SENT, sent_at__isnull=False)
+                .select_related('document', 'void_communication').order_by('-sent_at').first())
+        rows = list(scoped.filter(status__in=(Delivery.Status.PENDING, Delivery.Status.FAILED))
+                    .select_related('document', 'void_communication').order_by('-pk')[:self.ROWS])
+        return Response({
+            'address': raw if may_manage else (mask_email(raw) if raw else ''),
+            'address_configured': bool(raw),
+            'can_resend': may_manage,
+            'counts': {
+                'sent_today': scoped.filter(status=Delivery.Status.SENT, sent_at__gte=today).count(),
+                'pending': scoped.filter(status=Delivery.Status.PENDING).count(),
+                'failed': scoped.filter(status=Delivery.Status.FAILED).count(),
+            },
+            'last_sent': None if last is None else {
+                'sent_at': last.sent_at, **self._target(last),
+            },
+            'rows': [{
+                'id': delivery.pk,
+                'kind': delivery.kind,
+                'status': delivery.status,
+                'attempts': delivery.attempts,
+                'last_error': delivery.last_error,
+                'recipient_masked': delivery.recipient_masked,
+                'created_at': delivery.created_at,
+                **self._target(delivery),
+            } for delivery in rows],
+        })
+
+    @staticmethod
+    def _target(delivery) -> dict:
+        if delivery.document_id:
+            return {'target_type': 'document', 'target_id': delivery.document_id,
+                    'target_label': delivery.document.document_id,
+                    'resend_url': f'/admin/fiscal-documents/{delivery.document_id}/send-copy/'}
+        return {'target_type': 'void', 'target_id': delivery.void_communication_id,
+                'target_label': delivery.void_communication.identifier,
+                'resend_url': f'/admin/fiscal-void-communications/{delivery.void_communication_id}/send-copy/'}
 
 
 #: CUÁNDO SE PUEDE IMPRIMIR, y es conservador a propósito.

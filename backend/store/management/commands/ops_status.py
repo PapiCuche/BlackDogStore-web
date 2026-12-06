@@ -48,6 +48,9 @@ FINANCE_PASS_WAIT = timedelta(hours=1)
 #: The conversion sender runs every five minutes; the longest wait between two
 #: attempts is scheduled, and is not this.
 CONVERSION_WAIT = timedelta(minutes=30)
+#: FISCAL-MAIL-COPY. `send_fiscal_copies` runs every five minutes once its crontab line is installed (requires GO);
+#: an automatic copy pending or failed for longer than this means it does not run, or the mail server refuses.
+FISCAL_COPY_WAIT = timedelta(minutes=30)
 
 
 def _provider_label(provider_id: str) -> str:
@@ -356,6 +359,22 @@ class Command(BaseCommand):
                 f'por un pago que la pasarela aún podría confirmar; la conciliación lo decide en menos de {window_hours} h.'
             )
         report('apartados web', holds_findings, 'ningún equipo retenido por un pago sin decidir', holds_notes)
+
+        # FISCAL-MAIL-COPY. Automatic copies of settled electronic documents still waiting, or failed in the
+        # last 24 h, for more than 30 minutes. Counts only: never an address, never a document.
+        from store.models import FiscalDocumentMailDelivery
+
+        late_copies = FiscalDocumentMailDelivery.objects.filter(
+            kind=FiscalDocumentMailDelivery.Kind.COPY, created_at__lt=now - FISCAL_COPY_WAIT,
+        ).filter(
+            Q(status=FiscalDocumentMailDelivery.Status.PENDING)
+            | Q(status=FiscalDocumentMailDelivery.Status.FAILED, created_at__gte=now - RECENT)
+        ).count()
+        report('copias fiscales', [
+            f'{_plural(late_copies, "copia", "copias")} de comprobantes electrónicos pendiente(s) o fallida(s) desde '
+            'hace más de 30 minutos. ¿Corre `send_fiscal_copies` (su línea del crontab requiere GO)? ¿Acepta el '
+            'servidor de correo? Revísalas en Configuración › Copias fiscales por correo.'
+        ] if late_copies else [], 'sin copias atrasadas')
 
         # What a master configured in Configuración › Integraciones, and the two
         # integrations a shop cannot work without. Labels and states, never values.

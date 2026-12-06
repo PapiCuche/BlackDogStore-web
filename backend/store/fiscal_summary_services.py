@@ -43,9 +43,15 @@ from .models import (
 #: Cuántas líneas caben en un resumen (Anexo N.º 6): 500. Más de eso se reparte.
 MAX_SUMMARY_LINES = 500
 
-#: Un envío marcado «en curso» más viejo que esto se da por abandonado, para no
-#: bloquear un resumen para siempre si el proceso murió a mitad (como en el envío).
+#: Un envío marcado «en curso» más viejo que esto ya no está en curso: el proceso murió
+#: a mitad. NO se da por «no enviado»: pudo salir hacia SUNAT antes de morir, así que
+#: pasa a resultado INCIERTO y no se reenvía nunca (revisión de #497).
 STALE_SUBMISSION_MINUTES = 30
+
+#: Lo que queda en el resumen (y en la bitácora) cuando un envío interrumpido pasa a incierto.
+INTERRUPTED_SUBMISSION_MESSAGE = (
+    'Envío interrumpido: un intento anterior empezó a enviar y nunca terminó. Pudo llegar a '
+    'SUNAT; no se reenvía. Verificar en SUNAT antes de decidir.')
 
 #: El veredicto del CDR, traducido al estado del resumen.
 _CDR_OUTCOME_TO_STATUS = {
@@ -285,7 +291,11 @@ class FiscalSummaryInProgress(FiscalError):
     """Ya hay un envío en curso para este resumen. No se llama otra vez."""
 
 
-def submit_daily_summary(summary: FiscalDailySummary, provider
+class FiscalSummaryInterrupted(FiscalError):
+    """Un envío anterior empezó y nunca terminó: el resumen pasó a incierto. No se envía."""
+
+
+def submit_daily_summary(summary: FiscalDailySummary, provider, *, actor=None
                          ) -> FiscalDailySummary:
     """
     Envía el resumen con `sendSummary` y PERSISTE el ticket antes de nada (§8).
@@ -294,6 +304,12 @@ def submit_daily_summary(summary: FiscalDailySummary, provider
     el bloqueo, se llama a SUNAT, y se guarda el ticket bajo bloqueo. Dos envíos
     simultáneos NO crean dos tickets: el segundo ve la marca y se retira. Un fallo
     de red deja el resumen reintentable, sin ticket inventado (§49).
+
+    Una marca «en curso» que nunca se cerró es un proceso que murió a mitad del envío,
+    quizá DESPUÉS de transmitir. Dentro de la ventana se responde «espere»; pasada, el
+    resumen pasa a SUBMISSION_UNKNOWN bajo bloqueo, queda en la bitácora (a nombre de
+    `actor`, si lo hay) y se niega con `FiscalSummaryInterrupted`. Reenviarlo podría
+    duplicar el RC, y el rechazo por duplicado liberaría las boletas para otro resumen.
     """
     refuse_other_environment(summary, provider)
     if not summary.signed_xml:
@@ -324,8 +340,15 @@ def submit_daily_summary(summary: FiscalDailySummary, provider
         if fresh.submitting_since and fresh.submitting_since >= limite:
             raise FiscalSummaryInProgress(
                 f'Ya hay un envío en curso para {fresh.identifier}. Espere.')
-        fresh.submitting_since = timezone.now()
-        fresh.save(update_fields=['submitting_since', 'updated_at'])
+        interrupted = fresh.submitting_since is not None
+        if interrupted:
+            mark_interrupted(fresh, unknown_status=FiscalSummaryStatus.SUBMISSION_UNKNOWN,
+                             action=_SUMMARY_INTERRUPTED_ACTION, target_type='fiscal_daily_summary', actor=actor)
+        else:
+            fresh.submitting_since = timezone.now()
+            fresh.save(update_fields=['submitting_since', 'updated_at'])
+    if interrupted:
+        raise FiscalSummaryInterrupted(interrupted_message(fresh.identifier))
 
     # RC-ID-01: el nombre del archivo lleva la fecha de GENERACIÓN (regla 2346) y
     # coincide con el cbc:ID (regla 2220).
@@ -362,6 +385,67 @@ def submit_daily_summary(summary: FiscalDailySummary, provider
     return fresh
 
 
+_SUMMARY_INTERRUPTED_ACTION = 'fiscal_summary_submission_interrupted'
+
+#: `claim_state` answers.
+CLAIM_IN_PROGRESS = 'in_progress'
+CLAIM_INTERRUPTED = 'interrupted'
+
+
+def claim_state(record, now=None) -> str:
+    """
+    The send mark of an RC or an RA: '' (none), `CLAIM_IN_PROGRESS` (inside the window: somebody is sending
+    it right now) or `CLAIM_INTERRUPTED` (older than the window: the attempt died, perhaps after it left).
+    """
+    since = getattr(record, 'submitting_since', None)
+    if since is None:
+        return ''
+    limit = (now or timezone.now()) - timedelta(minutes=STALE_SUBMISSION_MINUTES)
+    return CLAIM_IN_PROGRESS if since >= limit else CLAIM_INTERRUPTED
+
+
+def interrupted_message(identifier: str) -> str:
+    return (f'{identifier}: un envío anterior empezó y nunca terminó. Pudo llegar a SUNAT, así que queda con '
+            f'resultado INCIERTO y no se reenvía. Verificar en SUNAT antes de decidir.')
+
+
+def mark_interrupted(fresh, *, unknown_status: str, action: str, target_type: str, actor) -> None:
+    """
+    Turn an interrupted claim into SUBMISSION_UNKNOWN and audit it. The caller holds the row lock.
+    Shared by the RC and the RA, by their send and by their poll. No secret in the audit.
+    """
+    from .models import AdminAuditLog
+
+    claimed_at = fresh.submitting_since
+    fresh.status = unknown_status
+    fresh.submitting_since = None
+    fresh.sunat_response_code = ''
+    fresh.sunat_response_message = INTERRUPTED_SUBMISSION_MESSAGE
+    fresh.save(update_fields=['status', 'submitting_since', 'sunat_response_code',
+                              'sunat_response_message', 'updated_at'])
+    AdminAuditLog.log(
+        actor=actor, action=action, target_type=target_type, target_id=fresh.pk, company=fresh.company,
+        metadata={'identifier': fresh.identifier, 'reason': 'interrupted_claim', 'status': fresh.status,
+                  'claimed_at': claimed_at.isoformat() if claimed_at else '',
+                  'stale_minutes': STALE_SUBMISSION_MINUTES, 'signed_xml_sha256': fresh.signed_xml_sha256})
+
+
+def settle_interrupted_claim(model, pk, *, submittable, unknown_status: str, action: str, target_type: str,
+                             actor=None):
+    """
+    Outside a send: if the row (no ticket, still sendable) carries a STALE claim, turn it uncertain under the
+    lock and return it; otherwise return None and change nothing. So the poll path surfaces it in the ordinary
+    uncertain handling instead of leaving it «signed» with no way forward (review of #497).
+    """
+    with transaction.atomic():
+        fresh = model.objects.select_for_update().get(pk=pk)
+        if fresh.ticket or fresh.status not in submittable or claim_state(fresh) != CLAIM_INTERRUPTED:
+            return None
+        mark_interrupted(fresh, unknown_status=unknown_status, action=action, target_type=target_type,
+                         actor=actor)
+        return fresh
+
+
 def _issuer_ruc(summary: FiscalDailySummary) -> str:
     row = summary.lines.select_related('document').defer(*_DOCUMENT_BLOBS).order_by('line_id').first()
     if row is None:
@@ -369,7 +453,13 @@ def _issuer_ruc(summary: FiscalDailySummary) -> str:
     return row.document.issuer_tax_id
 
 
-def poll_daily_summary(summary: FiscalDailySummary, provider) -> SummaryPollResult:
+def _fault_code(raw: str) -> str:
+    """`soap-env:Client.0127` → `0127`, `soap-env:Server` → `Server`: the last segment, within the column."""
+    code = (raw or '').strip().replace(':', '.').rsplit('.', 1)[-1]
+    return code[:FiscalDailySummary._meta.get_field('sunat_response_code').max_length]
+
+
+def poll_daily_summary(summary: FiscalDailySummary, provider, *, actor=None) -> SummaryPollResult:
     """
     Consulta el ticket (`getStatus`) y aplica el CDR si el proceso terminó.
 
@@ -381,6 +471,13 @@ def poll_daily_summary(summary: FiscalDailySummary, provider) -> SummaryPollResu
     """
     refuse_other_environment(summary, provider)
     if not summary.ticket:
+        # Sin ticket y con una marca de envío vieja: un envío murió a mitad. Se vuelve
+        # incierto aquí también (sin llamar a SUNAT), para que no quede «firmado» sin salida.
+        if settle_interrupted_claim(
+                FiscalDailySummary, summary.pk, submittable=_SUBMITTABLE_STATES,
+                unknown_status=FiscalSummaryStatus.SUBMISSION_UNKNOWN, action=_SUMMARY_INTERRUPTED_ACTION,
+                target_type='fiscal_daily_summary', actor=actor):
+            raise FiscalSummaryInterrupted(interrupted_message(summary.identifier))
         raise FiscalError(
             'El resumen no tiene ticket: no se ha enviado o el envío quedó '
             'incierto. Envíelo antes de consultar.')
@@ -392,7 +489,23 @@ def poll_daily_summary(summary: FiscalDailySummary, provider) -> SummaryPollResu
 
     if result.status == TicketStatus.PROCESSING:
         return SummaryPollResult(summary, 'processing', sunat_code=result.status_code)
-    if result.status in (TicketStatus.TRANSPORT_ERROR, TicketStatus.UNKNOWN_RESPONSE):
+    if result.status == TicketStatus.UNKNOWN_RESPONSE:
+        # SUNAT contestó algo que no es un veredicto (p. ej. un fault 0127 «El ticket no
+        # existe»). NO es un fallo de red que se reintenta en bucle: se GUARDA para que se
+        # vea en el panel y en la bitácora. Tampoco es un rechazo: el resumen sigue abierto
+        # (SUBMITTED, con su ticket) y sus boletas siguen en él. Lo resuelve una persona.
+        with transaction.atomic():
+            fresh = FiscalDailySummary.objects.select_for_update().get(pk=summary.pk)
+            if fresh.is_accepted or fresh.status == FiscalSummaryStatus.REJECTED:
+                return SummaryPollResult(fresh, 'already_terminal',
+                                         sunat_code=fresh.sunat_response_code)
+            fresh.sunat_response_code = _fault_code(result.status_code)
+            fresh.sunat_response_message = (result.safe_message or '')[:500]
+            fresh.save(update_fields=['sunat_response_code', 'sunat_response_message', 'updated_at'])
+        return SummaryPollResult(fresh, result.status.value,
+                                 sunat_code=result.status_code,
+                                 safe_message=result.safe_message)
+    if result.status == TicketStatus.TRANSPORT_ERROR:
         # No terminal: el ticket sigue vivo, se reintenta luego. No se pierde.
         return SummaryPollResult(summary, result.status.value,
                                  sunat_code=result.status_code,
@@ -443,6 +556,14 @@ def _apply_summary_cdr(summary: FiscalDailySummary, cdr) -> SummaryPollResult:
             # El rechazo es del RESUMEN entero (§52). Se liberan sus boletas para
             # poder informarlas en un resumen nuevo; NO se anulan las boletas.
             fresh.lines.update(superseded=True)
+        elif fresh.is_accepted:
+            # FISCAL-MAIL-COPY: cada boleta informada («adicionar») queda liquidada ahora. Aquí sólo se
+            # ENCOLA su copia (savepoint propio, nunca rompe esta transacción): hasta 500 boletas no se
+            # dibujan ni se envían dentro de la consulta; las envía `send_fiscal_copies`.
+            from .fiscal_mail_copy import enqueue as enqueue_fiscal_copy
+
+            enqueue_fiscal_copy(list(fresh.lines.filter(superseded=False, condition_code='1')
+                                     .values_list('document_id', flat=True)), send=False)
 
     return SummaryPollResult(
         fresh, 'reconciled', sunat_code=cdr.response_code,
