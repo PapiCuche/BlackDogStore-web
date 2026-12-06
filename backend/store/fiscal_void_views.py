@@ -34,7 +34,7 @@ from .fiscal_services import FiscalError
 from .fiscal_summary_services import CLAIM_IN_PROGRESS, CLAIM_INTERRUPTED, claim_state
 from .fiscal_views import (
     CAP_FISCAL_ISSUE, CAP_FISCAL_VIEW, _NO_LEGACY_BRIDGE, _fiscal_document, full_credit_note_refusal,
-    issuing_credentials,
+    issuing_credentials, production_annul_refusal,
 )
 from .fiscal_void_services import (
     FiscalVoidInProgress, FiscalVoidInterrupted, attest_not_granted, create_void_communication,
@@ -195,6 +195,9 @@ class AdminFiscalDocumentNotGrantedView(APIView):
         document, error = _fiscal_document(request, pk, CAP_FISCAL_ISSUE)
         if error:
             return error
+        refused = production_annul_refusal(request, document)
+        if refused:
+            return refused
 
         body = request.data if isinstance(request.data, dict) else {}
         reason = str(body.get('reason', '')).strip()
@@ -238,6 +241,9 @@ class AdminFiscalDocumentVoidView(APIView):
         document, error = _fiscal_document(request, pk, CAP_FISCAL_ISSUE)
         if error:
             return error
+        refused = production_annul_refusal(request, document)
+        if refused:
+            return refused
 
         body = request.data if isinstance(request.data, dict) else {}
         reason = str(body.get('reason', '')).strip()

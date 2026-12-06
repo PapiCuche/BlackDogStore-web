@@ -33,12 +33,14 @@ class CatalogueTest(TestCase):
 
     def test_the_explicit_ones_are_exactly_the_sensitive_ones(self):
         # DEC-INV-06 adds approving a count one performed; TRADE-IN VALUATION PRO the four tariff authorities (D7).
-        from store.capabilities import FISCAL_CREDENTIAL_CODES, TRADE_IN_ASSESSMENT_CODES, TRADE_IN_TARIFF_CODES
+        from store.capabilities import (
+            FISCAL_ANNUL_CODES, FISCAL_CREDENTIAL_CODES, TRADE_IN_ASSESSMENT_CODES, TRADE_IN_TARIFF_CODES,
+        )
 
-        # G6 the company's own SUNAT credentials.
+        # G6 the company's own SUNAT credentials; FISCAL-ANNUL-01 annulling an issued document.
         self.assertEqual(set(EXPLICIT_GRANT_CODES),
                          EXPLICIT | {'inventory.counts.approve_own'} | TRADE_IN_TARIFF_CODES | TRADE_IN_ASSESSMENT_CODES
-                         | FISCAL_CREDENTIAL_CODES)
+                         | FISCAL_CREDENTIAL_CODES | FISCAL_ANNUL_CODES)
         self.assertEqual(DEFAULT_ADMIN_CAPABILITY_CODES, ASSIGNABLE_CAPABILITY_CODES - EXPLICIT_GRANT_CODES)
 
     def test_a_new_company_administrator_gets_only_the_defaults(self):
@@ -121,11 +123,13 @@ class LegacyAdminKeepsEverythingItHadTest(TestCase):
                              | set(variant_safe.NEW_CAPABILITIES) | set(quotes.NEW_CAPABILITIES), role)
 
     def test_only_new_finance_codes_are_withheld(self):
-        from store.capabilities import FISCAL_CREDENTIAL_CODES, TRADE_IN_ASSESSMENT_CODES, TRADE_IN_TARIFF_CODES
+        from store.capabilities import (
+            FISCAL_ANNUL_CODES, FISCAL_CREDENTIAL_CODES, TRADE_IN_ASSESSMENT_CODES, TRADE_IN_TARIFF_CODES,
+        )
 
-        # DEC-INV-06, TRADE-IN VALUATION PRO and G6 are not finance.
+        # DEC-INV-06, TRADE-IN VALUATION PRO, G6 and FISCAL-ANNUL-01 are not finance.
         withheld = (EXPLICIT_GRANT_CODES - {'inventory.counts.approve_own'} - TRADE_IN_TARIFF_CODES
-                    - TRADE_IN_ASSESSMENT_CODES - FISCAL_CREDENTIAL_CODES)
+                    - TRADE_IN_ASSESSMENT_CODES - FISCAL_CREDENTIAL_CODES - FISCAL_ANNUL_CODES)
         self.assertTrue(all(code.startswith('finance.') for code in withheld))
         self.assertFalse(EXPLICIT_GRANT_CODES & finance_migration().ADMIN_PREVIOUS)
 

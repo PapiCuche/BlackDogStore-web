@@ -677,9 +677,9 @@ class MigrationTest(SimpleTestCase):
         from django.db.migrations.loader import MigrationLoader
 
         loader = MigrationLoader(None, ignore_no_migrations=True)
-        # One leaf; later nodes may follow this one (0204, trade-in), never a second branch.
+        # One leaf, and this node under it (later nodes depend on it).
         leaves = loader.graph.leaf_nodes('store')
-        self.assertEqual(len(leaves), 1)
+        self.assertEqual(len(leaves), 1, leaves)
         self.assertIn(('store', self.NODE), loader.graph.forwards_plan(leaves[0]))
         module = import_module(f'store.migrations.{self.NODE}')
         names = [getattr(op.reverse_code, '__name__', '') for op in module.Migration.operations[-6:]]

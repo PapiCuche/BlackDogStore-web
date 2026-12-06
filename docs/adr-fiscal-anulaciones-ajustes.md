@@ -469,7 +469,7 @@ La pantalla de la solicitud aceptada muestra una **lista de comprobación** con 
 | Cuatro ojos en producción (opcional) | Si la empresa lo activa, quien ejecuta ≠ quien solicita (Q7) |
 | Retirar | Quien solicitó, o quien tiene `sales.fiscal.annul`, sólo antes de `enviada` |
 
-**Endpoints existentes.** `credit-notes/`, `debit-notes/` y `void/` (`urls.py:509-513`) siguen como están, pero heredan los arreglos de PR-1 (H1, H2, H4). Se propone que en producción exijan `sales.fiscal.annul` (Q8), para que nadie se salte el motor.
+**Endpoints existentes (Q8, DECIDIDO en PR-2).** `credit-notes/`, `void/` y `not-granted/` siguen existiendo y heredan los arreglos de PR-1 (H1, H2, H4). Cuando el comprobante es de **producción**, además de `sales.fiscal.issue` exigen `sales.fiscal.annul`, para que nadie se salte la autoridad del motor (`fiscal_views.production_annul_refusal`; la negativa es un 403 auditado). En BETA no cambian. `debit-notes/` no anula nada y no cambia. Se eligió este cambio, el más pequeño y seguro, en lugar de redirigirlos al motor.
 
 ---
 
@@ -628,8 +628,8 @@ Cada PR es una sola responsabilidad (AGENTS.md §5). Los de `backend/**` van agr
 - **Q4.** Factura con una NC aceptada: ¿se mantiene la prohibición de darla de baja (V3)?
 - **Q5.** ¿Cómo se revierte una **NC aceptada** y ya otorgada? Por ejemplo, si se emitió por error. ¿Con una ND motivo 02, con una factura nueva o con una revisión contable? Hoy la respuesta es D.
 - **Q6. Boleta no informada.** ¿Se informa primero con estado 1 y se anula después con estado 3 en otro RC, o se acepta 1 + 3 en el mismo envío (V6)?
-- **Q7. Producción.** ¿Ejecutar exige la capacidad explícita `sales.fiscal.annul` concedida por empresa, sólo el MASTER, o además cuatro ojos?
-- **Q8.** Los endpoints actuales `credit-notes/` y `void/`: ¿se restringen en producción al mismo permiso, o se retiran cuando exista el motor?
+- **Q7. Producción.** DECIDIDO (propietario, 2026-12-05): capacidad explícita `sales.fiscal.annul`, configurable por empresa. Ningún rol la recibe automáticamente, tampoco Ventas. El MASTER la tiene, como toda capacidad.
+- **Q8.** DECIDIDO en PR-2: en producción, `credit-notes/`, `void/` y `not-granted/` exigen también `sales.fiscal.annul`. En BETA no cambian (ver §8).
 - **Q9. Error de RUC (motivo 02).** ¿La emisión de la factura corregida forma parte del flujo, o es un acto manual aparte?
 - **Q10. NC parcial y descuento global.** ¿Qué criterio se usa para repartir el descuento entre las líneas de la nota? Desbloquea PR-7.
 - **Q11.** Cuando una anulación se acepta y el pedido sigue vigente: ¿basta con la bandera `VOIDED_SALE_ACTIVE`, o se quiere un aviso a una persona concreta?

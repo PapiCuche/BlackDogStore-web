@@ -145,10 +145,17 @@ def _dead_unsigned_note_q():
 
     from django.db.models import Q
 
+    from django.db.models import Exists, OuterRef
+
+    from .models import FiscalAnnulmentRequest
+
     limite = timezone.now() - timedelta(minutes=ABANDONED_KEYLESS_NOTE_MINUTES)
+    # FISCAL-ANNUL-01: a note its annulment request WITHDREW (`descartada`) before signing it.
+    withdrawn = FiscalAnnulmentRequest.objects.filter(credit_note=OuterRef('pk'), status='descartada')
     return Q(status__in=_UNSIGNED_STATES) & (
         ~Q(note_reason_code__in=FULL_REVERSAL_CREDIT_REASONS)
-        | (Q(note_request_key='') & Q(created_at__lt=limite)))
+        | (Q(note_request_key='') & Q(created_at__lt=limite))
+        | Q(Exists(withdrawn)))
 
 
 def live_full_credit_note(original: FiscalDocument, *, exclude_pk=None) -> FiscalDocument | None:
@@ -549,6 +556,13 @@ def sign_fiscal_note(note: FiscalDocument, *, key_pem: bytes,
     refuse_credentials_of_another_environment(credentials_environment, note.environment)
     # H2, defensa en profundidad: una nota generada antes de la puerta con otro motivo.
     _refuse_partial_credit_reason(note.document_type, note.note_reason_code)
+    # FISCAL-ANNUL-01: una nota que su solicitud de anulación retiró no se firma nunca.
+    from .models import FiscalAnnulmentRequest
+
+    if FiscalAnnulmentRequest.objects.filter(credit_note=note, status='descartada').exists():
+        raise FiscalError(
+            f'{note.document_id} pertenece a una solicitud de anulación retirada: no se firma. Su número '
+            f'queda gastado y sin enviar.')
     # H4 al firmar: una NC generada que dejó de contar (abandonada) no se resucita si
     # entretanto otra NC total ocupó su lugar.
     if note.document_type == FiscalDocumentType.CREDIT_NOTE:

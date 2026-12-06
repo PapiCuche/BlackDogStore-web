@@ -135,6 +135,26 @@ def audit_refusal(request, company, *, action, reason, endpoint, detail='', targ
     )
 
 
+def production_annul_refusal(request, document):
+    """
+    ADR Q8, DECIDED (review of #507): the old acts that annul or prepare annulling a document — `credit-notes/`,
+    `void/` and the «no otorgado» attestation — ask `sales.fiscal.annul` too when the document is PRODUCTION, so
+    nobody bypasses the authority the engine asks. BETA is unchanged. A 403, audited like any fiscal refusal.
+    """
+    from .models import FiscalEnvironment
+    from .tenancy import has_capability
+
+    if document.environment != FiscalEnvironment.PRODUCTION:
+        return None
+    if has_capability(request.user, document.company, 'sales.fiscal.annul'):
+        return None
+    audit_refusal(request, document.company, action='fiscal_annul_refused', reason='missing_capability',
+                  endpoint=request.path, target_type='fiscal_document', target_id=document.pk)
+    return Response({'detail': 'En producción, anular o ajustar un comprobante exige el permiso «Anular o '
+                               'ajustar comprobantes electrónicos».', 'code': 'annul_capability_required'},
+                    status=status.HTTP_403_FORBIDDEN)
+
+
 def _fiscal_order(request, pk, capability):
     """
     La venta sobre la que actúa esta petición, dentro del tenant de quien llama.
@@ -598,6 +618,10 @@ class _AdminFiscalNoteView(APIView):
         original, error = _fiscal_document(request, pk, CAP_FISCAL_ISSUE)
         if error:
             return error
+        if self.note_type == FiscalDocumentType.CREDIT_NOTE:
+            refused = production_annul_refusal(request, original)
+            if refused:
+                return refused
 
         # H-01: antes de reservar el correlativo de la nota.
         credentials, refused = issuing_credentials(

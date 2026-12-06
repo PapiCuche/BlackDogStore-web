@@ -11866,6 +11866,162 @@ class FiscalVoidCommunicationDocument(models.Model):
         return f'{self.void_communication.identifier} · L{self.line_id}'
 
 
+
+class FiscalAnnulmentStatus(models.TextChoices):
+    """
+    FISCAL-ANNUL-01 — the path of a request to annul or adjust an issued document (ADR §5).
+
+    SEPARATE FROM THE DOCUMENT'S AND FROM ITS ARTIFACT'S. It is DERIVED from the artifact the request created (a
+    `FiscalVoidCommunication` or a credit note), by one exhaustive table (`fiscal_annulment_services.STATUS_FROM_*`):
+    the request never says something its artifact does not. Only `ACCEPTED` lets anybody say «annulled».
+    """
+
+    REQUESTED = 'solicitada', 'Solicitada'
+    VALIDATION_PENDING = 'validacion_pendiente', 'Validación pendiente'
+    READY_TO_SEND = 'lista_para_envio', 'Lista para envío'
+    SENT = 'enviada', 'Enviada'
+    AWAITING_RESPONSE = 'pendiente_respuesta', 'Pendiente de respuesta'
+    ACCEPTED = 'aceptada', 'Aceptada por SUNAT'
+    REJECTED = 'rechazada', 'Rechazada por SUNAT'
+    UNCERTAIN = 'incierta', 'Resultado incierto'
+    NEEDS_INTERVENTION = 'requiere_intervencion', 'Requiere intervención'
+    #: Withdrawn by a person, with a reason, before anything reached SUNAT. Its RA number or note number stays spent.
+    DISCARDED = 'descartada', 'Descartada'
+
+
+#: A request that is still open: one per document at most (`fiscal_annulment_one_open_per_document`).
+FISCAL_ANNULMENT_OPEN_STATES = (
+    FiscalAnnulmentStatus.REQUESTED, FiscalAnnulmentStatus.VALIDATION_PENDING,
+    FiscalAnnulmentStatus.READY_TO_SEND, FiscalAnnulmentStatus.SENT,
+    FiscalAnnulmentStatus.AWAITING_RESPONSE, FiscalAnnulmentStatus.UNCERTAIN,
+)
+
+
+class FiscalAnnulmentRequest(models.Model):
+    """
+    FISCAL-ANNUL-01 — a person asked to annul or adjust an issued electronic document (ADR §4).
+
+    THE SERVER DECIDES THE MECHANISM (`fiscal_annulment_rules.decide`): a void communication (RA), a full-reversal
+    credit note, or a block with its reason. The decision and the facts it was taken on are FROZEN here
+    (`decision_inputs`); executing never re-chooses silently. The request LINKS the artifact the existing services
+    create (`void_communication` or `credit_note`); it never copies it, and it never deletes anything.
+
+    Commercial consequences (refund, stock, serials, commission) are listed in the preview and never executed here.
+    """
+
+    MECHANISM_RA = 'ra'
+    MECHANISM_CREDIT_NOTE = 'credit_note'
+    MECHANISM_BLOCKED = 'blocked'
+    MECHANISM_CHOICES = [
+        (MECHANISM_RA, 'Comunicación de baja'),
+        (MECHANISM_CREDIT_NOTE, 'Nota de crédito'),
+        (MECHANISM_BLOCKED, 'Sin ruta automática'),
+    ]
+
+    company = models.ForeignKey(Company, on_delete=models.PROTECT, related_name='+')
+    #: The sale's branch, copied to filter by it. Scope still comes from the document.
+    branch = models.ForeignKey(Branch, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    document = models.ForeignKey(FiscalDocument, on_delete=models.PROTECT, related_name='annulment_requests')
+    environment = models.CharField(max_length=16, choices=FiscalEnvironment.choices)
+    intent = models.CharField(max_length=24)
+    reason_text = models.CharField(max_length=100)
+    request_key = models.CharField(max_length=64)
+    mechanism = models.CharField(max_length=16, choices=MECHANISM_CHOICES)
+    decision_rule = models.CharField(max_length=8)
+    decision_inputs = models.JSONField(default=dict)
+    note_reason_code = models.CharField(max_length=2, blank=True, default='')
+    blocker_code = models.CharField(max_length=40, blank=True, default='')
+    blocker_detail = models.CharField(max_length=500, blank=True, default='')
+    #: Why a request with a mechanism stopped for a person: `delivery_evidence`, `deadline_passed`,
+    #: `credentials_refused`, `state_uncertain`, `attestation_missing`, `note_in_flight`, `service_refused`.
+    intervention_code = models.CharField(max_length=40, blank=True, default='')
+    status = models.CharField(max_length=24, choices=FiscalAnnulmentStatus.choices,
+                              default=FiscalAnnulmentStatus.REQUESTED)
+    void_communication = models.ForeignKey(
+        FiscalVoidCommunication, on_delete=models.PROTECT, null=True, blank=True, related_name='annulment_requests')
+    credit_note = models.ForeignKey(
+        FiscalDocument, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    sunat_code = models.CharField(max_length=10, blank=True, default='')
+    sunat_message = models.CharField(max_length=500, blank=True, default='')
+    requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                     related_name='+')
+    #: Copied: deleting the user keeps the authorship readable.
+    requested_by_name = models.CharField(max_length=150)
+    closed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = 'Solicitud de anulación o ajuste'
+        verbose_name_plural = 'Solicitudes de anulación o ajuste'
+        ordering = ['-pk']
+        indexes = [models.Index(fields=['company', 'status'])]
+        constraints = [
+            # Idempotency: the same key in the same company and environment is the same request.
+            models.UniqueConstraint(fields=['company', 'environment', 'request_key'],
+                                    name='fiscal_annulment_idempotent_request'),
+            # No double annulment: one OPEN request per document.
+            models.UniqueConstraint(
+                fields=['document'],
+                condition=models.Q(status__in=['solicitada', 'validacion_pendiente', 'lista_para_envio', 'enviada',
+                                               'pendiente_respuesta', 'incierta']),
+                name='fiscal_annulment_one_open_per_document'),
+            models.CheckConstraint(
+                condition=(models.Q(mechanism='blocked') & ~models.Q(blocker_code=''))
+                | (~models.Q(mechanism='blocked') & models.Q(blocker_code='')),
+                name='fiscal_annulment_blocked_has_a_reason'),
+            models.CheckConstraint(
+                condition=~(models.Q(void_communication__isnull=False) & models.Q(credit_note__isnull=False)),
+                name='fiscal_annulment_one_artifact'),
+            models.CheckConstraint(condition=~models.Q(request_key='') & ~models.Q(reason_text=''),
+                                   name='fiscal_annulment_key_and_reason_required'),
+        ]
+
+    def __str__(self) -> str:
+        return f'{self.document.document_id} · {self.get_mechanism_display()} · {self.status}'
+
+
+class FiscalAnnulmentEventQuerySet(models.QuerySet):
+    """Append-only in bulk too."""
+
+    def update(self, **kwargs):
+        raise ValueError('Un evento de anulación no se modifica.')
+
+    def delete(self):
+        raise ValueError('Un evento de anulación no se borra.')
+
+
+class FiscalAnnulmentEvent(models.Model):
+    """FISCAL-ANNUL-01 — one step of a request, append-only: who moved it, from what, to what, and why."""
+
+    request = models.ForeignKey(FiscalAnnulmentRequest, on_delete=models.PROTECT, related_name='events')
+    sequence = models.PositiveIntegerField()
+    from_status = models.CharField(max_length=24, blank=True, default='')
+    to_status = models.CharField(max_length=24)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                              related_name='+')
+    actor_name = models.CharField(max_length=150, blank=True, default='')
+    #: Ids, codes and states only: never a customer's data.
+    detail = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    # `_base_manager` stays Django's plain one: deleting a user sets `actor` NULL through it (SET_NULL).
+    objects = FiscalAnnulmentEventQuerySet.as_manager()
+
+    class Meta:
+        ordering = ['request', 'sequence']
+        constraints = [
+            models.UniqueConstraint(fields=['request', 'sequence'], name='fiscal_annulment_event_unique_sequence'),
+        ]
+
+    def save(self, *args, **kwargs):
+        if self.pk is not None:
+            raise ValueError('Un evento de anulación no se modifica: registra otro.')
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValueError('Un evento de anulación no se borra.')
+
 class FiscalDocumentMailDelivery(models.Model):
     """
     FISCAL-MAIL-COPY — the outbox of the internal copy of a settled electronic document.
