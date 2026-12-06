@@ -390,6 +390,8 @@ class Command(BaseCommand):
             except _Stop as stop:
                 self._say(str(stop), error=stop.rc != RC_DONE)
                 rc = stop.rc
+                if self._status == 'nada':
+                    self._status = 'refused'               # a stop is a refusal, as before PR-6 (review of #517)
             if rc is None:
                 continue                                   # nothing of that kind: not part of the report
             outcomes.append(rc)
