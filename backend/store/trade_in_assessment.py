@@ -324,6 +324,10 @@ def clean_device_options(assessment, raw) -> list[int]:
         ids = model_palette.clean_option_ids(raw, field='device_options')
     except CatalogError as exc:
         raise TariffError(str(exc), code=exc.code, field='device_options') from None
+    if ids and not model_palette.palette_of(model):
+        # #511 review: a model without a palette offers nothing to choose; it does not take any option of the company.
+        raise TariffError(f'«{model.name}» no tiene opciones en su paleta: no hay nada que elegir.', code='no_palette',
+                          field='device_options')
     options = list(VariantOption.objects.filter(company_id=assessment.company_id, pk__in=ids)
                    .select_related('attribute'))
     if len(options) != len(ids):

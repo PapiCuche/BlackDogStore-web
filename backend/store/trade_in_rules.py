@@ -457,16 +457,25 @@ def _rule_fields(company, data, *, partial=False, rule=None) -> dict:
         effect = _choice(data, 'effect', TradeInRule.EFFECT_CHOICES, 'Efecto') if (not partial or 'effect' in data) \
             else rule.effect
         amount = percent = max_amount = None
+        # A partial edit that keeps the effect names only what changes: the parts it does not send stay as stored
+        # (sending only the cap keeps the percentage; sending only the percentage keeps the cap).
+        same = partial and rule is not None and effect == rule.effect
         if effect in (TradeInRule.EFFECT_FIXED, TradeInRule.EFFECT_REPAIR_COST):
-            try:
-                amount = tariff.parse_money(data.get('amount'), 'el importe', required=True)
-            except TariffError as exc:
-                exc.field = 'amount'
-                raise
+            if same and 'amount' not in data:
+                amount = rule.amount
+            else:
+                try:
+                    amount = tariff.parse_money(data.get('amount'), 'el importe', required=True)
+                except TariffError as exc:
+                    exc.field = 'amount'
+                    raise
         elif effect == TradeInRule.EFFECT_PERCENT:
-            percent = _percent(data.get('percent'), 'percent', 'el porcentaje', required=True)
+            percent = (rule.percent if same and 'percent' not in data
+                       else _percent(data.get('percent'), 'percent', 'el porcentaje', required=True))
         raw_cap = data.get('max_amount')
-        if raw_cap not in (None, ''):
+        if same and 'max_amount' not in data:
+            max_amount = rule.max_amount
+        elif raw_cap not in (None, ''):
             # E1: only a percentage rule has a cap.
             if effect != TradeInRule.EFFECT_PERCENT:
                 raise TariffError('Sólo una regla de porcentaje lleva tope.', field='max_amount')
