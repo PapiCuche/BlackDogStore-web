@@ -9,6 +9,7 @@ photos.
 """
 import io
 import struct
+import warnings
 import zlib
 from unittest import mock
 
@@ -41,16 +42,27 @@ def _photo_with_gps(width, height):
     return buf.getvalue()
 
 
+def _jpeg(width, height, orientation=None):
+    image = Image.new('RGB', (width, height), (90, 120, 150))
+    exif = Image.Exif()
+    if orientation:
+        exif[0x0112] = orientation
+    buf = io.BytesIO()
+    image.save(buf, 'JPEG', quality=85, exif=exif)
+    return buf.getvalue()
+
+
 class PixelLimitTest(SimpleTestCase):
-    def test_the_default_limit_is_lower_than_before_but_keeps_a_48_mp_phone_photo(self):
-        self.assertLessEqual(pipeline.max_pixels(), 50_000_000)
-        self.assertGreaterEqual(pipeline.max_pixels(), 8064 * 6048)
+    def test_the_default_limit_stays_60_mp(self):
+        # Production keeps its behaviour: the limit was not lowered with the memory fix.
+        self.assertEqual(pipeline.max_pixels(), 60_000_000)
 
     def test_a_small_png_that_declares_a_huge_size_is_refused_before_it_is_decoded(self):
         raw = _png_declaring(9000, 9000)                         # 81 MP, a few hundred bytes
         self.assertLess(len(raw), 1024)
         with mock.patch.object(PngImagePlugin.PngImageFile, 'load', side_effect=AssertionError('decoded')):
-            with self.assertRaisesMessage(pipeline.EvidenceImageError, 'dimensiones desproporcionadas'):
+            with self.assertRaisesMessage(pipeline.EvidenceImageError,
+                                          'La imagen es demasiado grande (más de 60 megapíxeles)'):
                 pipeline.process(raw)
 
     def test_beyond_pillows_own_bomb_limit_it_is_the_same_clear_refusal(self):
@@ -60,11 +72,67 @@ class PixelLimitTest(SimpleTestCase):
                 pipeline.process(raw)
 
     def test_pillows_limit_wins_when_the_setting_is_higher(self):
-        raw = _png_declaring(100, 100)
+        raw = _png_declaring(80, 80)                             # 6400 px: over Pillow's limit, under twice it
         with override_settings(SERVICE_EVIDENCE_MAX_PIXELS=10**12), \
-                mock.patch.object(Image, 'MAX_IMAGE_PIXELS', 5_000):
-            with self.assertRaisesMessage(pipeline.EvidenceImageError, 'dimensiones desproporcionadas'):
+                mock.patch.object(Image, 'MAX_IMAGE_PIXELS', 5_000), \
+                mock.patch.object(PngImagePlugin.PngImageFile, 'load', side_effect=AssertionError('decoded')):
+            with self.assertRaisesMessage(pipeline.EvidenceImageError, 'demasiado grande'):
                 pipeline.process(raw)
+
+    def test_the_process_wide_warning_filters_are_never_touched(self):
+        """Gunicorn threads share `warnings.filters`: the pipeline must not change them, not even for a moment."""
+        before = list(warnings.filters)
+        with mock.patch.object(warnings, 'catch_warnings', side_effect=AssertionError('catch_warnings')), \
+                mock.patch.object(warnings, 'simplefilter', side_effect=AssertionError('simplefilter')), \
+                mock.patch.object(warnings, 'filterwarnings', side_effect=AssertionError('filterwarnings')):
+            pipeline.process(_photo_with_gps(300, 200))
+            for raw in (_png_declaring(9000, 9000), _png_declaring(20000, 20000)):
+                with self.assertRaises(pipeline.EvidenceImageError):
+                    pipeline.process(raw)
+        self.assertEqual(list(warnings.filters), before)
+
+
+@override_settings(SERVICE_EVIDENCE_MAX_EDGE=400)
+class JpegDraftTest(SimpleTestCase):
+    """A JPEG is decoded already reduced (`draft`, a power of two that still covers the max edge), so a phone photo
+    never sits in memory at full resolution."""
+
+    def resized_from(self, raw):
+        seen = []
+        real = pipeline._resize
+
+        def spy(image):
+            seen.append(image.size)
+            return real(image)
+
+        with mock.patch.object(pipeline, '_resize', side_effect=spy):
+            result = pipeline.process(raw)
+        return seen[0], result
+
+    def test_a_large_jpeg_is_decoded_reduced_but_never_below_the_max_edge(self):
+        decoded, result = self.resized_from(_jpeg(4000, 3000))
+        self.assertEqual(decoded, (500, 375))                   # 1/8: still ≥ 400 on the long edge
+        self.assertEqual((result.width, result.height), (400, 300))
+        self.assertEqual((result.source_width, result.source_height), (4000, 3000))
+
+    def test_a_rotated_jpeg_keeps_its_orientation(self):
+        decoded, result = self.resized_from(_jpeg(3000, 2000, orientation=6))     # stored landscape, shown portrait
+        self.assertEqual(decoded, (500, 750))                   # 1/4, then turned upright
+        self.assertEqual((result.width, result.height), (267, 400))
+        self.assertEqual((result.source_width, result.source_height), (3000, 2000))
+
+    def test_a_jpeg_already_small_is_not_drafted(self):
+        decoded, result = self.resized_from(_jpeg(380, 200))
+        self.assertEqual(decoded, (380, 200))
+        self.assertEqual((result.width, result.height), (380, 200))
+
+
+class FlattenTest(SimpleTestCase):
+    def test_the_alpha_is_read_as_one_channel_not_by_splitting_every_band(self):
+        image = Image.new('RGBA', (40, 20), (0, 0, 0, 0))
+        with mock.patch.object(Image.Image, 'split', side_effect=AssertionError('split')):
+            flat = pipeline._flatten(image)
+        self.assertEqual((flat.mode, flat.getpixel((5, 5))), ('RGB', (255, 255, 255)))
 
 
 class StripAfterResizeTest(SimpleTestCase):

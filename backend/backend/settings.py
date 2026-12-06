@@ -460,10 +460,10 @@ SERVICE_EVIDENCE_MAX_COMPRESSION_ATTEMPTS = env.int(
 )
 #: Contra la bomba de descompresión: un PNG de 20 KB puede declarar 30.000 px de
 #: lado y pedir varios GB al decodificarse. El límite de bytes no lo ve venir.
-#: 50 MP: cabe la foto de 48 MP de un móvil actual; nunca más que el
-#: `Image.MAX_IMAGE_PIXELS` de Pillow (ver `evidence_images.max_pixels`).
+#: Nunca más que el `Image.MAX_IMAGE_PIXELS` de Pillow (ver
+#: `evidence_images.max_pixels`).
 SERVICE_EVIDENCE_MAX_PIXELS = env.int(
-    'SERVICE_EVIDENCE_MAX_PIXELS', default=50_000_000
+    'SERVICE_EVIDENCE_MAX_PIXELS', default=60_000_000
 )
 
 AUTH_PASSWORD_VALIDATORS = [
