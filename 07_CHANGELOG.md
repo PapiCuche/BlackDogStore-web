@@ -3,6 +3,13 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-06 — Anulaciones completas y Trade-In v2 (sin desplegar)
+
+- **Fiscal:** #506, #507, #512, #514, #515 y #517. Detalle en `02_ESTADO_ACTUAL.md`.
+- **Trade-In:** #503, #509, #511, #516 y #518.
+- **Tienda:** #513.
+- **Docs:** decisiones del propietario en `05_DECISIONES_TECNICAS.md` (DEC-FISCAL-2026-12).
+
 ## 2026-12-06 — Parte de pago v2 · F: fotos privadas del estado del equipo
 
 **Backend** (migración `0212_trade_in_photos`, aditiva, tras la 0211 de E1)

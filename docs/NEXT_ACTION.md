@@ -1,5 +1,16 @@
 # NEXT ACTION — 2026-12-06
 
+## Siguiente release (R20) — candidata desde master
+Contenido: anulaciones (#506, #507, #512, #514, #517), Trade-In v2 (#503, #509, #511, #516, #518), #513 y #515. Migraciones 0205, 0209, 0210, 0211 y 0212.
+
+Pasos:
+1. Kit R20 a partir de `release-r19`, corrigiendo `caddy_validate` para que use la ruta absoluta.
+2. Ensayo en una copia aislada.
+3. Pedir «GO despliegue <sha> prod-02».
+
+Antes de desplegar, avisar al equipo: Administrador y Ventas pierden las notas de crédito y bajas en producción hasta que el MASTER les conceda `sales.fiscal.annul`.
+
+
 ## PRODUCCIÓN (prod-02) — R19 `6cc8080f` desde 2026-12-06 01:55 (Lima); esquema `0203_fiscal_mail_copy`; sana
 - **Vuelta atrás:** sólo de código, `backups/release-r19/rollback_r19_driver.sh`, hacia `release-6df349d`. Necesita «GO vuelta atrás R19 a 6df349d prod-02».
 - **Siguientes GO, cada uno por separado:**

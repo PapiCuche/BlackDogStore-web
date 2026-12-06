@@ -3,6 +3,35 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-06 — Fusionado después de R19 (SIN DESPLEGAR): anulaciones completas, Trade-In v2 B–F, correcciones
+
+En producción sigue R19 `6cc8080f`. Lo siguiente está en master y espera una release con su GO.
+
+- **Anulaciones y ajustes:**
+  - #506: entrega registrada con evidencia fiable.
+  - #507: motor de decisión, `FiscalAnnulmentRequest` y migración 0205.
+  - #512: pantalla «Anulaciones y ajustes SUNAT».
+  - #514: baja de boletas por resumen con condición 3, migración 0209.
+  - #517: notas de crédito y débito sobre boletas, en su propio resumen diario.
+  
+  En producción se necesitará conceder `sales.fiscal.annul` y crear la serie de nota de boleta en el panel.
+- **Trade-In v2:**
+  - #503: vista previa.
+  - #509: asistente de 10 pasos.
+  - #511: NO APTO, operaciones del tarifario y desglose; migración 0210.
+  - #516: motor E1 (números, tope por regla, bloqueo de operador, negociación y color); migración 0211.
+  - #518: fotos de estado privadas; migración 0212.
+- **Correcciones:**
+  - #513: la galería de la tienda ya no vuelve a la primera foto (causa de la prueba E2E intermitente).
+  - #515: la limpieza de imágenes de evidencia ya no descomprime la foto completa. El riesgo de memoria existía en producción.
+- **Cadena de migraciones:** 0203 → 0205 → 0209 → 0210 → 0211 → 0212, con un solo nodo final.
+- **Pendiente:**
+  - M17 (revertir una nota B), nota de débito por el motor y ensayo BETA de anulaciones;
+  - excepción sobre el máximo del Trade-In;
+  - G1/G2 de Trade-In, bloqueados por el contador;
+  - GO de Caddy, del programador del resumen diario y del de copias;
+  - el correo de copia en Configuración.
+
 ## 2026-12-06 — Parte de pago v2 · F (rama `feat/tradein-photos`, sobre E1 + master; sin fusionar ni desplegar)
 
 - Fotos privadas del estado del equipo en el almacén de evidencias, sin EXIF/GPS, servidas sólo al personal; tomas
