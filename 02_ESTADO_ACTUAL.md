@@ -3,6 +3,12 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-05 — Parte de pago v2 · PR C (rama `feat/tradein-wizard`, sobre PR B; sin fusionar ni desplegar)
+
+- Asistente de inspección en 10 pasos con borradores, avance, chips de la caja y valor en vivo de la vista previa del
+  servidor (docs/adr-trade-in-v2-cotizador.md §6). Sólo frontend. Pendiente: color con foto en «Configuración» (espera
+  `device_options`, PR E1) y fotos de estado (PR F).
+
 ## 2026-12-05 — Parte de pago v2 · PR B (rama `feat/tradein-preview`, sin fusionar ni desplegar)
 
 - Vista previa del valor de una evaluación sin escribir nada, etapas del propietario derivadas y clave de idempotencia
