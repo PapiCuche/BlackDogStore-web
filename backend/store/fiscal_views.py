@@ -571,7 +571,7 @@ class _AdminFiscalNoteView(APIView):
     note_type: str = ''
 
     def post(self, request, pk):
-        from .fiscal_note_services import create_fiscal_note, sign_fiscal_note
+        from .fiscal_note_services import FiscalNoteConflict, create_fiscal_note, sign_fiscal_note
 
         original, error = _fiscal_document(request, pk, CAP_FISCAL_ISSUE)
         if error:
@@ -591,6 +591,14 @@ class _AdminFiscalNoteView(APIView):
         if not reason_code or not reason_description:
             return Response(
                 {'detail': 'Una nota necesita un motivo y su descripción.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if self.note_type == FiscalDocumentType.CREDIT_NOTE and not request_key:
+            # Revisión de #502: sin clave, una NC que quedara generada (la firma falló
+            # después del número) no se podría reanudar. El servicio lo niega también.
+            return Response(
+                {'detail': 'Una nota de crédito exige una clave de idempotencia (request_key): '
+                           'sin ella, un reintento no puede reanudar la nota ya numerada.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -637,6 +645,10 @@ class _AdminFiscalNoteView(APIView):
         except FiscalEnvironmentUnavailable as exc:
             return config_refusal(request, original.company, exc, endpoint=f'fiscal_note_{self.note_type}',
                                   target_type='fiscal_document', target_id=original.pk)
+        except FiscalNoteConflict as exc:
+            # La clave ya atendió otra petición: no es un error del contenido, es un choque.
+            return Response({'detail': str(exc), 'code': 'request_key_conflict'},
+                            status=status.HTTP_409_CONFLICT)
         except FiscalError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         except FiscalConfigError as exc:

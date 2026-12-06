@@ -231,6 +231,38 @@ class CreditNoteReasonApiTest(Fiscal5aNoteBase):
         self.series_nc.refresh_from_db()
         self.assertEqual(self.series_nc.next_number, 2)
 
+    def test_a_credit_note_without_a_key_is_refused_with_400_and_no_number(self):
+        original = self._accepted_invoice()
+        res = self.post(original, {'reason_code': '01', 'reason_description': 'ANULACION'})
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('request_key', res.data['detail'])
+        self.series_nc.refresh_from_db()
+        self.assertEqual(self.series_nc.next_number, 1)
+
+    def test_replaying_the_key_signs_a_generated_note(self):
+        # A note left GENERATED (signing failed after the number) is resumed by its key.
+        from store.fiscal_note_services import create_fiscal_note
+        original = self._accepted_invoice()
+        note, _ = create_fiscal_note(original, note_type=FiscalDocumentType.CREDIT_NOTE, reason_code='01',
+                                     reason_description='ANULACION', request_key='resume')
+        self.assertEqual(note.status, FiscalDocumentStatus.GENERATED)
+        res = self.post(original, {'reason_code': '01', 'reason_description': 'ANULACION', 'request_key': 'resume'})
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.data['id'], note.pk)
+        self.assertEqual(res.data['status'], FiscalDocumentStatus.SIGNED)
+        self.series_nc.refresh_from_db()
+        self.assertEqual(self.series_nc.next_number, 2)
+
+    def test_the_same_key_for_another_request_answers_409(self):
+        original = self._accepted_invoice()
+        first = self.post(original, {'reason_code': '01', 'reason_description': 'ANULACION', 'request_key': 'k'})
+        self.assertEqual(first.status_code, status.HTTP_201_CREATED)
+        res = self.post(original, {'reason_code': '06', 'reason_description': 'DEVOLUCION', 'request_key': 'k'})
+        self.assertEqual(res.status_code, status.HTTP_409_CONFLICT)
+        self.assertIn('k', res.data['detail'])
+        self.series_nc.refresh_from_db()
+        self.assertEqual(self.series_nc.next_number, 2)
+
 
 class OneLiveFullCreditNoteTest(Fiscal5aNoteBase):
     """H4: one live full credit note per original."""
@@ -360,3 +392,205 @@ class ConcurrentFullCreditNoteTest(TransactionTestCase):
             original_document=original, document_type=FiscalDocumentType.CREDIT_NOTE).count(), 1)
         self.series_nc.refresh_from_db()
         self.assertEqual(self.series_nc.next_number, 2, 'sólo se reservó un número')
+
+
+class CreditNoteRequestKeyTest(Fiscal5aNoteBase):
+    """Review of #502, finding 1: a credit note needs a key, and a dead GENERATED row never blocks."""
+
+    def create(self, original, key, *, reason='01'):
+        from store.fiscal_note_services import create_fiscal_note
+        return create_fiscal_note(original, note_type=FiscalDocumentType.CREDIT_NOTE, reason_code=reason,
+                                  reason_description='ANULACION DE LA OPERACION', request_key=key)
+
+    def test_the_service_refuses_a_credit_note_without_a_key(self):
+        original = self._accepted_invoice()
+        with self.assertRaises(FiscalError) as ctx:
+            self.create(original, '')
+        self.assertIn('request_key', str(ctx.exception))
+        self.series_nc.refresh_from_db()
+        self.assertEqual(self.series_nc.next_number, 1)
+
+    def test_a_debit_note_still_works_without_a_key(self):
+        from store.fiscal_note_services import create_fiscal_note
+        _nd, created = create_fiscal_note(self._accepted_invoice(), note_type=FiscalDocumentType.DEBIT_NOTE,
+                                          reason_code='02', reason_description='AUMENTO',
+                                          taxable_amount=Decimal('10.00'), tax_amount=Decimal('1.80'))
+        self.assertTrue(created)
+
+    def test_a_legacy_generated_note_with_another_reason_does_not_block(self):
+        original = self._accepted_invoice()
+        old, _ = self.create(original, 'old')
+        FiscalDocument.objects.filter(pk=old.pk).update(note_reason_code='03')
+        new, created = self.create(original, 'new')
+        self.assertTrue(created)
+        self.assertNotEqual(new.pk, old.pk)
+
+    def test_a_signed_legacy_note_with_another_reason_still_blocks(self):
+        original = self._accepted_invoice()
+        old, _ = self.create(original, 'old')
+        FiscalDocument.objects.filter(pk=old.pk).update(
+            note_reason_code='03', status=FiscalDocumentStatus.SIGNED)
+        with self.assertRaises(FiscalError):
+            self.create(original, 'new')
+
+    def _keyless(self, note, *, minutes):
+        from django.utils import timezone
+        FiscalDocument.objects.filter(pk=note.pk).update(
+            note_request_key='', created_at=timezone.now() - timedelta(minutes=minutes))
+
+    def test_a_keyless_generated_note_older_than_30_minutes_does_not_block(self):
+        original = self._accepted_invoice()
+        old, _ = self.create(original, 'old')
+        self._keyless(old, minutes=31)
+        _new, created = self.create(original, 'new')
+        self.assertTrue(created)
+
+    def test_a_keyless_generated_note_younger_than_30_minutes_still_blocks(self):
+        original = self._accepted_invoice()
+        old, _ = self.create(original, 'old')
+        self._keyless(old, minutes=5)
+        with self.assertRaises(FiscalError):
+            self.create(original, 'new')
+
+    def test_a_dead_generated_note_is_not_signed_once_another_note_lives(self):
+        from store.fiscal_note_services import sign_fiscal_note
+        original = self._accepted_invoice()
+        old, _ = self.create(original, 'old')
+        self._keyless(old, minutes=31)
+        self.create(original, 'new')
+        old.refresh_from_db()
+        with self.assertRaises(FiscalError):
+            sign_fiscal_note(old, key_pem=self._key, cert_pem=self._cert)
+
+
+class NoteIdempotencyConflictTest(Fiscal5aNoteBase):
+    """Review of #502, finding 2: a key answers only for the SAME request."""
+
+    def credit(self, original, key, reason='01'):
+        from store.fiscal_note_services import create_fiscal_note
+        return create_fiscal_note(original, note_type=FiscalDocumentType.CREDIT_NOTE, reason_code=reason,
+                                  reason_description='ANULACION', request_key=key)
+
+    def debit(self, original, key, amount='10.00', reason='02'):
+        from store.fiscal_note_services import create_fiscal_note
+        taxable = Decimal(amount)
+        return create_fiscal_note(original, note_type=FiscalDocumentType.DEBIT_NOTE, reason_code=reason,
+                                  reason_description='AUMENTO', request_key=key,
+                                  taxable_amount=taxable, tax_amount=(taxable * Decimal('0.18')).quantize(
+                                      Decimal('0.01')))
+
+    def assert_conflict(self, call):
+        from store.fiscal_note_services import FiscalNoteConflict
+        before = (FiscalSeries.objects.get(pk=self.series_nc.pk).next_number,
+                  FiscalSeries.objects.get(pk=self.series_nd.pk).next_number)
+        with self.assertRaises(FiscalNoteConflict):
+            call()
+        after = (FiscalSeries.objects.get(pk=self.series_nc.pk).next_number,
+                 FiscalSeries.objects.get(pk=self.series_nd.pk).next_number)
+        self.assertEqual(before, after, 'un conflicto no gasta números')
+
+    def test_the_same_key_with_another_reason_conflicts(self):
+        original = self._accepted_invoice()
+        self.credit(original, 'k', '01')
+        self.assert_conflict(lambda: self.credit(original, 'k', '06'))
+
+    def test_the_same_key_with_another_debit_amount_conflicts(self):
+        original = self._accepted_invoice()
+        self.debit(original, 'k', '10.00')
+        self.assert_conflict(lambda: self.debit(original, 'k', '20.00'))
+
+    def test_the_same_key_with_another_debit_reason_conflicts(self):
+        original = self._accepted_invoice()
+        self.debit(original, 'k', reason='02')
+        self.assert_conflict(lambda: self.debit(original, 'k', reason='01'))
+
+    def test_a_debit_key_sent_for_a_credit_note_conflicts(self):
+        original = self._accepted_invoice()
+        self.debit(original, 'k')
+        self.assert_conflict(lambda: self.credit(original, 'k'))
+
+    def test_a_credit_key_sent_for_a_debit_note_conflicts(self):
+        original = self._accepted_invoice()
+        self.credit(original, 'k')
+        self.assert_conflict(lambda: self.debit(original, 'k'))
+
+    def test_the_same_request_is_still_idempotent(self):
+        original = self._accepted_invoice()
+        first, _ = self.debit(original, 'k', '10.00')
+        again, created = self.debit(original, 'k', '10.00')
+        self.assertFalse(created)
+        self.assertEqual(first.pk, again.pk)
+
+
+class CreditNoteAgainstVoidTest(_VoidScenario):
+    """Review of #502, finding 3: a live credit note and a live void exclude each other."""
+
+    def test_a_void_is_refused_while_a_credit_note_is_in_flight(self):
+        from store.fiscal_note_services import create_fiscal_note
+        from store.fiscal_void_services import check_void_eligible
+        doc = self._invoice(issued_at=datetime.now(tz=LIMA), cdr_accepted_at=datetime.now(tz=LIMA))
+        note, _ = create_fiscal_note(doc, note_type=FiscalDocumentType.CREDIT_NOTE, reason_code='01',
+                                     reason_description='ANULACION', request_key='nc')
+        with self.assertRaises(FiscalError) as ctx:
+            check_void_eligible(doc)
+        self.assertIn(note.document_id, str(ctx.exception))
+
+
+class ConcurrentCreditNoteAndVoidTest(TransactionTestCase):
+    """A credit note and a void on the same invoice at once: exactly one of them is born."""
+
+    setUp = Fiscal5aNoteBase.setUp
+    _paid_invoice_order = Fiscal5aNoteBase._paid_invoice_order
+    _accepted_invoice = Fiscal5aNoteBase._accepted_invoice
+    _actor = _VoidScenario._actor
+
+    def test_one_of_the_two_wins(self):
+        import threading
+
+        if connection.vendor == 'sqlite':
+            self.skipTest('Row locks are what this is about: PostgreSQL only.')
+        from store.fiscal_note_services import create_fiscal_note
+        from store.fiscal_void_services import attest_not_granted, create_void_communication
+
+        cache.clear()
+        original = self._accepted_invoice()
+        attest_not_granted(FiscalDocument.objects.get(pk=original.pk), actor=self._actor(),
+                           reason='NUNCA SE ENTREGÓ AL ADQUIRENTE')
+        barrier = threading.Barrier(2)
+        done, refused, other = [], [], []
+
+        def note():
+            create_fiscal_note(FiscalDocument.objects.get(pk=original.pk), note_type=FiscalDocumentType.CREDIT_NOTE,
+                               reason_code='01', reason_description='ANULACION', request_key='nc')
+
+        def void():
+            create_void_communication(self.company, targets=[(FiscalDocument.objects.get(pk=original.pk),
+                                                              'NO OTORGADA')], request_key='ra')
+
+        def worker(act, name):
+            try:
+                barrier.wait()
+                act()
+                done.append(name)
+            except FiscalError as exc:
+                refused.append((name, exc))
+            except Exception as exc:  # noqa: BLE001 — surfaced by the assertion below
+                other.append(exc)
+            finally:
+                connections.close_all()
+
+        threads = [threading.Thread(target=worker, args=(note, 'nc')),
+                   threading.Thread(target=worker, args=(void, 'ra'))]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+            self.assertFalse(thread.is_alive(), 'un hilo no terminó')
+
+        self.assertEqual(other, [])
+        self.assertEqual(len(done), 1, (done, refused))
+        self.assertEqual(len(refused), 1, (done, refused))
+        notes = FiscalDocument.objects.filter(original_document=original,
+                                              document_type=FiscalDocumentType.CREDIT_NOTE).count()
+        voids = FiscalVoidCommunicationDocument.objects.filter(document=original).count()
+        self.assertEqual(notes + voids, 1, (notes, voids))

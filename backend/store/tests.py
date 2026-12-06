@@ -59493,9 +59493,17 @@ class Fiscal5aNoteApiTest(TestCase):
                                FISCAL_KEY_PEM=self.key_pem):
             return self._as(user or self.emisor).post(
                 f'/api/admin/fiscal-documents/{self.original.pk}/{kind}/',
-                body or {'reason_code': '01',
-                         'reason_description': 'ANULACION DE LA OPERACION'},
+                self._with_key(kind, body or {'reason_code': '01',
+                                              'reason_description': 'ANULACION DE LA OPERACION'}),
                 format='json')
+
+    @staticmethod
+    def _with_key(kind, body):
+        # FISCAL-ANNUL-01 (revisión de #502): una NC exige su clave de idempotencia.
+        # Una clave fija y determinista, salvo que la prueba traiga la suya.
+        if kind == 'credit-notes':
+            return {'request_key': 'nc-api-0001', **body}
+        return body
 
     def test_the_issuer_creates_a_signed_credit_note(self):
         res = self._post_note()
@@ -59581,7 +59589,8 @@ class Fiscal5aNoteApiTest(TestCase):
                                FISCAL_KEY_PEM=self.key_pem):
             res = self._as(self.emisor).post(
                 f'/api/admin/fiscal-documents/{doc.pk}/credit-notes/',
-                {'reason_code': '01', 'reason_description': 'x'}, format='json')
+                {'reason_code': '01', 'reason_description': 'x', 'request_key': 'nc-api-0002'},
+                format='json')
         self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_a_credit_note_ignores_body_amounts_over_http(self):

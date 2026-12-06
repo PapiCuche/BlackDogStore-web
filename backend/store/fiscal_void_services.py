@@ -99,6 +99,7 @@ _CDR_OUTCOME_TO_STATUS = {
 
 #: Los bytes del CDR y el ZIP del comprobante: un recorrido de líneas no los necesita (#179).
 _DOCUMENT_BLOBS = ('document__cdr_raw', 'document__cdr_zip')
+_OWN_BLOBS = ('cdr_raw', 'cdr_zip')
 
 
 class FiscalVoidInProgress(Exception):
@@ -210,6 +211,8 @@ def void_deadline_basis(document: FiscalDocument):
                    + timedelta(days=VOID_PLAZO_DAYS))
     por_cdr = (timezone.localtime(document.cdr_accepted_at, lima).date()
                + timedelta(days=VOID_PLAZO_DAYS))
+    # La CDR nunca llega antes de emitir (`issued_at` ≤ `cdr_accepted_at`), así que en la
+    # práctica manda la emisión; el segundo reloj queda como defensa y sostiene la negativa sin CDR.
     if por_emision <= por_cdr:
         return por_emision, DEADLINE_FROM_ISSUE
     return por_cdr, DEADLINE_FROM_CDR
@@ -345,6 +348,17 @@ def check_void_eligible(document: FiscalDocument, *, today=None) -> None:
             f'{document.document_id} tiene una nota ACEPTADA en su contra: se '
             f'corrigió con una nota, no se da de baja. La nota no se invalida.')
 
+    # Y en sentido inverso de la nota: una NC total VIVA —aún sin aceptar— ya anula el
+    # comprobante. Dar de baja su numeración mientras esa nota viaja dejaría dos
+    # anulaciones en vuelo, y la nota ya niega una baja viva (`_original_is_eligible`).
+    from .fiscal_note_services import live_full_credit_note
+
+    nota = live_full_credit_note(document)
+    if nota is not None:
+        raise FiscalError(
+            f'{document.document_id} tiene la nota de crédito {nota.document_id} '
+            f'({nota.get_status_display().lower()}) que lo anula por completo: no se da de baja.')
+
     if FiscalVoidCommunicationDocument.objects.filter(
             document=document, superseded=False).exists():
         raise FiscalError(
@@ -444,6 +458,15 @@ def create_void_communication(company, *, targets, environment=None,
     for _ in range(5):
         try:
             with transaction.atomic():
+                # El MISMO bloqueo que toma una nota (`create_fiscal_note`): las filas de
+                # los comprobantes, en orden de pk. Una nota y una baja sobre el mismo
+                # comprobante se ponen en cola, y la segunda relee lo que la primera
+                # confirmó antes de reservar nada.
+                frescos = {
+                    d.pk: d for d in FiscalDocument.objects.select_for_update()
+                    .filter(pk__in=esperados).defer(*_OWN_BLOBS).order_by('pk')}
+                for document, _motivo in targets:
+                    check_void_eligible(frescos[document.pk])
                 usados = list(
                     FiscalVoidCommunication.objects.select_for_update().filter(
                         company=company, environment=environment,
