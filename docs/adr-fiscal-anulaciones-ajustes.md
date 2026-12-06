@@ -407,24 +407,31 @@ No son entrega: la copia interna de #499, un correo a un buzón de la empresa o 
 
 **Atestación «no otorgado».** Sigue auditada y nunca tapa una evidencia: con cualquier evento de entrega, envío o acceso registrado se niega. Un evento posterior no la borra: queda registrado, la contradicción se marca para revisión (`fiscal_document_delivery_contradiction`) y la puerta de la baja se niega. La ausencia de eventos no prueba nada: la baja exige la atestación Y ninguna evidencia. La puerta se revisa al crear, antes de firmar y, bajo el bloqueo del comprobante, justo antes de transmitir.
 
-### 6.4 B · RC con estado 3 (PR-5)
+### 6.4 B · RC con estado 3 (PR-5, implementado)
 
-1. **Migración.** Sustituir `fiscal_summary_one_active_per_document` (`models.py:11618-11622`) por dos restricciones:
-   - `UniqueConstraint(document)` con la condición `superseded=False AND condition_code IN ('1','2')`;
-   - `UniqueConstraint(document)` con la condición `superseded=False AND condition_code='3'`.
-   - Y un `CheckConstraint` con `condition_code IN ('1','2','3')`.
-   - La migración es incremental y **no edita** la aplicada.
-2. `generate_void_summary(company, boleta, request)` es una función nueva que **reutiliza** cosas que ya existen:
-   - `_create_summary` (`fiscal_summary_services.py:170`), parametrizado con `condition_code`;
-   - `sign_daily_summary` (`:249`);
-   - `submit_daily_summary` (`:288`);
-   - `poll_daily_summary` (`:372`).
+1. **Migración `0209_fiscal_summary_void_lines`** (depende de 0205; 0206, 0207 y 0208 son de la rama de parte de pago, sin fusionar). `fiscal_summary_one_active_per_document` se sustituye por:
+   - una línea viva que **informa** la boleta (estado 1 o 2) como mucho;
+   - una línea viva que la **anula** (estado 3) como mucho;
+   - un `CheckConstraint` con el estado en 1, 2 o 3.
 
-   El RC lleva sólo líneas 3, con `ReferenceDate` = la fecha de emisión de la boleta (O3, «resumen correspondiente al día de emisión»). Los importes son los de la boleta.
-3. Hay que extender tres lecturas:
-   - `fiscal_states.state` debe leer una línea 3 aceptada como `voided`, con la etiqueta «Anulada (resumen diario aceptado)»;
-   - `is_voided` y `receipt_coverage.py:86-106` deben excluirla;
-   - el centro contable (`accounting/pending.py`) debe dejar de pedir una NC para ella.
+   Que la línea 3 sólo exista cuando la línea 1 está en un resumen **aceptado** lo exige el servicio, bajo el bloqueo de la boleta: una restricción no puede leer el estado de otra tabla. La reversa se niega mientras exista una línea 3 viva.
+2. **`fiscal_summary_services.create_void_summary`** arma un resumen propio con una sola línea 3, con `ReferenceDate` igual al día de emisión de la boleta (O3), y lo firma en el mismo acto. Reutiliza `_create_summary` (con `condition_code`), `sign_daily_summary`, `submit_daily_summary` y `poll_daily_summary`. Nunca se mezcla con las líneas 1 del día: el rechazo de uno no libera al otro.
+3. **Lecturas.** Una boleta cuenta como dada de baja sólo cuando ese resumen fue **aceptado**:
+   - `fiscal_states.state` la lee como `voided`, y mientras viaja como «baja en curso»;
+   - `is_voided` y `receipt_coverage.settled_system_receipts` la excluyen;
+   - el centro contable la lee por esos estados.
+
+   Un resumen de baja rechazado marca su línea como superada y la boleta vuelve a «informada».
+4. **Motor.**
+   - `decide()` elige `rc_void` (M15) para una boleta informada por un resumen aceptado, sin evidencia de entrega, con la atestación, dentro del plazo y sin notas.
+   - El plazo es la fecha de emisión en Lima + 7. Es el reloj más estricto: la norma cuenta desde la CDR del resumen, que nunca es anterior a la emisión.
+   - En los demás casos bloquea con `boleta_note_pending` (la NC de boleta es PR-6), o con `inform_first` si la boleta no está informada todavía.
+5. **Decisión de ejecución.** El motor arma su propio resumen de baja en el momento, sin dejar una línea en cola para la pasada de las 23:30:
+   - lo hace dentro del candado del resumen de la empresa (`summary_run_lock`, el mismo que usan la pasada programada y el comando manual);
+   - vuelve a comprobar las condiciones de la baja bajo el bloqueo de la boleta antes de firmar y antes de enviar;
+   - si el candado está ocupado, la solicitud queda como estaba y «Consultar» lo reintenta;
+   - la pasada programada nunca envía ni bloquea por un resumen de baja (`fiscal_daily_summary.is_resumable`);
+   - la solicitud llega a «aceptada» sólo cuando ese resumen es aceptado.
 
 ### 6.5 D · Bloqueo
 
