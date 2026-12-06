@@ -11588,10 +11588,14 @@ class FiscalDailySummaryDocument(models.Model):
     documentos anulados. La pertenencia se guarda cuando se arma el resumen y no
     se recalcula.
 
-    UNA BOLETA NO ENTRA VIVA EN DOS RESÚMENES (§13). La restricción única parcial
-    sobre `document` (mientras no esté `superseded`) lo impide en la base. Cuando
-    un resumen se rechaza, sus filas se marcan `superseded` y sus boletas pueden
-    volver a incluirse en un resumen nuevo.
+    UNA BOLETA NO SE INFORMA VIVA DOS VECES (§13), NI SE DA DE BAJA DOS VECES
+    (FISCAL-ANNUL-01 PR-5). Como mucho UNA línea viva que la informa (estado 1, o 2)
+    y como mucho UNA línea viva que la anula (estado 3, «baja» por resumen diario,
+    RS 097-2012 art. 14.2). Que la de baja sólo exista cuando la que la informa está
+    en un resumen ACEPTADO no se puede decir en una restricción (es el estado de otra
+    tabla): lo exige el servicio, bajo el bloqueo de la boleta
+    (`fiscal_summary_services.create_void_summary`). Cuando un resumen se rechaza, sus
+    filas se marcan `superseded` y la boleta queda libre para otro.
     """
 
     summary = models.ForeignKey(
@@ -11603,7 +11607,7 @@ class FiscalDailySummaryDocument(models.Model):
     #: El `cbc:LineID` de esta boleta dentro del resumen.
     line_id = models.PositiveIntegerField()
     #: Catálogo N.º 19. `1` = Adicionar (una boleta que se informa por primera
-    #: vez). `2` Modificar y `3` Anular son flujos propios, fuera de esta fase.
+    #: vez); `3` = Anulado (su baja, FISCAL-ANNUL-01 PR-5). `2` Modificar no se emite.
     condition_code = models.CharField(max_length=1, default='1')
     #: Verdadero cuando su resumen quedó rechazado: libera a la boleta para poder
     #: incluirse en otro resumen sin violar la unicidad activa.
@@ -11622,12 +11626,22 @@ class FiscalDailySummaryDocument(models.Model):
                 fields=['summary', 'line_id'],
                 name='fiscal_summary_line_id_unique',
             ),
-            # Una boleta en, como mucho, un resumen NO superado. Es la garantía de
-            # base contra la doble inclusión activa.
+            # Una boleta INFORMADA, como mucho, en un resumen NO superado. Es la
+            # garantía de base contra la doble inclusión activa.
             models.UniqueConstraint(
                 fields=['document'],
-                condition=models.Q(superseded=False),
-                name='fiscal_summary_one_active_per_document',
+                condition=models.Q(superseded=False) & models.Q(condition_code__in=['1', '2']),
+                name='fiscal_summary_one_active_report_per_document',
+            ),
+            # Y DADA DE BAJA, como mucho, en un resumen NO superado (FISCAL-ANNUL-01 PR-5).
+            models.UniqueConstraint(
+                fields=['document'],
+                condition=models.Q(superseded=False) & models.Q(condition_code='3'),
+                name='fiscal_summary_one_active_void_per_document',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(condition_code__in=['1', '2', '3']),
+                name='fiscal_summary_condition_code_valid',
             ),
         ]
 
@@ -11888,10 +11902,12 @@ class FiscalAnnulmentRequest(models.Model):
     """
 
     MECHANISM_RA = 'ra'
+    MECHANISM_SUMMARY_VOID = 'rc_void'
     MECHANISM_CREDIT_NOTE = 'credit_note'
     MECHANISM_BLOCKED = 'blocked'
     MECHANISM_CHOICES = [
         (MECHANISM_RA, 'Comunicación de baja'),
+        (MECHANISM_SUMMARY_VOID, 'Baja por resumen diario'),
         (MECHANISM_CREDIT_NOTE, 'Nota de crédito'),
         (MECHANISM_BLOCKED, 'Sin ruta automática'),
     ]
@@ -11919,6 +11935,10 @@ class FiscalAnnulmentRequest(models.Model):
         FiscalVoidCommunication, on_delete=models.PROTECT, null=True, blank=True, related_name='annulment_requests')
     credit_note = models.ForeignKey(
         FiscalDocument, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    #: PR-5: the boleta's «anulado» line (condition 3) in the daily summary that voids it.
+    summary_line = models.ForeignKey(
+        'FiscalDailySummaryDocument', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='annulment_requests')
     sunat_code = models.CharField(max_length=10, blank=True, default='')
     sunat_message = models.CharField(max_length=500, blank=True, default='')
     requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
@@ -11949,7 +11969,9 @@ class FiscalAnnulmentRequest(models.Model):
                 | (~models.Q(mechanism='blocked') & models.Q(blocker_code='')),
                 name='fiscal_annulment_blocked_has_a_reason'),
             models.CheckConstraint(
-                condition=~(models.Q(void_communication__isnull=False) & models.Q(credit_note__isnull=False)),
+                condition=~(models.Q(void_communication__isnull=False) & models.Q(credit_note__isnull=False))
+                & ~(models.Q(void_communication__isnull=False) & models.Q(summary_line__isnull=False))
+                & ~(models.Q(credit_note__isnull=False) & models.Q(summary_line__isnull=False)),
                 name='fiscal_annulment_one_artifact'),
             models.CheckConstraint(condition=~models.Q(request_key='') & ~models.Q(reason_text=''),
                                    name='fiscal_annulment_key_and_reason_required'),

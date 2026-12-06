@@ -57,9 +57,14 @@ UNCERTAIN_STATES = frozenset({'submission_uncertain', 'sent_no_cdr', 'summary_se
 NOT_SENT_STATES = frozenset({'generated_unsigned', 'signed_not_sent', 'submission_error'})
 
 MECHANISM_RA, MECHANISM_CREDIT_NOTE, MECHANISM_BLOCKED = 'ra', 'credit_note', 'blocked'
+#: PR-5: a boleta voided by the daily summary, condition 3 (RS 097-2012 art. 14.2).
+MECHANISM_SUMMARY_VOID = 'rc_void'
+
+#: A boleta not yet informed by an accepted summary: it is informed first (V6 of the ADR).
+BOLETA_NOT_INFORMED_STATES = frozenset({'pending_summary', 'pending_summary_after_rejection', 'in_summary_not_sent'})
 
 #: Bump when a rule changes: it is frozen with every decision.
-MATRIX_VERSION = '2026-12-05.1'
+MATRIX_VERSION = '2026-12-06.1'
 
 
 @dataclass(frozen=True)
@@ -127,10 +132,36 @@ def _why_not_void(facts: Facts) -> str:
     if facts.void_deadline is None:
         return 'no hay plazo de baja demostrable'
     if facts.today > facts.void_deadline:
-        return f'el plazo de la comunicación de baja venció el {facts.void_deadline.isoformat()}'
+        return f'el plazo de la baja venció el {facts.void_deadline.isoformat()}'
     if not facts.attested_not_granted:
         return 'no consta que no se haya entregado al cliente'
     return 'tiene una nota en curso o aceptada en su contra'
+
+
+def _decide_boleta(facts: Facts) -> Decision:
+    """
+    PR-5 — a boleta is voided by the daily summary with condition 3 only when it was INFORMED by an accepted summary,
+    is not delivered (attested, no evidence), is within the deadline (issue date in Lima + 7: the stricter clock — the
+    norm counts from the summary's CDR, which never comes before the issue) and has no live note. Otherwise its
+    annulment is a credit note of the boleta, which goes through the daily summary too: PR-6, blocked until then.
+    """
+    if facts.state in BOLETA_NOT_INFORMED_STATES:
+        return _blocked('M14', 'inform_first',
+                        'La boleta todavía no fue informada a SUNAT por un resumen diario aceptado. Primero se '
+                        'informa (resumen diario del día) y luego se vuelve a pedir la baja.')
+    if facts.state != 'reported_by_summary':
+        return _blocked('M18', 'no_valid_route', f'No hay una ruta automática para el estado «{facts.state}».')
+    if facts.intent == INTENT_CREDIT_TERMS:
+        return _blocked('M11', 'credit_terms_not_applicable',
+                        'La nota de crédito 13 corrige ventas al crédito, y este sistema sólo emite al contado.')
+    if facts.intent in PARTIAL_INTENTS:
+        return _blocked('M10', 'partial_credit_note_pending',
+                        'Un ajuste parcial necesita una nota de crédito parcial, que todavía no está disponible.')
+    if _void_possible(facts):
+        return Decision(MECHANISM_SUMMARY_VOID, 'M15')
+    return _blocked('M16', 'boleta_note_pending',
+                    f'No procede la baja por resumen diario: {_why_not_void(facts)}. Corresponde una nota de '
+                    f'crédito de boleta, que todavía no está disponible. Requiere revisión del contador.')
 
 
 def decide(facts: Facts) -> Decision:
@@ -153,11 +184,12 @@ def decide(facts: Facts) -> Decision:
         return _blocked('M5', 'rejected_needs_nothing',
                         'SUNAT rechazó este comprobante: no tiene validez y no hay nada que anular ante SUNAT. '
                         'Sólo quedan los pasos comerciales (reembolso, stock).')
-    if facts.document_type == RECEIPT or (facts.document_type in (CREDIT_NOTE, DEBIT_NOTE)
-                                          and not facts.series.startswith('F')):
-        return _blocked('M15', 'boleta_pending',
-                        'La anulación de una boleta (resumen diario con estado «anulado» o nota de crédito de '
-                        'boleta) todavía no está disponible. Requiere revisión del contador.')
+    if facts.document_type in (CREDIT_NOTE, DEBIT_NOTE) and not facts.series.startswith('F'):
+        return _blocked('M17', 'boleta_note_pending',
+                        'Anular una nota de boleta todavía no está disponible (va por el resumen diario con sus '
+                        'notas). Requiere revisión del contador.')
+    if facts.document_type == RECEIPT and facts.state != 'generated_unsigned':
+        return _decide_boleta(facts)
     if facts.state in NOT_SENT_STATES:
         return _blocked('M6', 'not_sent_yet',
                         'El comprobante todavía no fue aceptado por SUNAT. Primero envíelo (es el mismo '

@@ -75,7 +75,7 @@ def _scoped(request, pk, capability):
         return None, error
     req = (FiscalAnnulmentRequest.objects
            .filter(company=company, pk=pk, document__order__in=visible_orders(request.user, company))
-           .select_related('document', 'void_communication', 'credit_note').first())
+           .select_related('document', 'void_communication', 'credit_note', 'summary_line__summary').first())
     if req is None:
         return None, Response({'detail': 'No se encontró la solicitud.'}, status=status.HTTP_404_NOT_FOUND)
     return req, None
@@ -123,7 +123,7 @@ def _advance(request, req, *, credentials=None):
 
 def _poll(request, req):
     """Ask SUNAT about a sent artifact: the RA's ticket, or the note's CDR. Never resends."""
-    if req.void_communication_id:
+    if req.void_communication_id or req.summary_line_id:   # an RA or a summary: their ticket, by sendSummary's provider
         provider, refused = _send_provider(request, req)
         if refused:
             return req, refused
@@ -148,7 +148,7 @@ def _for_caller(request, data: dict, document) -> dict:
 
 
 def _answer(request, req, *, code=status.HTTP_200_OK):
-    req = FiscalAnnulmentRequest.objects.select_related('document', 'void_communication', 'credit_note').get(
+    req = FiscalAnnulmentRequest.objects.select_related('document', 'void_communication', 'credit_note', 'summary_line__summary').get(
         pk=req.pk)
     return Response(_for_caller(request, engine.payload(req), req.document), status=code)
 
@@ -182,7 +182,7 @@ class AdminFiscalAnnulmentListView(APIView):
             return error
         rows = (FiscalAnnulmentRequest.objects
                 .filter(company=company, document__order__in=visible_orders(request.user, company))
-                .select_related('document', 'void_communication', 'credit_note')
+                .select_related('document', 'void_communication', 'credit_note', 'summary_line__summary')
                 # What `fiscal_states.state` derives the original's SUNAT state from, and the history: a fixed
                 # number of queries for the page, whatever its length.
                 .prefetch_related(

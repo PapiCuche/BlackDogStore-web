@@ -12,7 +12,7 @@
 import { API_BASE } from "./api";
 import { fetchWithAuth } from "./auth";
 
-export type AnnulmentMechanism = "ra" | "credit_note" | "blocked";
+export type AnnulmentMechanism = "ra" | "rc_void" | "credit_note" | "blocked";
 
 /** Lo que la persona dice que pasó. En esta versión, sólo las tres reversiones totales. */
 export type AnnulmentIntent = "anular_operacion" | "error_ruc" | "devolucion_total";
@@ -52,6 +52,7 @@ export type AnnulmentStatus = (typeof ANNULMENT_STATUSES)[number];
 
 export const MECHANISM_LABELS: Record<AnnulmentMechanism, string> = {
   ra: "Comunicación de baja",
+  rc_void: "Baja por resumen diario",
   credit_note: "Nota de crédito",
   blocked: "Sin ruta automática",
 };
@@ -94,12 +95,14 @@ export type AnnulmentPreview = {
 };
 
 export type AnnulmentArtifact = {
-  type: "ra" | "credit_note";
+  type: "ra" | "rc_void" | "credit_note";
   id: number;
   identifier: string;
   status: string;
   status_label: string;
   ticket?: string;
+  /** Sólo en `rc_void`: la condición de la línea del resumen (siempre «3», baja). */
+  condition_code?: string;
   has_xml: boolean;
   has_cdr: boolean;
 };
@@ -168,6 +171,30 @@ export type AnnulmentFilters = {
 
 type StatusInput = Pick<AnnulmentRequest, "status" | "mechanism" | "is_annulled">;
 
+/** Los estados de un Resumen Diario (RC), con los nombres del servidor (`FiscalSummaryStatus`). */
+export const SUMMARY_ARTIFACT_STATUS_LABELS: Record<string, string> = {
+  generated: "Generado",
+  signed: "Firmado",
+  submitted: "Enviado (ticket recibido)",
+  accepted: "Aceptado por SUNAT",
+  accepted_observed: "Aceptado con observaciones",
+  rejected: "Rechazado por SUNAT",
+  submission_error: "Error de envío (no transmitido)",
+  submission_unknown: "Envío con resultado incierto",
+};
+
+/**
+ * El estado del documento enlazado. Manda la etiqueta del servidor; si no llega, un resumen usa los nombres de
+ * `SUMMARY_ARTIFACT_STATUS_LABELS`, y lo demás se muestra tal cual.
+ */
+export function annulmentArtifactStatusLabel(
+  artifact: Pick<AnnulmentArtifact, "type" | "status" | "status_label">,
+): string {
+  if (artifact.status_label) return artifact.status_label;
+  if (artifact.type === "rc_void") return SUMMARY_ARTIFACT_STATUS_LABELS[artifact.status] || artifact.status;
+  return artifact.status;
+}
+
 /**
  * El nombre de un estado. «Dado de baja» y «Anulado» SÓLO cuando SUNAT aceptó: aunque `is_annulled` llegara
  * cierto con otro estado, no se dice.
@@ -183,10 +210,14 @@ export function annulmentStatusLabel({ status, mechanism, is_annulled }: StatusI
     case "enviada":
       return "Enviada — esperando a SUNAT";
     case "pendiente_respuesta":
-      return mechanism === "ra" ? "Baja solicitada — esperando a SUNAT" : "Nota enviada — esperando a SUNAT";
+      if (mechanism === "ra") return "Baja solicitada — esperando a SUNAT";
+      if (mechanism === "rc_void") return "Baja enviada en resumen diario — esperando a SUNAT";
+      return "Nota enviada — esperando a SUNAT";
     case "aceptada":
       if (!is_annulled) return "Aceptada por SUNAT";
-      return mechanism === "ra" ? "Dado de baja (SUNAT aceptó)" : "Anulado por nota de crédito (SUNAT aceptó)";
+      if (mechanism === "ra") return "Dado de baja (SUNAT aceptó)";
+      if (mechanism === "rc_void") return "Dada de baja por resumen diario (SUNAT aceptó)";
+      return "Anulado por nota de crédito (SUNAT aceptó)";
     case "rechazada":
       return "Rechazada por SUNAT";
     case "incierta":

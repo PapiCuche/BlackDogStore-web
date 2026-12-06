@@ -68,8 +68,9 @@ class DecisionMatrixTest(SimpleTestCase):
             ({'state': 'submission_uncertain'}, 'state_uncertain'),
             ({'state': 'summary_uncertain'}, 'state_uncertain'),
             ({'state': 'rejected'}, 'rejected_needs_nothing'),
-            ({'document_type': '03', 'series': 'B001', 'state': 'reported_by_summary'}, 'boleta_pending'),
-            ({'document_type': '07', 'series': 'BC01'}, 'boleta_pending'),
+            # PR-5: a boleta not informed yet is informed first; a B-series note waits for PR-6.
+            ({'document_type': '03', 'series': 'B001', 'state': 'pending_summary'}, 'inform_first'),
+            ({'document_type': '07', 'series': 'BC01'}, 'boleta_note_pending'),
             ({'state': 'signed_not_sent'}, 'not_sent_yet'),
             ({'state': 'submission_error'}, 'not_sent_yet'),
             ({'intent': rules.INTENT_CREDIT_TERMS}, 'credit_terms_not_applicable'),
@@ -407,7 +408,7 @@ class AnnulmentApiTest(_AnnulmentApiBase):
         res = self.call('post', '', self.body(boleta))
         self.assertEqual(res.status_code, 201, res.content)
         self.assertEqual((res.data['mechanism'], res.data['status'], res.data['blocker_code']),
-                         ('blocked', 'requiere_intervencion', 'boleta_pending'))
+                         ('blocked', 'requiere_intervencion', 'inform_first'))
         self.assertEqual(FiscalAnnulmentEvent.objects.filter(request_id=res.data['id']).count(), 1)
 
     # -- list ------------------------------------------------------------------------------------
@@ -730,23 +731,6 @@ class VerdictAfterInterventionTest(_AnnulmentApiBase):
         engine.intervene(FiscalAnnulmentRequest.objects.get(pk=pk), 'state_uncertain', 'revisar')
         req = engine.sync(FiscalAnnulmentRequest.objects.get(pk=pk))
         self.assertEqual(req.status, 'requiere_intervencion')
-
-
-class DeliveryImportFallbackTest(SimpleTestCase):
-    """The fallback to `granted_at` only covers the module being absent, nothing else (TODO in the code)."""
-
-    def test_absent_module_falls_back_and_another_import_error_propagates(self):
-        import sys
-        import types
-
-        from store import fiscal_annulment_services as engine
-        document = mock.Mock(granted_at=None)
-        with mock.patch.dict(sys.modules, {'store.fiscal_delivery': None}):
-            self.assertFalse(engine._customer_evidence(document))
-        broken = types.ModuleType('store.fiscal_delivery')           # present, but without the function
-        with mock.patch.dict(sys.modules, {'store.fiscal_delivery': broken}):
-            with self.assertRaises(ImportError):
-                engine._customer_evidence(document)
 
 
 class WithdrawAgainstSendTest(TransactionTestCase):

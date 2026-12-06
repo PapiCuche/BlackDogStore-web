@@ -33,7 +33,7 @@ from .fiscal_services import FiscalError
 from .models import (
     FISCAL_ANNULMENT_OPEN_STATES, AdminAuditLog, FiscalAnnulmentEvent, FiscalAnnulmentRequest,
     FiscalAnnulmentStatus as S, FiscalDocument, FiscalDocumentStatus as DS, FiscalDocumentType,
-    FiscalVoidStatus as VS,
+    FiscalSummaryStatus as SS, FiscalVoidStatus as VS,
 )
 
 logger = logging.getLogger(__name__)
@@ -61,6 +61,17 @@ STATUS_FROM_NOTE = {
     DS.ACCEPTED_WITH_OBSERVATION: S.ACCEPTED,
     DS.REJECTED: S.REJECTED,
     DS.SUBMISSION_UNKNOWN: S.UNCERTAIN,
+}
+#: PR-5: the boleta's baja summary (condition 3).
+STATUS_FROM_SUMMARY = {
+    SS.GENERATED: S.VALIDATION_PENDING,
+    SS.SIGNED: S.READY_TO_SEND,
+    SS.SUBMISSION_ERROR: S.READY_TO_SEND,         # provably not transmitted: the same summary is sent again
+    SS.SUBMITTED: S.AWAITING_RESPONSE,
+    SS.ACCEPTED: S.ACCEPTED,
+    SS.ACCEPTED_WITH_OBSERVATION: S.ACCEPTED,
+    SS.REJECTED: S.REJECTED,
+    SS.SUBMISSION_UNKNOWN: S.UNCERTAIN,
 }
 TERMINAL = frozenset({S.ACCEPTED, S.REJECTED, S.NEEDS_INTERVENTION, S.DISCARDED})
 
@@ -112,7 +123,7 @@ def collect_facts(document: FiscalDocument, intent: str, *, today=None) -> rules
     """What `decide` reads, from the database. Read-only."""
     from .accounting.fiscal_states import state
     from .fiscal_note_services import _UNSIGNED_STATES, live_full_credit_note
-    from .fiscal_void_services import _live_note_against, void_deadline
+    from .fiscal_void_services import _live_note_against
 
     lima = timezone.get_default_timezone()
     today = today or timezone.localdate(timezone=lima)
@@ -125,7 +136,7 @@ def collect_facts(document: FiscalDocument, intent: str, *, today=None) -> rules
         intent=intent,
         issue_date=timezone.localtime(document.issued_at, lima).date(),
         today=today,
-        void_deadline=void_deadline(document),
+        void_deadline=deadline_for(document),
         granted=_customer_evidence(document),
         attested_not_granted=document.not_granted_at is not None,
         has_live_note=_live_note_against(document) is not None,
@@ -134,6 +145,23 @@ def collect_facts(document: FiscalDocument, intent: str, *, today=None) -> rules
         global_discount=(document.document_type == FiscalDocumentType.INVOICE
                          and _declares_global_discount(document)),
     )
+
+
+def deadline_for(document: FiscalDocument):
+    """
+    The last day of the document's void, or None when it is not provable.
+
+    - A factura or an F-series note: `fiscal_void_services.void_deadline` (issue date in Lima + 7 AND CDR + 7).
+    - A boleta (PR-5): its issue date in Lima + 7, and only once an ACCEPTED summary informed it. RS 097-2012
+      art. 14.2 counts from the day after the summary's CDR (or the generation, from 01-01-2027), which is never
+      before the issue: the issue date is the stricter clock, and the one SUNAT's validation 2957 uses.
+    """
+    from .fiscal_summary_services import boleta_void_deadline
+    from .fiscal_void_services import void_deadline
+
+    if document.document_type != FiscalDocumentType.RECEIPT:
+        return void_deadline(document)
+    return boleta_void_deadline(document)
 
 
 # --- preview --------------------------------------------------------------------------------------
@@ -183,6 +211,8 @@ def _preview_payload(document: FiscalDocument, facts: rules.Facts, decision: rul
     emits = ''
     if decision.mechanism == rules.MECHANISM_RA:
         emits = f'Comunicación de baja de {document.document_id}'
+    elif decision.mechanism == rules.MECHANISM_SUMMARY_VOID:
+        emits = f'Resumen diario con {document.document_id} en estado «anulado» (3)'
     elif decision.mechanism == rules.MECHANISM_CREDIT_NOTE:
         emits = (f'Nota de crédito motivo {decision.note_reason_code} por {document.currency} {document.total} '
                  f'sobre {document.document_id}')
@@ -234,8 +264,24 @@ def _audit(req, action, *, actor=None, request=None, **metadata):
         request=request, company=req.company)
 
 
+def _artifact(req):
+    """What the request created: the RA, the credit note or the baja summary (PR-5); None before it exists."""
+    if req.void_communication_id:
+        return req.void_communication
+    if req.credit_note_id:
+        return req.credit_note
+    if req.summary_line_id:
+        return req.summary_line.summary
+    return None
+
+
 def derived_status(req: FiscalAnnulmentRequest) -> str:
     """The status its artifact says. Without an artifact: what the request already is."""
+    if req.summary_line_id:
+        summary = req.summary_line.summary
+        if summary.status in (SS.SIGNED, SS.SUBMISSION_ERROR) and summary.submitting_since and not summary.ticket:
+            return S.SENT
+        return STATUS_FROM_SUMMARY[summary.status]
     if req.void_communication_id:
         void = req.void_communication
         if void.status in (VS.SIGNED, VS.SUBMISSION_ERROR) and void.submitting_since and not void.ticket:
@@ -254,14 +300,15 @@ def sync(req: FiscalAnnulmentRequest, *, actor=None, request=None) -> FiscalAnnu
     """Reads the artifact again and moves the request to the status it says, with its event and audit."""
     with transaction.atomic():
         fresh = (FiscalAnnulmentRequest.objects.select_for_update(of=('self',))
-                 .select_related('document', 'void_communication', 'credit_note').get(pk=req.pk))
+                 .select_related('document', 'void_communication', 'credit_note', 'summary_line__summary')
+                 .get(pk=req.pk))
         new = derived_status(fresh)
         # A stop for review (or a withdrawal) sticks while the artifact is NOT terminal. SUNAT's final verdict on
         # the artifact always shows (re-review of #507); the intervention code stays on the request and in its
         # events.
         if fresh.status in STICKY and new not in (S.ACCEPTED, S.REJECTED):
             return fresh
-        artifact = fresh.void_communication or fresh.credit_note
+        artifact = _artifact(fresh)
         code = getattr(artifact, 'sunat_response_code', '') or ''
         message = getattr(artifact, 'sunat_response_message', '') or ''
         if new == fresh.status and (code, message[:500]) == (fresh.sunat_code, fresh.sunat_message):
@@ -401,17 +448,9 @@ def create_request(document: FiscalDocument, *, intent: str, reason: str, reques
 # --- re-checking a void ---------------------------------------------------------------------------
 
 def _customer_evidence(document) -> bool:
-    """
-    Evidence that the paper reached the customer. With PR-4 (`fiscal_delivery`) this also reads the customer events
-    on record (a «no otorgado» attestation never erases them); without it, the grant. Its ABSENCE proves nothing.
-    """
-    # TODO(FISCAL-ANNUL-01): remove this fallback once #506 (`fiscal_delivery`) and #507 are both in master.
-    try:
-        from .fiscal_delivery import has_customer_evidence
-    except ModuleNotFoundError as exc:
-        if exc.name != 'store.fiscal_delivery':
-            raise
-        return document.granted_at is not None      # #506 not merged yet: the grant is the only evidence
+    """Evidence that the paper reached the customer (#506, `fiscal_delivery`). Its ABSENCE proves nothing."""
+    from .fiscal_delivery import has_customer_evidence
+
     return has_customer_evidence(document)
 
 
@@ -421,7 +460,8 @@ def void_refusal(req: FiscalAnnulmentRequest, *, today=None):
     document's row as it is now. The caller holds that row's lock (owner, 2026-12-05: «revalidar antes de firmar o
     enviar»).
     """
-    from .fiscal_void_services import _live_note_against, void_deadline
+    from .fiscal_summary_services import informing_line
+    from .fiscal_void_services import _live_note_against
 
     document = FiscalDocument.objects.defer('cdr_raw', 'cdr_zip').get(pk=req.document_id)
     today = today or timezone.localdate(timezone=timezone.get_default_timezone())
@@ -431,10 +471,15 @@ def void_refusal(req: FiscalAnnulmentRequest, *, today=None):
     if document.not_granted_at is None:
         return 'attestation_missing', (f'{document.document_id} ya no tiene la atestación firmada de que no se '
                                        f'entregó. REQUIERE REVISIÓN.')
-    if not document.is_accepted:
+    if document.document_type == FiscalDocumentType.RECEIPT:
+        informed = informing_line(document)
+        if informed is None or not informed.summary.is_accepted:
+            return 'state_uncertain', (f'{document.document_id} no está informada por un resumen diario aceptado. '
+                                       f'REQUIERE REVISIÓN.')
+    elif not document.is_accepted:
         return 'state_uncertain', (f'{document.document_id} no está aceptado ante SUNAT («{document.status}»). '
                                    f'REQUIERE REVISIÓN.')
-    limit = void_deadline(document)
+    limit = deadline_for(document)
     if limit is None or today > limit:
         return 'deadline_passed', (f'El plazo para dar de baja {document.document_id} '
                                    f'{"venció el " + limit.isoformat() if limit else "no es demostrable"}. '
@@ -483,14 +528,18 @@ def prepare(req: FiscalAnnulmentRequest, *, credentials: dict, actor=None, reque
     request in `requiere_intervencion` with its code: it never stays open and the mechanism is never changed.
     """
     from .fiscal_config import FiscalConfigError
+    from .fiscal_summary_services import FiscalSummaryRunBusy
 
-    req = FiscalAnnulmentRequest.objects.select_related('document', 'void_communication', 'credit_note').get(
-        pk=req.pk)
+    req = FiscalAnnulmentRequest.objects.select_related(
+        'document', 'void_communication', 'credit_note', 'summary_line__summary').get(pk=req.pk)
     if req.mechanism == rules.MECHANISM_BLOCKED or req.status in TERMINAL or req.status in STICKY:
         return req
     document = req.document
     try:
-        if req.mechanism == rules.MECHANISM_RA:
+        if req.mechanism == rules.MECHANISM_SUMMARY_VOID:
+            if req.summary_line_id is None:
+                _prepare_summary_void(req, credentials, actor=actor, request=request)
+        elif req.mechanism == rules.MECHANISM_RA:
             from .fiscal_void_services import create_void_communication, sign_void_communication
 
             void = req.void_communication or create_void_communication(
@@ -519,11 +568,48 @@ def prepare(req: FiscalAnnulmentRequest, *, credentials: dict, actor=None, reque
             if not note.signed_xml:
                 sign_fiscal_note(note, key_pem=credentials['key_pem'], cert_pem=credentials['cert_pem'],
                                  credentials_environment=credentials.get('environment'))
+    except FiscalSummaryRunBusy:
+        # PR-5: another summary run (scheduled or manual) holds the company's lock. Nothing was built; the request
+        # stays as it is and `check` tries again.
+        return FiscalAnnulmentRequest.objects.get(pk=req.pk)
     except FiscalConfigError as exc:
         return intervene(req, 'credentials_refused', str(exc), actor=actor, request=request)
     except FiscalError as exc:
         return intervene(req, _code_for(exc), str(exc), actor=actor, request=request)
     return sync(req, actor=actor, request=request)
+
+
+def _prepare_summary_void(req, credentials, *, actor, request) -> None:
+    """
+    PR-5 — the boleta's baja summary, generated AND signed at once, through the summary service, inside the
+    company's summary-run lock (the scheduled `fiscal_daily_summary_auto` and the manual command take the same one:
+    the two never build summaries at the same time) and under the boleta's row lock, right after re-checking every
+    condition of the void. DECIDED: the engine builds its own summary now, instead of leaving a queued line for the
+    23:30 run — the request reaches «aceptada» only when THAT summary is accepted, the scheduled run never sends a
+    baja summary (`fiscal_daily_summary.is_resumable`), and the void's conditions are re-read by its own request right
+    before sending. A busy lock leaves the request as it is; `check` tries again.
+    """
+    from .fiscal_summary_services import create_void_summary, summary_run_lock
+
+    with summary_run_lock(req.company):
+        with transaction.atomic():
+            FiscalDocument.objects.select_for_update().filter(pk=req.document_id).only('pk').first()
+            # Review of #514: the request itself, under the boleta's lock (the order a withdrawal takes too). A
+            # request withdrawn — or prepared by another call — meanwhile gets nothing built.
+            current = FiscalAnnulmentRequest.objects.select_for_update().get(pk=req.pk)
+            if current.status not in (S.REQUESTED, S.VALIDATION_PENDING) or current.summary_line_id:
+                return
+            refusal = void_refusal(req)
+            if refusal is not None:
+                intervene(req, *refusal, actor=actor, request=request)
+                return
+            line = create_void_summary(
+                FiscalDocument.objects.get(pk=req.document_id), key_pem=credentials['key_pem'],
+                cert_pem=credentials['cert_pem'], credentials_environment=credentials.get('environment'),
+                owner=current)
+            FiscalAnnulmentRequest.objects.filter(pk=req.pk).update(summary_line=line)
+            _audit(req, 'fiscal_annulment_summary_void_created', actor=actor, request=request,
+                   summary=line.summary.identifier)
 
 
 def send(req: FiscalAnnulmentRequest, provider, *, actor=None, request=None) -> FiscalAnnulmentRequest:
@@ -535,13 +621,24 @@ def send(req: FiscalAnnulmentRequest, provider, *, actor=None, request=None) -> 
     delivery under the same lock inside its own claim, which closes the last gap.)
     """
     from .fiscal_services import FiscalSubmissionInProgress, FiscalSubmissionUncertain
+    from .fiscal_summary_services import FiscalSummaryInProgress, FiscalSummaryInterrupted
     from .fiscal_void_services import FiscalVoidInProgress, FiscalVoidInterrupted
 
-    req = FiscalAnnulmentRequest.objects.select_related('void_communication', 'credit_note').get(pk=req.pk)
+    req = FiscalAnnulmentRequest.objects.select_related(
+        'void_communication', 'credit_note', 'summary_line__summary').get(pk=req.pk)
     if req.status != S.READY_TO_SEND:
         return req
     try:
-        if req.void_communication_id:
+        if req.summary_line_id:
+            from .fiscal_summary_services import FiscalVoidSummaryBlocked, submit_daily_summary
+
+            # Review of #514: the void's gate runs INSIDE the send's claim, under the boleta and summary locks
+            # (`submit_daily_summary`): one lock scope for the checks and the claim.
+            try:
+                submit_daily_summary(req.summary_line.summary, provider, actor=actor)
+            except FiscalVoidSummaryBlocked as exc:
+                return intervene(req, exc.code, str(exc), actor=actor, request=request)
+        elif req.void_communication_id:
             from .fiscal_void_services import submit_void_communication
 
             if not _locked_void_check(req, actor=actor, request=request):
@@ -551,9 +648,9 @@ def send(req: FiscalAnnulmentRequest, provider, *, actor=None, request=None) -> 
             from .fiscal_services import submit_fiscal_document
 
             submit_fiscal_document(req.credit_note, provider)
-    except (FiscalVoidInProgress, FiscalSubmissionInProgress):
+    except (FiscalVoidInProgress, FiscalSubmissionInProgress, FiscalSummaryInProgress):
         pass                                   # another send holds it: read it as it is
-    except (FiscalVoidInterrupted, FiscalSubmissionUncertain):
+    except (FiscalVoidInterrupted, FiscalSubmissionUncertain, FiscalSummaryInterrupted):
         pass                                   # now uncertain: `sync` says so, nothing is resent
     except FiscalError as exc:
         return intervene(req, _code_for(exc), str(exc), actor=actor, request=request)
@@ -569,8 +666,17 @@ def settle_stale_send(req: FiscalAnnulmentRequest, *, actor=None, request=None) 
     from .fiscal_void_services import _SUBMITTABLE_STATES, _VOID_INTERRUPTED_ACTION
     from .models import FiscalVoidCommunication
 
-    req = FiscalAnnulmentRequest.objects.select_related('void_communication').get(pk=req.pk)
+    req = FiscalAnnulmentRequest.objects.select_related('void_communication', 'summary_line__summary').get(pk=req.pk)
     void = req.void_communication
+    if req.summary_line_id and claim_state(req.summary_line.summary) == CLAIM_INTERRUPTED:
+        from .fiscal_summary_services import _SUBMITTABLE_STATES as SUMMARY_SUBMITTABLE
+        from .fiscal_summary_services import _SUMMARY_INTERRUPTED_ACTION
+        from .models import FiscalDailySummary
+
+        settle_interrupted_claim(
+            FiscalDailySummary, req.summary_line.summary_id, submittable=SUMMARY_SUBMITTABLE,
+            unknown_status=SS.SUBMISSION_UNKNOWN, action=_SUMMARY_INTERRUPTED_ACTION,
+            target_type='fiscal_daily_summary', actor=actor)
     if void is not None and claim_state(void) == CLAIM_INTERRUPTED:
         settle_interrupted_claim(
             FiscalVoidCommunication, void.pk, submittable=_SUBMITTABLE_STATES,
@@ -584,8 +690,13 @@ def poll(req: FiscalAnnulmentRequest, provider, *, actor=None, request=None) -> 
     Asks SUNAT what happened: the RA's ticket (`getStatus`), or the note's CDR (`getStatusCdr`, reconciliation).
     Never resends: an uncertain send is reconciled, not repeated.
     """
-    req = FiscalAnnulmentRequest.objects.select_related('void_communication', 'credit_note').get(pk=req.pk)
-    if req.void_communication_id and req.void_communication.ticket:
+    req = FiscalAnnulmentRequest.objects.select_related(
+        'void_communication', 'credit_note', 'summary_line__summary').get(pk=req.pk)
+    if req.summary_line_id and req.summary_line.summary.ticket:
+        from .fiscal_summary_services import poll_daily_summary
+
+        poll_daily_summary(req.summary_line.summary, provider, actor=actor)
+    elif req.void_communication_id and req.void_communication.ticket:
         from .fiscal_void_services import poll_void_communication
 
         poll_void_communication(req.void_communication, provider, actor=actor)
@@ -601,14 +712,15 @@ def poll(req: FiscalAnnulmentRequest, provider, *, actor=None, request=None) -> 
 _UNSET = object()
 
 
-def withdraw_refusal(req: FiscalAnnulmentRequest, *, void=_UNSET, note=_UNSET) -> str | None:
+def withdraw_refusal(req: FiscalAnnulmentRequest, *, void=_UNSET, note=_UNSET, summary=_UNSET) -> str | None:
     """
     Why this request cannot be withdrawn, or None. ONE rule for the withdrawal itself (under its locks, with the rows
     it locked) and for the `can_withdraw` the screen reads: what may have reached SUNAT is reconciled, never withdrawn.
     """
     if req.status in (S.ACCEPTED, S.REJECTED, S.DISCARDED):
         return f'La solicitud ya está «{req.get_status_display().lower()}».'
-    if req.status == S.NEEDS_INTERVENTION and not req.void_communication_id and not req.credit_note_id:
+    if (req.status == S.NEEDS_INTERVENTION and not req.void_communication_id and not req.credit_note_id
+            and not req.summary_line_id):
         # Closed when it stopped (a block, or a refusal before any artifact existed): nothing binds the document.
         return ('La solicitud ya está cerrada y no tiene documento enlazado: no hay nada que retirar. Cuando se '
                 'resuelva lo indicado, se pide una nueva.')
@@ -619,6 +731,11 @@ def withdraw_refusal(req: FiscalAnnulmentRequest, *, void=_UNSET, note=_UNSET) -
         return f'La comunicación {void.identifier} pudo llegar a SUNAT: no se retira, se consulta.'
     if note is not None and note.status not in (DS.PENDING, DS.GENERATED):
         return f'La nota {note.document_id} ya está firmada: se envía o la decide el contador, no se retira.'
+    if summary is _UNSET:
+        summary = req.summary_line.summary if req.summary_line_id else None
+    if summary is not None and (summary.ticket or summary.submitting_since
+                                or summary.status not in (SS.GENERATED, SS.SIGNED, SS.SUBMISSION_ERROR)):
+        return f'El resumen {summary.identifier} pudo llegar a SUNAT: no se retira, se consulta.'
     return None
 
 
@@ -658,16 +775,27 @@ def withdraw(req: FiscalAnnulmentRequest, *, reason: str, actor, request=None) -
     with transaction.atomic():
         FiscalDocument.objects.select_for_update().filter(pk=req.document_id).only('pk').first()
         fresh = (FiscalAnnulmentRequest.objects.select_for_update(of=('self',))
-                 .select_related('void_communication', 'credit_note', 'document').get(pk=req.pk))
+                 .select_related('void_communication', 'credit_note', 'document', 'summary_line').get(pk=req.pk))
         detail = {'reason': reason}
         note = fresh.credit_note
         # The RA row itself, under the lock its sender's claim takes: a send that already claimed it (or got a
         # ticket) wins and the withdrawal is refused; once superseded here, the sender re-reads it and refuses.
         void = (FiscalVoidCommunication.objects.select_for_update().get(pk=fresh.void_communication_id)
                 if fresh.void_communication_id else None)
-        refusal = withdraw_refusal(fresh, void=void, note=note)
+        summary = None
+        if fresh.summary_line_id:
+            # PR-5: the baja summary row, under the lock its sender's claim takes (as the RA above).
+            from .models import FiscalDailySummary
+
+            summary = FiscalDailySummary.objects.select_for_update().get(pk=fresh.summary_line.summary_id)
+        refusal = withdraw_refusal(fresh, void=void, note=note, summary=summary)
         if refusal is not None:
             raise AnnulmentConflict(refusal)
+        if summary is not None:
+            from .models import FiscalDailySummaryDocument
+
+            FiscalDailySummaryDocument.objects.filter(summary=summary).update(superseded=True)
+            detail.update(summary=summary.identifier, spent_number=True)
         if void is not None:
             FiscalVoidCommunicationDocument.objects.filter(void_communication=void).update(superseded=True)
             detail.update(void=void.identifier, spent_number=True)
@@ -714,6 +842,11 @@ def payload(req: FiscalAnnulmentRequest) -> dict:
         artifact = {'type': 'credit_note', 'id': req.credit_note_id, 'identifier': note.document_id,
                     'status': note.status, 'status_label': note.get_status_display(),
                     'has_xml': bool(note.signed_xml), 'has_cdr': bool(note.cdr_xml)}
+    elif req.summary_line_id:
+        summary = req.summary_line.summary
+        artifact = {'type': 'rc_void', 'id': summary.pk, 'identifier': summary.identifier,
+                    'status': summary.status, 'status_label': summary.get_status_display(), 'ticket': summary.ticket,
+                    'condition_code': '3', 'has_xml': bool(summary.signed_xml), 'has_cdr': bool(summary.cdr_xml)}
     return {
         'id': req.pk,
         'document_id': req.document_id,

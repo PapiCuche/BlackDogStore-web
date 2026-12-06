@@ -52,6 +52,7 @@ export type AnnulmentTarget = {
 
 const EMIT_LABEL: Record<string, string> = {
   ra: "Emitir comunicación de baja",
+  rc_void: "Emitir baja por resumen diario",
   credit_note: "Emitir nota de crédito",
 };
 
@@ -450,7 +451,7 @@ function PreviewSection({ preview, intentLabel, reason }: {
             <span>Código <code className="font-mono text-foreground">{preview.blocker_code}</code></span>
           ) : null}
           {preview.note_reason_code ? <span>Motivo SUNAT (Catálogo 09) {preview.note_reason_code}</span> : null}
-          {preview.mechanism === "ra" && preview.void_deadline ? (
+          {(preview.mechanism === "ra" || preview.mechanism === "rc_void") && preview.void_deadline ? (
             <span>Plazo de la baja: hasta el {preview.void_deadline}</span>
           ) : null}
         </p>

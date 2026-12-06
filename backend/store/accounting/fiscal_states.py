@@ -86,6 +86,18 @@ VOID_STATUS = {
     VS.REJECTED: None,
 }
 
+#: PR-5: a live condition-3 line → the boleta's state. A rejected summary superseded its line (never read here).
+SUMMARY_VOID_STATUS = {
+    SS.GENERATED: 'void_in_progress',
+    SS.SIGNED: 'void_in_progress',
+    SS.SUBMISSION_ERROR: 'void_in_progress',
+    SS.SUBMITTED: 'void_in_progress',
+    SS.SUBMISSION_UNKNOWN: 'void_in_progress',
+    SS.ACCEPTED: 'voided',
+    SS.ACCEPTED_WITH_OBSERVATION: 'voided',
+    SS.REJECTED: 'void_in_progress',
+}
+
 assert set(DOCUMENT_STATUS.values()) | set(SUMMARY_STATUS.values()) | {
     v for v in VOID_STATUS.values() if v} <= set(LABELS), 'un estado sin etiqueta'
 
@@ -111,14 +123,21 @@ def state(document) -> dict:
     voids = live(document.void_inclusions.all())
     if voids:
         code = VOID_STATUS[voids[0].void_communication.status]
+    # FISCAL-ANNUL-01 PR-5: a boleta's baja by the daily summary (condition 3). Voided only once that summary is
+    # ACCEPTED; while it travels, «baja en curso»; a rejected one was superseded and says nothing.
+    inclusions = list(document.summary_inclusions.all())
+    summary_voids = [row for row in live(inclusions) if row.condition_code == '3']
+    if code is None and summary_voids:
+        code = SUMMARY_VOID_STATUS[summary_voids[0].summary.status]
     if code is None:
         if document.status == DS.REJECTED or not travels_by_summary(document):
             code = DOCUMENT_STATUS[document.status]
         elif document.status in (DS.PENDING, DS.GENERATED):
             code = DOCUMENT_STATUS[document.status]
         else:
-            inclusions = list(document.summary_inclusions.all())
-            current = live(inclusions)
+            informing = [row for row in inclusions if row.condition_code != '3']
+            current = live(informing)
+            inclusions = informing
             if current:
                 code = SUMMARY_STATUS[current[0].summary.status]
             elif inclusions:
