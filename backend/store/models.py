@@ -6038,7 +6038,7 @@ class TradeInPolicy(models.Model):
     #: conditions printed with it. `db_default` for the previous release.
     quote_validity_hours = models.PositiveIntegerField(default=96, db_default=96)
     quote_conditions = models.TextField(max_length=2000, blank=True, default='', db_default='')
-    #: Trade-in v2 · D1 (0204). The offered value by default is rounded DOWN to this step (docs/adr-trade-in-v2-
+    #: Trade-in v2 · D1 (0210). The offered value by default is rounded DOWN to this step (docs/adr-trade-in-v2-
     #: cotizador.md §4.2 step 12). Empty = no rounding. Never rounds a manual offer, never rounds up.
     value_rounding_step = models.DecimalField(max_digits=8, decimal_places=2, null=True, blank=True, default=None,
                                               db_default=None)
@@ -6080,7 +6080,7 @@ class TradeInTariffImport(models.Model):
     STATUS_APPLIED = 'applied'
     STATUS_CHOICES = [(STATUS_PREVIEWED, 'Previsualizado'), (STATUS_APPLIED, 'Aplicado')]
 
-    #: Trade-in v2 · D1 (0204): an Excel file, a bulk % change or a duplicate of the tariff with a new validity. All
+    #: Trade-in v2 · D1 (0210): an Excel file, a bulk % change or a duplicate of the tariff with a new validity. All
     #: three are the same preview → all-or-nothing apply, and every version they write goes through the approval.
     KIND_EXCEL = 'excel'
     KIND_BULK = 'bulk'
