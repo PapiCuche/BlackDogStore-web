@@ -30,6 +30,7 @@
   "store.test_finance_receivables_backfill.LocksTest",
   "store.test_fiscal_annul_guards.ConcurrentCreditNoteAndVoidTest",
   "store.test_fiscal_annul_guards.ConcurrentFullCreditNoteTest",
+  "store.test_fiscal_annulment_engine.ConcurrentAnnulmentTest",
   "store.test_fiscal_double_submit.SecondSubmitAfterTheAnswerTest",
   "store.test_fiscal_mail_copy.AfterTheCommitTest",
   "store.test_fiscal_prod02.UnreadableZipRaceTest",

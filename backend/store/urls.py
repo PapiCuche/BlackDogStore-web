@@ -31,7 +31,7 @@ from .fiscal_views import (
 )
 from .fiscal_annulment_views import (
     AdminFiscalAnnulmentCheckView, AdminFiscalAnnulmentDetailView, AdminFiscalAnnulmentListView,
-    AdminFiscalAnnulmentPreviewView,
+    AdminFiscalAnnulmentPreviewView, AdminFiscalAnnulmentWithdrawView,
 )
 from .fiscal_review_views import AdminFiscalDocumentReviewEvidenceView, AdminFiscalDocumentReviewView
 from .fiscal_summary_views import (
@@ -538,6 +538,8 @@ urlpatterns = [
          name='admin-fiscal-annulment-detail'),
     path('admin/fiscal-annulments/<int:pk>/check/', AdminFiscalAnnulmentCheckView.as_view(),
          name='admin-fiscal-annulment-check'),
+    path('admin/fiscal-annulments/<int:pk>/withdraw/', AdminFiscalAnnulmentWithdrawView.as_view(),
+         name='admin-fiscal-annulment-withdraw'),
     path('admin/fiscal-documents/<int:pk>/xml/', AdminFiscalDocumentXmlView.as_view(), name='admin-fiscal-document-xml'),
     path('admin/fiscal-documents/<int:pk>/cdr/', AdminFiscalDocumentCdrView.as_view(), name='admin-fiscal-document-cdr'),
     path('admin/fiscal-documents/<int:pk>/pdf/', AdminFiscalDocumentPdfView.as_view(), name='admin-fiscal-document-pdf'),

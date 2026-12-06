@@ -11863,6 +11863,8 @@ class FiscalAnnulmentStatus(models.TextChoices):
     REJECTED = 'rechazada', 'Rechazada por SUNAT'
     UNCERTAIN = 'incierta', 'Resultado incierto'
     NEEDS_INTERVENTION = 'requiere_intervencion', 'Requiere intervención'
+    #: Withdrawn by a person, with a reason, before anything reached SUNAT. Its RA number or note number stays spent.
+    DISCARDED = 'descartada', 'Descartada'
 
 
 #: A request that is still open: one per document at most (`fiscal_annulment_one_open_per_document`).
@@ -11908,6 +11910,9 @@ class FiscalAnnulmentRequest(models.Model):
     note_reason_code = models.CharField(max_length=2, blank=True, default='')
     blocker_code = models.CharField(max_length=40, blank=True, default='')
     blocker_detail = models.CharField(max_length=500, blank=True, default='')
+    #: Why a request with a mechanism stopped for a person: `delivery_evidence`, `deadline_passed`,
+    #: `credentials_refused`, `state_uncertain`, `attestation_missing`, `note_in_flight`, `service_refused`.
+    intervention_code = models.CharField(max_length=40, blank=True, default='')
     status = models.CharField(max_length=24, choices=FiscalAnnulmentStatus.choices,
                               default=FiscalAnnulmentStatus.REQUESTED)
     void_communication = models.ForeignKey(

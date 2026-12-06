@@ -74,12 +74,13 @@ class Facts:
     today: date
     #: Last day of the void (`void_deadline`), or None when not provable.
     void_deadline: date | None
-    #: A delivery is recorded (`granted_at`): the ticket, a PDF, an e-mail.
+    #: Evidence of delivery to the customer: the grant, or (with PR-4) any customer event on record. Its ABSENCE
+    #: proves nothing: a void also needs `attested_not_granted`.
     granted: bool
     #: A person attested it was NOT delivered (`not_granted_at`).
     attested_not_granted: bool
-    #: Any note against it that SUNAT accepted (a void then refuses, art. 14 / 5B rule).
-    has_accepted_note: bool
+    #: Any note against it that is LIVE: not rejected and not voided — in flight or accepted (a void then refuses).
+    has_live_note: bool
     #: The identifier of a live full credit note against it, or ''.
     live_credit_note: str = ''
     #: The live credit note is generated and not signed yet: it is resumed with its own key.
@@ -117,7 +118,7 @@ def _is_f_note(facts: Facts) -> bool:
 
 def _void_possible(facts: Facts) -> bool:
     return (facts.void_deadline is not None and facts.today <= facts.void_deadline
-            and not facts.granted and facts.attested_not_granted and not facts.has_accepted_note)
+            and not facts.granted and facts.attested_not_granted and not facts.has_live_note)
 
 
 def _why_not_void(facts: Facts) -> str:
@@ -129,7 +130,7 @@ def _why_not_void(facts: Facts) -> str:
         return f'el plazo de la comunicación de baja venció el {facts.void_deadline.isoformat()}'
     if not facts.attested_not_granted:
         return 'no consta que no se haya entregado al cliente'
-    return 'tiene una nota aceptada en su contra'
+    return 'tiene una nota en curso o aceptada en su contra'
 
 
 def decide(facts: Facts) -> Decision:

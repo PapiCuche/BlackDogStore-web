@@ -5,13 +5,15 @@ Never against SUNAT: every provider here is a fake. The pure matrix is tested ta
 with the existing services underneath (RA and credit note), the frozen decision, idempotency, no double annulment,
 permissions and scope, and that nothing commercial moves.
 """
+import threading
 from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
 from importlib import import_module
 from unittest import mock
 
-from django.test import SimpleTestCase, override_settings
+from django.db import connection, connections
+from django.test import SimpleTestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -27,7 +29,7 @@ TODAY = date(2026, 12, 3)
 BASE = rules.Facts(
     document_type='01', series='F001', environment='beta', state='accepted', intent=rules.INTENT_ANNUL,
     issue_date=TODAY, today=TODAY, void_deadline=TODAY + timedelta(days=7), granted=False,
-    attested_not_granted=True, has_accepted_note=False)
+    attested_not_granted=True, has_live_note=False)
 
 
 class DecisionMatrixTest(SimpleTestCase):
@@ -50,7 +52,7 @@ class DecisionMatrixTest(SimpleTestCase):
                         {'attested_not_granted': False},                             # delivery unknown
                         {'today': TODAY + timedelta(days=8)},                        # past the deadline
                         {'void_deadline': None},                                     # no provable deadline
-                        {'has_accepted_note': True}):
+                        {'has_live_note': True}):
             with self.subTest(**{k: str(v) for k, v in changes.items()}):
                 self.check('credit_note', 'M8', **changes)
         for intent, code in ((rules.INTENT_ANNUL, '01'), (rules.INTENT_WRONG_RUC, '02'),
@@ -183,7 +185,7 @@ class _TicketProvider:
 
 @override_settings(FISCAL_ENABLED=True, FISCAL_SOL_RUC='20100066603',
                    FISCAL_SOL_USER='MODDATOS', FISCAL_SOL_PASSWORD='moddatos')
-class AnnulmentApiTest(Fiscal5aNoteBase):
+class _AnnulmentApiBase(Fiscal5aNoteBase):
     def setUp(self):
         super().setUp()
         self.annuller, _ = _p2d_member(self.company, 'annul_ok',
@@ -224,6 +226,11 @@ class AnnulmentApiTest(Fiscal5aNoteBase):
         return {'document_id': document.pk, 'intent': rules.INTENT_ANNUL, 'reason': 'VENTA NO REALIZADA',
                 'request_key': 'req-1', 'confirm': document.document_id, **extra}
 
+
+
+@override_settings(FISCAL_ENABLED=True, FISCAL_SOL_RUC='20100066603',
+                   FISCAL_SOL_USER='MODDATOS', FISCAL_SOL_PASSWORD='moddatos')
+class AnnulmentApiTest(_AnnulmentApiBase):
     # -- preview ---------------------------------------------------------------------------------
 
     def test_the_preview_decides_and_writes_nothing(self):
@@ -423,3 +430,260 @@ class AnnulmentApiTest(Fiscal5aNoteBase):
         with self.assertRaises(ValueError):
             FiscalAnnulmentEvent.objects.filter(pk=event.pk).update(to_status='x')
 
+
+
+class _Down:
+    """A sender that proves nothing left: the RA stays sendable (SUBMISSION_ERROR)."""
+
+    calls = 0
+
+    def send_summary(self, *, filename, zip_bytes):
+        type(self).calls += 1
+        return SummarySubmissionResult(outcome=SummaryOutcome.TRANSPORT_ERROR, safe_message='sin conexión')
+
+
+@override_settings(FISCAL_ENABLED=True, FISCAL_SOL_RUC='20100066603',
+                   FISCAL_SOL_USER='MODDATOS', FISCAL_SOL_PASSWORD='moddatos')
+class RevalidationAndWithdrawTest(_AnnulmentApiBase):
+    """Owner, 2026-12-05, and the review of #507: re-check before signing and sending; nothing stays open forever."""
+
+    def ready_void(self):
+        invoice = self.undelivered_invoice()
+        _Down.calls = 0
+        res = self.call('post', '', self.body(invoice), provider=_Down())
+        self.assertEqual((res.data['mechanism'], res.data['status']), ('ra', 'lista_para_envio'), res.data)
+        return invoice, res.data['id']
+
+    def grant(self, document):
+        from store.fiscal_void_services import record_grant
+        FiscalDocument.objects.filter(pk=document.pk).update(not_granted_at=None, not_granted_reason='')
+        record_grant(FiscalDocument.objects.get(pk=document.pk), actor=None, method='pos_print')
+
+    def test_a_delivery_after_the_request_stops_the_send_and_asks_for_review(self):
+        invoice, pk = self.ready_void()
+        self.grant(invoice)
+        provider = _TicketProvider()
+        res = self.call('post', f'{pk}/check/', provider=provider)
+        self.assertEqual(res.status_code, 200, res.content)
+        self.assertEqual((res.data['status'], res.data['intervention_code']),
+                         ('requiere_intervencion', 'delivery_evidence'))
+        self.assertEqual(provider.sent, 0, 'no se transmitió')
+
+    def test_a_delivery_before_signing_stops_the_signature(self):
+        from store import fiscal_annulment_services as engine
+        from store.fiscal_void_services import create_void_communication
+        invoice = self.undelivered_invoice()
+        req, _ = engine.create_request(invoice, intent=rules.INTENT_ANNUL, reason='VENTA NO REALIZADA',
+                                       request_key='k1', confirm=invoice.document_id, actor=self.annuller)
+        void = create_void_communication(self.company, targets=[(invoice, 'X')], request_key=engine.artifact_key(req))
+        FiscalAnnulmentRequest.objects.filter(pk=req.pk).update(void_communication=void)
+        self.grant(invoice)
+        req = engine.prepare(req, credentials={'key_pem': self._key, 'cert_pem': self._cert}, actor=self.annuller)
+        self.assertEqual((req.status, req.intervention_code), ('requiere_intervencion', 'delivery_evidence'))
+        void.refresh_from_db()
+        self.assertEqual(void.signed_xml, '', 'no se firmó')
+
+    def test_a_deadline_passed_before_sending_lands_in_review(self):
+        invoice, pk = self.ready_void()
+        old = timezone.now() - timedelta(days=12)
+        FiscalDocument.objects.filter(pk=invoice.pk).update(issued_at=old, cdr_accepted_at=old)
+        res = self.call('post', f'{pk}/check/', provider=_TicketProvider())
+        self.assertEqual((res.data['status'], res.data['intervention_code']),
+                         ('requiere_intervencion', 'deadline_passed'))
+
+    def test_refused_credentials_land_in_a_visible_state(self):
+        from rest_framework.response import Response
+        invoice = self.delivered_invoice()
+        refusal = (None, Response({'detail': 'sin credenciales'}, status=503))
+        with mock.patch('store.fiscal_annulment_views.issuing_credentials', return_value=refusal):
+            res = self.call('post', '', self.body(invoice))
+        self.assertEqual(res.status_code, 503)
+        req = FiscalAnnulmentRequest.objects.get()
+        self.assertEqual((req.status, req.intervention_code), ('requiere_intervencion', 'credentials_refused'))
+
+    def test_a_stale_send_becomes_uncertain_and_is_never_resent(self):
+        invoice, pk = self.ready_void()
+        void = FiscalAnnulmentRequest.objects.get(pk=pk).void_communication
+        FiscalVoidCommunication.objects.filter(pk=void.pk).update(
+            submitting_since=timezone.now() - timedelta(minutes=45))
+        provider = _TicketProvider()
+        res = self.call('post', f'{pk}/check/', provider=provider)
+        self.assertEqual(res.data['status'], 'incierta')
+        self.assertEqual(provider.sent, 0)
+
+    def test_withdrawing_a_signed_never_sent_void_frees_the_document(self):
+        invoice, pk = self.ready_void()
+        void = FiscalAnnulmentRequest.objects.get(pk=pk).void_communication
+        res = self.call('post', f'{pk}/withdraw/', {'reason': 'SE ENTREGÓ, CORRESPONDE NOTA'})
+        self.assertEqual(res.status_code, 200, res.content)
+        self.assertEqual(res.data['status'], 'descartada')
+        self.assertTrue(all(void.lines.values_list('superseded', flat=True)), 'la baja ya no ata el comprobante')
+        self.assertTrue(AdminAuditLog.objects.filter(action='fiscal_annulment_withdrawn', company=self.company)
+                        .exists())
+        from store.fiscal_void_services import submit_void_communication
+        with self.assertRaises(Exception):
+            submit_void_communication(FiscalVoidCommunication.objects.get(pk=void.pk), _TicketProvider())
+        again = self.call('post', '', self.body(invoice, request_key='req-2'), provider=_TicketProvider())
+        self.assertEqual(again.status_code, 201, again.content)
+        self.assertNotEqual(again.data['artifact']['identifier'], void.identifier, 'el número de la RA queda gastado')
+
+    def test_withdrawing_a_generated_credit_note_makes_it_dead(self):
+        from store import fiscal_annulment_services as engine
+        from store.fiscal_note_services import create_fiscal_note, live_full_credit_note, sign_fiscal_note
+        invoice = self.delivered_invoice()
+        req, _ = engine.create_request(invoice, intent=rules.INTENT_ANNUL, reason='VENTA NO REALIZADA',
+                                       request_key='k1', confirm=invoice.document_id, actor=self.annuller)
+        note, _ = create_fiscal_note(invoice, note_type=FiscalDocumentType.CREDIT_NOTE, reason_code='01',
+                                     reason_description='X', request_key=engine.artifact_key(req))
+        FiscalAnnulmentRequest.objects.filter(pk=req.pk).update(credit_note=note, status='validacion_pendiente')
+        res = self.call('post', f'{req.pk}/withdraw/', {'reason': 'NO CORRESPONDE'})
+        self.assertEqual(res.data['status'], 'descartada')
+        self.assertIsNone(live_full_credit_note(invoice))
+        with self.assertRaises(Exception):
+            sign_fiscal_note(FiscalDocument.objects.get(pk=note.pk), key_pem=self._key, cert_pem=self._cert)
+        self.assertEqual(self.call('post', '', self.body(invoice, request_key='req-2')).status_code, 201)
+
+    def test_what_may_have_reached_sunat_is_never_withdrawn(self):
+        invoice = self.undelivered_invoice()
+        res = self.call('post', '', self.body(invoice), provider=_TicketProvider())
+        self.assertEqual(res.data['status'], 'pendiente_respuesta')
+        refused = self.call('post', f'{res.data["id"]}/withdraw/', {'reason': 'YA NO'})
+        self.assertEqual(refused.status_code, 409)
+
+    def test_withdrawing_needs_the_capability_and_a_reason(self):
+        invoice, pk = self.ready_void()
+        self.assertEqual(self.call('post', f'{pk}/withdraw/', {'reason': 'X Y Z'}, user=self.issuer).status_code,
+                         403)
+        self.assertEqual(self.call('post', f'{pk}/withdraw/', {'reason': ''}).status_code, 400)
+
+    def test_a_debit_note_in_flight_blocks_the_void(self):
+        from store.fiscal_note_services import create_fiscal_note
+        from store.fiscal_services import FiscalError
+        from store.fiscal_void_services import check_void_eligible
+        invoice = self.undelivered_invoice()
+        create_fiscal_note(invoice, note_type=FiscalDocumentType.DEBIT_NOTE, reason_code='02',
+                           reason_description='AUMENTO', request_key='nd', taxable_amount=Decimal('10.00'),
+                           tax_amount=Decimal('1.80'))
+        with self.assertRaises(FiscalError):
+            check_void_eligible(invoice)
+        preview = self.call('post', 'preview/', {'document_id': invoice.pk, 'intent': rules.INTENT_ANNUL})
+        self.assertEqual(preview.data['mechanism'], 'credit_note')
+
+
+@override_settings(FISCAL_ENABLED=True, FISCAL_SOL_RUC='20100066603',
+                   FISCAL_SOL_USER='MODDATOS', FISCAL_SOL_PASSWORD='moddatos')
+class OldEndpointsInProductionTest(_AnnulmentApiBase):
+    """ADR Q8, decided: in production the old `void/` and `credit-notes/` ask `sales.fiscal.annul`; BETA is unchanged."""
+
+    def post_old(self, document, path, body, user):
+        with override_settings(FISCAL_CERT_PEM=self._cert.decode(), FISCAL_KEY_PEM=self._key.decode()):
+            return self.api(user).post(f'/api/admin/fiscal-documents/{document.pk}/{path}/', body, format='json')
+
+    def test_production_needs_the_annul_capability(self):
+        invoice = self.delivered_invoice()
+        FiscalDocument.objects.filter(pk=invoice.pk).update(environment='production')
+        for path, body in (('credit-notes', {'reason_code': '01', 'reason_description': 'X', 'request_key': 'a'}),
+                           ('void', {'reason': 'NO OTORGADA', 'request_key': 'b'}),
+                           ('not-granted', {'reason': 'NO SE ENTREGÓ'})):
+            with self.subTest(path=path):
+                res = self.post_old(invoice, path, body, self.issuer)
+                self.assertEqual(res.status_code, 403, res.content)
+        self.assertFalse(FiscalDocument.objects.filter(document_type=FiscalDocumentType.CREDIT_NOTE).exists())
+
+    def test_beta_is_unchanged(self):
+        invoice = self.delivered_invoice()
+        res = self.post_old(invoice, 'credit-notes',
+                            {'reason_code': '01', 'reason_description': 'X', 'request_key': 'a'}, self.issuer)
+        self.assertEqual(res.status_code, 201, res.content)
+
+
+class ConcurrentAnnulmentTest(TransactionTestCase):
+    """Two clicks with the same key give one request; a delivery being recorded stops the void being sent."""
+
+    setUp = Fiscal5aNoteBase.setUp
+    _paid_invoice_order = Fiscal5aNoteBase._paid_invoice_order
+    _accepted_invoice = Fiscal5aNoteBase._accepted_invoice
+
+    def actor(self):
+        return _p2d_member(self.company, 'annul_tx', ['company.view', 'sales.fiscal.view', 'sales.fiscal.annul'])[0]
+
+    def undelivered(self, actor):
+        from store.fiscal_void_services import attest_not_granted
+        invoice = self._accepted_invoice()
+        attest_not_granted(FiscalDocument.objects.get(pk=invoice.pk), actor=actor, reason='NUNCA SE ENTREGÓ')
+        return FiscalDocument.objects.get(pk=invoice.pk)
+
+    def test_a_double_click_returns_the_same_request(self):
+        if connection.vendor == 'sqlite':
+            self.skipTest('PostgreSQL only.')
+        from store import fiscal_annulment_services as engine
+        actor = self.actor()
+        invoice = self.undelivered(actor)
+        barrier, results, errors = threading.Barrier(2), [], []
+
+        def click():
+            try:
+                barrier.wait()
+                req, _created = engine.create_request(
+                    FiscalDocument.objects.get(pk=invoice.pk), intent=rules.INTENT_ANNUL, reason='VENTA NO REALIZADA',
+                    request_key='same', confirm=invoice.document_id, actor=actor)
+                results.append(req.pk)
+            except Exception as exc:  # noqa: BLE001 — surfaced below
+                errors.append(exc)
+            finally:
+                connections.close_all()
+
+        threads = [threading.Thread(target=click) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(20)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(set(results)), 1, results)
+        self.assertEqual(FiscalAnnulmentRequest.objects.count(), 1)
+
+    def test_a_delivery_being_recorded_stops_the_send(self):
+        if connection.vendor == 'sqlite':
+            self.skipTest('PostgreSQL only.')
+        from django.db import transaction
+
+        from store import fiscal_annulment_services as engine
+        actor = self.actor()
+        invoice = self.undelivered(actor)
+        req, _ = engine.create_request(invoice, intent=rules.INTENT_ANNUL, reason='VENTA NO REALIZADA',
+                                       request_key='k', confirm=invoice.document_id, actor=actor)
+        req = engine.prepare(req, credentials={'key_pem': self._key, 'cert_pem': self._cert}, actor=actor)
+        self.assertEqual(req.status, 'lista_para_envio')
+        locked, release, outcome = threading.Event(), threading.Event(), []
+        provider = _TicketProvider()
+
+        def deliverer():
+            try:
+                with transaction.atomic():
+                    doc = FiscalDocument.objects.select_for_update().get(pk=invoice.pk)
+                    locked.set()
+                    release.wait(10)
+                    FiscalDocument.objects.filter(pk=doc.pk).update(
+                        not_granted_at=None, not_granted_reason='', granted_at=timezone.now(), granted_method='pos_print')
+            finally:
+                connections.close_all()
+
+        def sender():
+            try:
+                outcome.append(engine.send(req, provider, actor=actor))
+            finally:
+                connections.close_all()
+
+        first = threading.Thread(target=deliverer)
+        first.start()
+        self.assertTrue(locked.wait(10))
+        second = threading.Thread(target=sender)
+        second.start()
+        second.join(1)
+        self.assertTrue(second.is_alive(), 'el envío espera el bloqueo del comprobante')
+        release.set()
+        for thread in (first, second):
+            thread.join(20)
+        self.assertEqual(provider.sent, 0)
+        req.refresh_from_db()
+        self.assertEqual((req.status, req.intervention_code), ('requiere_intervencion', 'delivery_evidence'))

@@ -368,11 +368,41 @@ def check_void_eligible(document: FiscalDocument, *, today=None) -> None:
         # con su clave, para que se reanude (o la decida el contador).
         raise FullCreditNoteExists(document, nota, for_void=True)
 
+    # Y cualquier otra nota VIVA en su contra —una nota de débito en curso, sin aceptar
+    # todavía— (revisión de #507): si se acepta, el comprobante quedaría corregido y dado
+    # de baja a la vez. Sólo se libera cuando SUNAT la rechaza o se da de baja.
+    otra = _live_note_against(document)
+    if otra is not None:
+        raise FiscalError(
+            f'{document.document_id} tiene la nota {otra.document_id} en curso '
+            f'({otra.get_status_display().lower()}): no se da de baja mientras exista.')
+
     if FiscalVoidCommunicationDocument.objects.filter(
             document=document, superseded=False).exists():
         raise FiscalError(
             f'{document.document_id} ya está incluido en una comunicación de baja '
             f'viva. No se incluye en dos.')
+
+
+def _live_note_against(document: FiscalDocument):
+    """
+    The first note (07/08) against `document` that is LIVE: not rejected by SUNAT, not voided by an accepted RA,
+    and not a dead unsigned note (`fiscal_note_services._dead_unsigned_note_q`). In flight or accepted.
+    """
+    from django.db.models import Exists, OuterRef
+
+    from .fiscal_note_services import _dead_unsigned_note_q
+
+    voided = FiscalVoidCommunicationDocument.objects.filter(
+        document=OuterRef('pk'), superseded=False,
+        void_communication__status__in=(FiscalVoidStatus.ACCEPTED, FiscalVoidStatus.ACCEPTED_WITH_OBSERVATION))
+    return (FiscalDocument.objects
+            .filter(original_document=document,
+                    document_type__in=(FiscalDocumentType.CREDIT_NOTE, FiscalDocumentType.DEBIT_NOTE))
+            .exclude(status=FiscalDocumentStatus.REJECTED)
+            .exclude(Exists(voided))
+            .exclude(_dead_unsigned_note_q())
+            .defer('cdr_raw', 'cdr_zip', 'signed_xml').order_by('pk').first())
 
 
 # --- creación ---------------------------------------------------------------
@@ -602,6 +632,11 @@ def submit_void_communication(void: FiscalVoidCommunication, provider, *, actor=
     refuse_other_environment(void, provider)
     if not void.signed_xml:
         raise FiscalError('La comunicación de baja no está firmada.')
+    if not void.lines.filter(superseded=False).exists():
+        # Retirada (FISCAL-ANNUL-01) o rechazada: ya no ata ningún comprobante y nunca se transmite.
+        raise FiscalError(
+            f'{void.identifier} fue retirada o rechazada: no da de baja nada y no se transmite. Su número '
+            f'queda gastado.')
     if void.is_accepted:
         return void
 

@@ -6,6 +6,7 @@ FISCAL-ANNUL-01 — «Facturación → Anulaciones y ajustes SUNAT», the API (d
     GET  admin/fiscal-annulments/{pk}/           detail with its events                      sales.fiscal.view
     POST admin/fiscal-annulments/                confirm: create, prepare and send           sales.fiscal.annul
     POST admin/fiscal-annulments/{pk}/check/     resume a safe step or ask SUNAT              sales.fiscal.annul
+    POST admin/fiscal-annulments/{pk}/withdraw/  withdraw what never reached SUNAT, reason   sales.fiscal.annul
 
 SCOPE. The document is resolved like every fiscal action (`_fiscal_document`): company AND branch of whoever asks;
 another company's or an invisible branch's answers 404. A request inherits that scope from its document.
@@ -82,11 +83,18 @@ def _advance(request, req, *, credentials=None):
     One safe step forward, in order: prepare what is not signed, send what is ready, ask SUNAT about what is
     pending. Each step is the existing service's, with its own guards; nothing is resent blindly.
     """
+    req = engine.sync(req, actor=request.user, request=request)
+    if req.status == S.SENT:
+        # A claim that never finished: uncertain through #497's helper, then reconciled. Never resent.
+        req = engine.settle_stale_send(req, actor=request.user, request=request)
     if req.status in (S.REQUESTED, S.VALIDATION_PENDING):
         if credentials is None:
             credentials, refused = issuing_credentials(
                 request, req.company, endpoint=ENDPOINT, target_type='fiscal_annulment_request', target_id=req.pk)
             if refused:
+                # Visible, never left «solicitada»: the request stops for a person, with its code.
+                engine.intervene(req, 'credentials_refused', str(refused.data.get('detail', ''))
+                                 or 'Credenciales de emisión no disponibles.', actor=request.user, request=request)
                 return req, refused
         req = engine.prepare(req, credentials=credentials, actor=request.user, request=request)
     if req.status == S.READY_TO_SEND:
@@ -206,6 +214,29 @@ class AdminFiscalAnnulmentDetailView(APIView):
         req, error = _scoped(request, pk, CAP_FISCAL_VIEW)
         if error:
             return error
+        return _answer(req)
+
+
+class AdminFiscalAnnulmentWithdrawView(APIView):
+    """
+    Withdraw a request nothing sent to SUNAT, with a reason (ADR §5). Its RA or note number stays spent; the document
+    is free for a new request. What may have reached SUNAT answers 409: it is reconciled, never withdrawn. Authority:
+    `sales.fiscal.annul` (the platform master holds it, as every capability).
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+    throttle_classes = [FiscalIssueThrottle]
+
+    def post(self, request, pk):
+        req, error = _scoped(request, pk, CAP_FISCAL_ANNUL)
+        if error:
+            return error
+        try:
+            req = engine.withdraw(req, reason=_body(request).get('reason', ''), actor=request.user, request=request)
+        except engine.AnnulmentConflict as exc:
+            return Response({'detail': str(exc), 'code': 'annulment_conflict'}, status=status.HTTP_409_CONFLICT)
+        except FiscalError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return _answer(req)
 
 

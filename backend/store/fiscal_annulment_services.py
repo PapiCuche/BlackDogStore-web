@@ -62,7 +62,7 @@ STATUS_FROM_NOTE = {
     DS.REJECTED: S.REJECTED,
     DS.SUBMISSION_UNKNOWN: S.UNCERTAIN,
 }
-TERMINAL = frozenset({S.ACCEPTED, S.REJECTED, S.NEEDS_INTERVENTION})
+TERMINAL = frozenset({S.ACCEPTED, S.REJECTED, S.NEEDS_INTERVENTION, S.DISCARDED})
 
 
 class AnnulmentError(FiscalError):
@@ -97,7 +97,7 @@ def collect_facts(document: FiscalDocument, intent: str, *, today=None) -> rules
     """What `decide` reads, from the database. Read-only."""
     from .accounting.fiscal_states import state
     from .fiscal_note_services import _UNSIGNED_STATES, live_full_credit_note
-    from .fiscal_void_services import void_deadline
+    from .fiscal_void_services import _live_note_against, void_deadline
 
     lima = timezone.get_default_timezone()
     today = today or timezone.localdate(timezone=lima)
@@ -111,10 +111,9 @@ def collect_facts(document: FiscalDocument, intent: str, *, today=None) -> rules
         issue_date=timezone.localtime(document.issued_at, lima).date(),
         today=today,
         void_deadline=void_deadline(document),
-        granted=document.granted_at is not None,
+        granted=_customer_evidence(document),
         attested_not_granted=document.not_granted_at is not None,
-        has_accepted_note=FiscalDocument.objects.filter(
-            original_document=document, status__in=(DS.ACCEPTED, DS.ACCEPTED_WITH_OBSERVATION)).exists(),
+        has_live_note=_live_note_against(document) is not None,
         live_credit_note=live.document_id if live is not None else '',
         live_credit_note_unsigned=live is not None and live.status in _UNSIGNED_STATES,
         global_discount=(document.document_type == FiscalDocumentType.INVOICE
@@ -220,11 +219,17 @@ def derived_status(req: FiscalAnnulmentRequest) -> str:
     return req.status
 
 
+#: Statuses a person set (a stop for review, a withdrawal): the artifact never moves them back.
+STICKY = frozenset({S.NEEDS_INTERVENTION, S.DISCARDED})
+
+
 def sync(req: FiscalAnnulmentRequest, *, actor=None, request=None) -> FiscalAnnulmentRequest:
     """Reads the artifact again and moves the request to the status it says, with its event and audit."""
     with transaction.atomic():
         fresh = (FiscalAnnulmentRequest.objects.select_for_update(of=('self',))
                  .select_related('document', 'void_communication', 'credit_note').get(pk=req.pk))
+        if fresh.status in STICKY:
+            return fresh
         new = derived_status(fresh)
         artifact = fresh.void_communication or fresh.credit_note
         code = getattr(artifact, 'sunat_response_code', '') or ''
@@ -244,16 +249,21 @@ def sync(req: FiscalAnnulmentRequest, *, actor=None, request=None) -> FiscalAnnu
         return fresh
 
 
-def _intervene(req, detail: str, *, actor=None, request=None):
+def intervene(req, code: str, detail: str, *, actor=None, request=None):
+    """Stops the request for a person, with a code and the reason. Never sends, never changes the mechanism."""
     with transaction.atomic():
         fresh = FiscalAnnulmentRequest.objects.select_for_update().get(pk=req.pk)
+        if fresh.status in STICKY or fresh.status in (S.ACCEPTED, S.REJECTED):
+            return fresh
         old = fresh.status
         fresh.status = S.NEEDS_INTERVENTION
+        fresh.intervention_code = code
         fresh.blocker_detail = detail[:500]
         fresh.closed_at = fresh.closed_at or timezone.now()
-        fresh.save(update_fields=['status', 'blocker_detail', 'closed_at', 'updated_at'])
-        _event(fresh, old, fresh.status, actor=actor, detail={'refused': detail[:300]})
-        _audit(fresh, 'fiscal_annulment_requiere_intervencion', actor=actor, request=request, refused=detail[:300])
+        fresh.save(update_fields=['status', 'intervention_code', 'blocker_detail', 'closed_at', 'updated_at'])
+        _event(fresh, old, fresh.status, actor=actor, detail={'code': code, 'refused': detail[:300]})
+        _audit(fresh, 'fiscal_annulment_requiere_intervencion', actor=actor, request=request, code=code,
+               refused=detail[:300])
     return fresh
 
 
@@ -266,6 +276,17 @@ def clean_reason(value) -> str:
     return text
 
 
+def _same_key(document, request_key, intent):
+    """The request this key already made, if it is the same request; a conflict if it is another one."""
+    existing = FiscalAnnulmentRequest.objects.filter(
+        company=document.company, environment=document.environment, request_key=request_key).first()
+    if existing is not None and (existing.document_id != document.pk or existing.intent != intent):
+        raise AnnulmentConflict(
+            f'La clave {request_key!r} ya se usó para otra solicitud ({existing.document.document_id}). '
+            f'Use una clave nueva.', existing=existing)
+    return existing
+
+
 def create_request(document: FiscalDocument, *, intent: str, reason: str, request_key: str, confirm: str,
                    actor, request=None, today=None) -> tuple[FiscalAnnulmentRequest, bool]:
     """
@@ -273,7 +294,8 @@ def create_request(document: FiscalDocument, *, intent: str, reason: str, reques
 
     CONFIRMATION: `confirm` must be the document's identifier, typed by the person (ADR §9).
     NO DOUBLE ANNULMENT: one open request per document (database constraint), and the decision blocks a document
-    already voided, already credited or with a void in flight.
+    already voided, already credited or with a void in flight. A double click with the same key waits on the
+    document's lock and gets the request the first click made.
     """
     request_key = str(request_key or '').strip()[:64]
     if not request_key:
@@ -282,31 +304,28 @@ def create_request(document: FiscalDocument, *, intent: str, reason: str, reques
         raise AnnulmentError('Indique qué pasó con la venta: la intención no es válida.')
     reason = clean_reason(reason)
 
-    existing = FiscalAnnulmentRequest.objects.filter(
-        company=document.company, environment=document.environment, request_key=request_key).first()
+    existing = _same_key(document, request_key, intent)
     if existing is not None:
-        if existing.document_id != document.pk or existing.intent != intent:
-            raise AnnulmentConflict(
-                f'La clave {request_key!r} ya se usó para otra solicitud ({existing.document.document_id}). '
-                f'Use una clave nueva.', existing=existing)
         return existing, False
-
     if str(confirm or '').strip().upper() != document.document_id.upper():
         raise AnnulmentError(f'Para confirmar, escriba el número del comprobante: {document.document_id}.')
 
-    facts = collect_facts(document, intent, today=today)
-    decision = rules.decide(facts)
-    blocked = decision.blocked
     try:
         with transaction.atomic():
-            # Serialised with the services that also take this row (credit notes, voids).
+            # Serialised with the services that also take this row (credit notes, voids, deliveries).
             FiscalDocument.objects.select_for_update().filter(pk=document.pk).only('pk').first()
+            existing = _same_key(document, request_key, intent)
+            if existing is not None:
+                return existing, False
             open_one = FiscalAnnulmentRequest.objects.filter(
                 document=document, status__in=FISCAL_ANNULMENT_OPEN_STATES).first()
             if open_one is not None:
                 raise AnnulmentConflict(
                     f'{document.document_id} ya tiene una solicitud abierta '
                     f'({open_one.get_status_display().lower()}): no se pide dos veces.', existing=open_one)
+            facts = collect_facts(FiscalDocument.objects.get(pk=document.pk), intent, today=today)
+            decision = rules.decide(facts)
+            blocked = decision.blocked
             req = FiscalAnnulmentRequest.objects.create(
                 company=document.company, branch=getattr(document.order, 'fulfillment_branch', None),
                 document=document, environment=document.environment, intent=intent, reason_text=reason,
@@ -323,13 +342,67 @@ def create_request(document: FiscalDocument, *, intent: str, reason: str, reques
             _audit(req, 'fiscal_annulment_requested', actor=actor, request=request, rule=req.decision_rule,
                    intent=intent, reason=reason, blocker=req.blocker_code)
     except IntegrityError:
-        # The same key won a race: that request is this one.
-        again = FiscalAnnulmentRequest.objects.filter(
-            company=document.company, environment=document.environment, request_key=request_key).first()
-        if again is not None and again.document_id == document.pk and again.intent == intent:
+        again = _same_key(document, request_key, intent)
+        if again is not None:
             return again, False
         raise AnnulmentConflict(f'{document.document_id} ya tiene una solicitud abierta.')
     return req, True
+
+
+# --- re-checking a void ---------------------------------------------------------------------------
+
+def _customer_evidence(document) -> bool:
+    """
+    Evidence that the paper reached the customer. With PR-4 (`fiscal_delivery`) this also reads the customer events
+    on record (a «no otorgado» attestation never erases them); without it, the grant. Its ABSENCE proves nothing.
+    """
+    try:
+        from .fiscal_delivery import has_customer_evidence
+    except ImportError:  # PR-4 not merged yet
+        return document.granted_at is not None
+    return has_customer_evidence(document)
+
+
+def void_refusal(req: FiscalAnnulmentRequest, *, today=None):
+    """
+    `(code, detail)` when the void can no longer go ahead, or None. EVERY condition of a void, read again on the
+    document's row as it is now. The caller holds that row's lock (owner, 2026-12-05: «revalidar antes de firmar o
+    enviar»).
+    """
+    from .fiscal_void_services import _live_note_against, void_deadline
+
+    document = FiscalDocument.objects.defer('cdr_raw', 'cdr_zip').get(pk=req.document_id)
+    today = today or timezone.localdate(timezone=timezone.get_default_timezone())
+    if _customer_evidence(document):
+        return 'delivery_evidence', (f'{document.document_id} tiene evidencia de entrega al cliente: no se da de '
+                                     f'baja. REQUIERE REVISIÓN; corresponde una nota de crédito.')
+    if document.not_granted_at is None:
+        return 'attestation_missing', (f'{document.document_id} ya no tiene la atestación firmada de que no se '
+                                       f'entregó. REQUIERE REVISIÓN.')
+    if not document.is_accepted:
+        return 'state_uncertain', (f'{document.document_id} no está aceptado ante SUNAT («{document.status}»). '
+                                   f'REQUIERE REVISIÓN.')
+    limit = void_deadline(document)
+    if limit is None or today > limit:
+        return 'deadline_passed', (f'El plazo para dar de baja {document.document_id} '
+                                   f'{"venció el " + limit.isoformat() if limit else "no es demostrable"}. '
+                                   f'REQUIERE REVISIÓN; corresponde una nota de crédito.')
+    note = _live_note_against(document)
+    if note is not None:
+        return 'note_in_flight', (f'{document.document_id} tiene la nota {note.document_id} en curso o aceptada: '
+                                  f'no se da de baja. REQUIERE REVISIÓN.')
+    return None
+
+
+def _locked_void_check(req, *, actor, request) -> bool:
+    """Locks the document row and re-checks the void. False (and the request stopped) if it cannot go ahead."""
+    with transaction.atomic():
+        FiscalDocument.objects.select_for_update().filter(pk=req.document_id).only('pk').first()
+        refusal = void_refusal(req)
+        if refusal is None:
+            return True
+        intervene(req, *refusal, actor=actor, request=request)
+        return False
 
 
 # --- execution ------------------------------------------------------------------------------------
@@ -339,17 +412,29 @@ def artifact_key(req: FiscalAnnulmentRequest) -> str:
     return f'annul-{req.pk}'
 
 
+def _code_for(exc) -> str:
+    text = str(exc).lower()
+    if 'plazo' in text:
+        return 'deadline_passed'
+    if 'otorgad' in text or 'entrega' in text:
+        return 'delivery_evidence'
+    return 'service_refused'
+
+
 def prepare(req: FiscalAnnulmentRequest, *, credentials: dict, actor=None, request=None) -> FiscalAnnulmentRequest:
     """
     Creates and signs the artifact through the existing services. IDEMPOTENT: the artifact's key derives from the
-    request, so calling it again finds the same RA or note and only signs what is not signed yet. A refusal of the
-    services (eligibility changed, deadline passed meanwhile) leaves the request in `requiere_intervencion`: the
-    mechanism is never changed silently.
+    request, so calling it again finds the same RA or note and only signs what is not signed yet.
+
+    A VOID IS RE-CHECKED UNDER THE DOCUMENT'S LOCK RIGHT BEFORE SIGNING, and signed inside that lock (signing is
+    local, no network). Any refusal — delivery evidence, deadline, credentials, a service saying no — stops the
+    request in `requiere_intervencion` with its code: it never stays open and the mechanism is never changed.
     """
     from .fiscal_config import FiscalConfigError
 
-    req = FiscalAnnulmentRequest.objects.select_related('document').get(pk=req.pk)
-    if req.mechanism == rules.MECHANISM_BLOCKED or req.status in TERMINAL:
+    req = FiscalAnnulmentRequest.objects.select_related('document', 'void_communication', 'credit_note').get(
+        pk=req.pk)
+    if req.mechanism == rules.MECHANISM_BLOCKED or req.status in TERMINAL or req.status in STICKY:
         return req
     document = req.document
     try:
@@ -362,8 +447,13 @@ def prepare(req: FiscalAnnulmentRequest, *, credentials: dict, actor=None, reque
             if req.void_communication_id is None:
                 FiscalAnnulmentRequest.objects.filter(pk=req.pk).update(void_communication=void)
             if not void.signed_xml:
-                sign_void_communication(void, key_pem=credentials['key_pem'], cert_pem=credentials['cert_pem'],
-                                        credentials_environment=credentials.get('environment'))
+                with transaction.atomic():
+                    FiscalDocument.objects.select_for_update().filter(pk=document.pk).only('pk').first()
+                    refusal = void_refusal(req)
+                    if refusal is not None:
+                        return intervene(req, *refusal, actor=actor, request=request)
+                    sign_void_communication(void, key_pem=credentials['key_pem'], cert_pem=credentials['cert_pem'],
+                                            credentials_environment=credentials.get('environment'))
         else:
             from .fiscal_note_services import create_fiscal_note, sign_fiscal_note
 
@@ -377,29 +467,63 @@ def prepare(req: FiscalAnnulmentRequest, *, credentials: dict, actor=None, reque
             if not note.signed_xml:
                 sign_fiscal_note(note, key_pem=credentials['key_pem'], cert_pem=credentials['cert_pem'],
                                  credentials_environment=credentials.get('environment'))
-    except FiscalConfigError:
-        raise
+    except FiscalConfigError as exc:
+        return intervene(req, 'credentials_refused', str(exc), actor=actor, request=request)
     except FiscalError as exc:
-        req.refresh_from_db()
-        if req.void_communication_id is None and req.credit_note_id is None:
-            return _intervene(req, str(exc), actor=actor, request=request)
-        raise
+        return intervene(req, _code_for(exc), str(exc), actor=actor, request=request)
     return sync(req, actor=actor, request=request)
 
 
 def send(req: FiscalAnnulmentRequest, provider, *, actor=None, request=None) -> FiscalAnnulmentRequest:
-    """Sends a prepared artifact with the existing senders (claim → network → finalize). Never twice blindly."""
+    """
+    Sends a prepared artifact with the existing senders (claim → network → finalize). Never twice blindly.
+
+    A VOID IS RE-CHECKED UNDER THE DOCUMENT'S LOCK RIGHT BEFORE IT IS HANDED TO THE SENDER: a delivery being
+    recorded makes the send wait, and one already recorded stops it for review. (With PR-4 the sender re-reads the
+    delivery under the same lock inside its own claim, which closes the last gap.)
+    """
+    from .fiscal_services import FiscalSubmissionInProgress, FiscalSubmissionUncertain
+    from .fiscal_void_services import FiscalVoidInProgress, FiscalVoidInterrupted
+
     req = FiscalAnnulmentRequest.objects.select_related('void_communication', 'credit_note').get(pk=req.pk)
     if req.status != S.READY_TO_SEND:
         return req
-    if req.void_communication_id:
-        from .fiscal_void_services import submit_void_communication
+    try:
+        if req.void_communication_id:
+            from .fiscal_void_services import submit_void_communication
 
-        submit_void_communication(req.void_communication, provider, actor=actor)
-    elif req.credit_note_id:
-        from .fiscal_services import submit_fiscal_document
+            if not _locked_void_check(req, actor=actor, request=request):
+                return FiscalAnnulmentRequest.objects.get(pk=req.pk)
+            submit_void_communication(req.void_communication, provider, actor=actor)
+        elif req.credit_note_id:
+            from .fiscal_services import submit_fiscal_document
 
-        submit_fiscal_document(req.credit_note, provider)
+            submit_fiscal_document(req.credit_note, provider)
+    except (FiscalVoidInProgress, FiscalSubmissionInProgress):
+        pass                                   # another send holds it: read it as it is
+    except (FiscalVoidInterrupted, FiscalSubmissionUncertain):
+        pass                                   # now uncertain: `sync` says so, nothing is resent
+    except FiscalError as exc:
+        return intervene(req, _code_for(exc), str(exc), actor=actor, request=request)
+    return sync(req, actor=actor, request=request)
+
+
+def settle_stale_send(req: FiscalAnnulmentRequest, *, actor=None, request=None) -> FiscalAnnulmentRequest:
+    """
+    A send that started and never finished (`enviada` past the window) may have reached SUNAT: it becomes uncertain
+    through #497's helper, and from there it is reconciled, never resent.
+    """
+    from .fiscal_summary_services import CLAIM_INTERRUPTED, claim_state, settle_interrupted_claim
+    from .fiscal_void_services import _SUBMITTABLE_STATES, _VOID_INTERRUPTED_ACTION
+    from .models import FiscalVoidCommunication
+
+    req = FiscalAnnulmentRequest.objects.select_related('void_communication').get(pk=req.pk)
+    void = req.void_communication
+    if void is not None and claim_state(void) == CLAIM_INTERRUPTED:
+        settle_interrupted_claim(
+            FiscalVoidCommunication, void.pk, submittable=_SUBMITTABLE_STATES,
+            unknown_status=VS.SUBMISSION_UNKNOWN, action=_VOID_INTERRUPTED_ACTION,
+            target_type='fiscal_void_communication', actor=actor)
     return sync(req, actor=actor, request=request)
 
 
@@ -418,6 +542,53 @@ def poll(req: FiscalAnnulmentRequest, provider, *, actor=None, request=None) -> 
 
         reconcile_fiscal_document(req.credit_note, provider)
     return sync(req, actor=actor, request=request)
+
+
+# --- withdraw -------------------------------------------------------------------------------------
+
+def withdraw(req: FiscalAnnulmentRequest, *, reason: str, actor, request=None) -> FiscalAnnulmentRequest:
+    """
+    A person withdraws a request that NOTHING sent to SUNAT, with a reason (ADR §5, `descartada`), and the document
+    is free for a new request — which may then choose the credit note.
+
+    - A void that was never transmitted (no ticket; generated, signed or provably not sent) has its lines
+      superseded, as a rejected one: it no longer binds the document and can never be sent. ITS RA NUMBER STAYS
+      SPENT, documented in the event and the audit.
+    - A credit note still GENERATED (never signed) becomes dead (`fiscal_note_services._dead_unsigned_note_q`): it
+      blocks nothing and is never signed. Its number stays spent and unsent; the accountant decides what to record.
+    - Anything that may have reached SUNAT (a ticket, an uncertain send, a signed note) is refused: it is
+      reconciled, never withdrawn.
+    """
+    from .models import FiscalVoidCommunicationDocument
+
+    reason = clean_reason(reason)
+    with transaction.atomic():
+        FiscalDocument.objects.select_for_update().filter(pk=req.document_id).only('pk').first()
+        fresh = (FiscalAnnulmentRequest.objects.select_for_update(of=('self',))
+                 .select_related('void_communication', 'credit_note', 'document').get(pk=req.pk))
+        if fresh.status in (S.ACCEPTED, S.REJECTED, S.DISCARDED):
+            raise AnnulmentConflict(f'La solicitud ya está «{fresh.get_status_display().lower()}».')
+        detail = {'reason': reason}
+        void, note = fresh.void_communication, fresh.credit_note
+        if void is not None:
+            if void.ticket or void.submitting_since or void.status not in (VS.GENERATED, VS.SIGNED,
+                                                                            VS.SUBMISSION_ERROR):
+                raise AnnulmentConflict(
+                    f'La comunicación {void.identifier} pudo llegar a SUNAT: no se retira, se consulta.')
+            FiscalVoidCommunicationDocument.objects.filter(void_communication=void).update(superseded=True)
+            detail.update(void=void.identifier, spent_number=True)
+        if note is not None:
+            if note.status not in (DS.PENDING, DS.GENERATED):
+                raise AnnulmentConflict(
+                    f'La nota {note.document_id} ya está firmada: se envía o la decide el contador, no se retira.')
+            detail.update(credit_note=note.document_id, spent_number=True)
+        old = fresh.status
+        fresh.status = S.DISCARDED
+        fresh.closed_at = timezone.now()
+        fresh.save(update_fields=['status', 'closed_at', 'updated_at'])
+        _event(fresh, old, fresh.status, actor=actor, detail=detail)
+        _audit(fresh, 'fiscal_annulment_withdrawn', actor=actor, request=request, **detail)
+    return fresh
 
 
 def payload(req: FiscalAnnulmentRequest) -> dict:
@@ -443,6 +614,7 @@ def payload(req: FiscalAnnulmentRequest) -> dict:
         'note_reason_code': req.note_reason_code,
         'blocker_code': req.blocker_code,
         'blocker_detail': req.blocker_detail,
+        'intervention_code': req.intervention_code,
         'status': req.status,
         'status_label': req.get_status_display(),
         'is_annulled': req.status == S.ACCEPTED,
