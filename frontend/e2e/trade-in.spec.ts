@@ -22,7 +22,7 @@ import {
  *      veces son dos trabajos, la misma clave de idempotencia es uno solo, y el PDF de la revisión sale idéntico
  *      byte a byte; la página pública (y su respuesta de la API) dice el estado y la vigencia SIN importes, equipo
  *      ni identificador; un token alterado en medio o al final es «no disponible»; revisar deja la revisión 1 «Reemplazada» también en su página pública.
- *   B  NO ELEGIBLE: un bloqueo marcado termina el flujo en seguridad, sin importes ni pasos siguientes, con las
+ *   B  NO APTO PARA RECEPCIÓN: un bloqueo marcado termina el flujo en seguridad, sin importes ni pasos siguientes, con las
  *      respuestas cerradas; el servidor tampoco calcula ni cotiza; cerrar la comprobación anula la evaluación.
  *   C  VENCIDA derivada: una cotización emitida pasada su vigencia (el cron no corrió) se lista como vencida, no
  *      ofrece registrar la respuesta del cliente, el servidor la rechaza y su página pública dice «Vencida».
@@ -327,7 +327,7 @@ test.describe("parte de pago de punta a punta", () => {
     await anonymous.close();
   });
 
-  test("B · NO ELEGIBLE: un bloqueo termina el flujo sin importes ni pasos siguientes", async ({ browser }) => {
+  test("B · NO APTO PARA RECEPCIÓN: un bloqueo termina el flujo sin importes ni pasos siguientes", async ({ browser }) => {
     const page = await as(browser, "valuer");
     await openWizard(page);
     await identify(page, IMEIS.blocked);
@@ -335,7 +335,7 @@ test.describe("parte de pago de punta a punta", () => {
     const walker = page.getByRole("region", { name: "Bloqueos de seguridad" });
     await walker.getByRole("group", { name: /^Respuesta: / }).getByRole("button", { name: "Bloqueado" }).click();
 
-    const panel = page.getByRole("alert").filter({ hasText: "NO ELEGIBLE" });
+    const panel = page.getByRole("alert").filter({ hasText: "NO APTO PARA RECEPCIÓN" });
     await expect(panel).toBeVisible({ timeout: 15_000 });
     await expect(panel).toContainText("Bloqueado por:");
     const section = stepSection(page);

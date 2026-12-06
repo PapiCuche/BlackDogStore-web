@@ -145,7 +145,7 @@ def _snapshot_fields(company, *, assessment, tariff_version, rules_version, calc
 
 def _quotable(eligibility_value) -> None:
     if eligibility_value == assessments.NOT_ELIGIBLE:
-        raise TariffStateError('Un equipo no elegible no se cotiza.', code='not_eligible')
+        raise TariffStateError('Un equipo no apto para recepción no se cotiza.', code='not_eligible')
     if eligibility_value == assessments.PENDING_VERIFICATION:
         raise TariffStateError('Hay una verificación pendiente: complétala antes de cotizar.',
                                code='pending_verification')

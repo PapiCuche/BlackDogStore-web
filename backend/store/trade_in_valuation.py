@@ -44,7 +44,7 @@ ELIGIBILITY_LABELS = {
     ELIGIBLE_WITH_DEDUCTIONS: 'APTO CON DESCUENTOS',
     REQUIRES_APPROVAL: 'REQUIERE APROBACIÓN',
     PENDING_VERIFICATION: 'PENDIENTE DE VERIFICACIÓN',
-    NOT_ELIGIBLE: 'NO ELEGIBLE',
+    NOT_ELIGIBLE: 'NO APTO PARA RECEPCIÓN',
 }
 
 MONEY_EFFECTS = ('none', 'fixed', 'percent', 'repair_cost')
@@ -113,6 +113,8 @@ class _Line:
     priority: int = 0
     suppressed_by: str = ''
     notes: list = field(default_factory=list)
+    #: The rule's own percentage (a `percent` rule), or None: the share of the base is computed from the amount.
+    rule_percent: Decimal | None = None
 
 
 def _cents(value: Decimal) -> Decimal:
@@ -219,7 +221,8 @@ def calculate(*, base: Decimal, maximum: Decimal, answers: dict, groups: dict[st
         if chosen is not None:
             lines.append(_Line(factor=code, group=factor.group, component=fold(factor.component),
                                outcome=str(answer), rule_id=chosen.id, effect=chosen.effect,
-                               amount=deduction(chosen, base), priority=chosen.priority))
+                               amount=deduction(chosen, base), priority=chosen.priority,
+                               rule_percent=chosen.percent if chosen.effect == 'percent' else None))
 
     # 5 — one deterministic greedy selection (owner's decisions on the reviews of #462). At each step, among the lines
     # that may still count — their component is not taken yet, and their group sums or their `max` group has not
@@ -290,9 +293,18 @@ def calculate(*, base: Decimal, maximum: Decimal, answers: dict, groups: dict[st
         eligibility = ELIGIBLE
     value = None if eligibility == NOT_ELIGIBLE else computed
 
+    def share(line) -> str | None:
+        """The line's percentage of the base: the rule's own for a `percent` rule, else amount / base (shown in the
+        breakdown; the deduction itself is the amount)."""
+        if line.rule_percent is not None:
+            return str(_cents(Decimal(line.rule_percent)))
+        if base <= 0:
+            return None
+        return str(_cents(line.amount * HUNDRED / base))
+
     return {
         'lines': [{'factor': l.factor, 'group': l.group, 'component': l.component, 'outcome': l.outcome,
-                   'rule_id': l.rule_id, 'effect': l.effect, 'amount': str(l.amount),
+                   'rule_id': l.rule_id, 'effect': l.effect, 'amount': str(l.amount), 'percent': share(l),
                    'suppressed_by': l.suppressed_by or None} for l in lines],
         'status_rules': status_rules,
         'groups': {key: str(total) for key, total in group_totals.items()},

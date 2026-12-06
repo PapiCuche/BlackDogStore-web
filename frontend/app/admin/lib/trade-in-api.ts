@@ -179,6 +179,8 @@ export type TariffFilters = {
   active?: "true" | "false" | "all";
   pending?: boolean;
   page?: number;
+  /** Devices nobody assessed in these many days (candidates to stop buying). */
+  unassessed_days?: number;
 };
 
 export type TariffTerms = {
@@ -222,6 +224,7 @@ function tariffQuery(filters: TariffFilters): string {
   return query({
     q: filters.q, brand: filters.brand, active: filters.active, pending: filters.pending ? "true" : undefined,
     page: filters.page && filters.page > 1 ? filters.page : undefined,
+    unassessed_days: filters.unassessed_days || undefined,
   });
 }
 
@@ -269,6 +272,9 @@ export type ImportAction = "create" | "update" | "unchanged" | "error";
 
 export type ImportRow = {
   row: number;
+  /** A bulk change or a duplicate: the device it is about, and its words. */
+  entry?: number | null;
+  device?: string;
   action: ImportAction;
   identity?: TariffIdentity;
   terms?: Record<string, string | null>;
@@ -285,6 +291,9 @@ export type TariffImportBatch = {
   file_sha256: string;
   summary: { create: number; update: number; unchanged: number; error: number; needs_approval: number };
   rows: ImportRow[];
+  /** `excel`, `bulk` (a % change) or `copy` (the tariff duplicated with a new validity). */
+  kind?: "excel" | "bulk" | "copy";
+  params?: Record<string, unknown>;
   created_at: string;
   created_by: string | null;
   applied_at: string | null;
@@ -299,6 +308,39 @@ export function previewTariffImport(file: File): Promise<TariffImportBatch> {
   return json(`${BASE}tariff/import/preview/`, { method: "POST", body: form }, "No se pudo leer el archivo.");
 }
 
+/** D1 — a % change on an explicit basis, staged like a file: nothing changes until it is applied (and approved). */
+export type BulkInput = {
+  entries: number[];
+  basis: "in_force" | "latest_approved";
+  fields: ("base" | "max")[];
+  percent: string;
+  rounding_step: string;
+  rounding_mode: "half_up" | "down" | "up";
+  valid_from: string;
+  valid_until: string;
+  reason: string;
+};
+
+export function previewTariffBulk(input: BulkInput): Promise<TariffImportBatch> {
+  return json(`${BASE}tariff/bulk/preview/`, send("POST", input), "No se pudo preparar el cambio.");
+}
+
+export type DuplicateInput = Pick<BulkInput, "entries" | "basis" | "valid_from" | "valid_until" | "reason">;
+
+export function previewTariffDuplicate(input: DuplicateInput): Promise<TariffImportBatch> {
+  return json(`${BASE}tariff/duplicate/preview/`, send("POST", input), "No se pudo preparar el duplicado.");
+}
+
+export function deactivateTariffEntries(entries: number[], reason: string): Promise<{ deactivated: number }> {
+  return json(`${BASE}tariff/bulk-deactivate/`, send("POST", { entries, reason }), "No se pudieron desactivar.");
+}
+
+/** One device into another configuration: a new entry whose copied price waits for an approver. */
+export function copyTariffEntry(id: number, body: Partial<TariffIdentity> & { reason: string }):
+  Promise<TariffDetail | { id: number }> {
+  return json(`${BASE}tariff/${id}/copy/`, send("POST", body), "No se pudo duplicar el equipo.");
+}
+
 export function applyTariffImport(id: number): Promise<{ import: TariffImportBatch; result: ImportResult }> {
   return json(`${BASE}tariff/import/${id}/apply/`, send("POST", {}), "No se pudo aplicar la carga.");
 }
@@ -306,7 +348,7 @@ export function applyTariffImport(id: number): Promise<{ import: TariffImportBat
 // -- policy and verification sources --------------------------------------------
 
 export type BlockerInfo = { code: string; label: string; mandatory: boolean; computed: boolean };
-export type ExtraBlocker = { code: string; label: string };
+export type ExtraBlocker = { code: string; label: string; action?: string };
 
 export type TradeInPolicy = {
   tariff_approval_mode: string;
@@ -320,6 +362,8 @@ export type TradeInPolicy = {
   require_identified_customer: boolean;
   quote_validity_hours: number;
   quote_conditions: string;
+  /** The offered value by default is rounded DOWN to this step; null = no rounding. */
+  value_rounding_step: string | null;
   blockers: BlockerInfo[];
   can: { edit: boolean };
 };
@@ -327,7 +371,7 @@ export type TradeInPolicy = {
 export type PolicyInput = Pick<TradeInPolicy,
   "tariff_approval_mode" | "tariff_increase_tolerance_percent" | "identity_check_validity_hours" |
   "quote_validity_hours" | "require_identified_customer" | "quote_conditions" | "optional_blockers" |
-  "extra_blockers">;
+  "extra_blockers" | "value_rounding_step">;
 
 export function fetchTradeInPolicy(): Promise<TradeInPolicy> {
   return json(`${BASE}policy/`, undefined, "No se pudo cargar la política.");
@@ -478,7 +522,7 @@ export const EFFECT_LABELS: Record<RuleEffect, string> = {
   repair_cost: "Costo de reparación",
   requires_approval: "Requiere aprobación",
   pending_verification: "Pendiente de verificación",
-  not_eligible: "No elegible",
+  not_eligible: "No apto para recepción",
 };
 
 export const MONEY_EFFECTS: RuleEffect[] = ["fixed", "repair_cost"];

@@ -204,6 +204,26 @@ def _filtered(request, company):
     elif active != 'all':
         return None, Response({'detail': 'Filtro «active» no válido (true, false o all).'},
                               status=status.HTTP_400_BAD_REQUEST)
+    raw_days = (params.get('unassessed_days') or '').strip()
+    if raw_days:
+        # Devices nobody valued lately: the candidates to stop buying (deactivate them, together, with a reason).
+        try:
+            days = int(raw_days)
+        except ValueError:
+            days = 0
+        if not 1 <= days <= 3650:
+            return None, Response({'detail': 'Días sin evaluaciones: un número de 1 a 3650.',
+                                   'field': 'unassessed_days'}, status=status.HTTP_400_BAD_REQUEST)
+        from datetime import timedelta
+
+        from django.db.models import Exists, OuterRef
+        from django.utils import timezone
+
+        from .models import TradeInAssessment
+
+        since = timezone.now() - timedelta(days=days)
+        rows = rows.exclude(Exists(TradeInAssessment.objects.filter(tariff_entry=OuterRef('pk'),
+                                                                    created_at__gte=since)))
     if (params.get('pending') or '').strip().lower() in ('true', '1'):
         rows = rows.filter(versions__status=TradeInTariffVersion.STATUS_PENDING)
     raw_model = (params.get('product_model') or '').strip()
@@ -437,6 +457,7 @@ def import_payload(batch) -> dict:
     return {
         'id': batch.pk, 'status': batch.status, 'original_filename': batch.original_filename,
         'file_sha256': batch.file_sha256, 'summary': batch.summary, 'rows': batch.rows,
+        'kind': batch.kind, 'params': batch.params,
         'created_at': batch.created_at, 'created_by': _person(batch.created_by),
         'applied_at': batch.applied_at, 'applied_by': _person(batch.applied_by),
     }
@@ -503,6 +524,7 @@ def policy_payload(policy) -> dict:
         'require_identified_customer': policy.require_identified_customer,
         'quote_validity_hours': policy.quote_validity_hours,
         'quote_conditions': policy.quote_conditions,
+        'value_rounding_step': _money(policy.value_rounding_step),
         'blockers': _blocker_catalogue(),
     }
 
@@ -544,3 +566,75 @@ class AdminTradeInPolicyView(APIView):
         except tariff.TariffError as exc:
             return _error(exc)
         return Response(_policy_for(request.user, company, policy))
+
+
+# ---------------------------------------------------------------------------
+# Trade-in v2 · D1 — bulk % change, duplicates, deactivating devices no longer bought
+# ---------------------------------------------------------------------------
+
+class _OpsView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+    throttle_classes = [AdminImportThrottle]
+
+
+class AdminTradeInTariffBulkPreviewView(_OpsView):
+    """POST `{entries, basis, fields, percent, rounding_step?, rounding_mode?, valid_from?, valid_until?, reason}`: a
+    batch that writes nothing of the tariff; apply it with `import/<id>/apply/` (every version through approval)."""
+
+    kind = TradeInTariffImport.KIND_BULK
+
+    def post(self, request):
+        from . import trade_in_tariff_ops as ops
+
+        company, error = _company(request, tariff.CAP_MANAGE)
+        if error:
+            return error
+        try:
+            batch = ops.preview(actor=request.user, company=company, data=_body(request), kind=self.kind,
+                                request=request)
+        except tariff.TariffError as exc:
+            return _error(exc)
+        return Response(import_payload(batch), status=status.HTTP_201_CREATED)
+
+
+class AdminTradeInTariffDuplicatePreviewView(AdminTradeInTariffBulkPreviewView):
+    """POST `{entries, basis, valid_from, valid_until?, reason}`: the same amounts with a new validity, as a batch."""
+
+    kind = TradeInTariffImport.KIND_COPY
+
+
+class AdminTradeInTariffCopyEntryView(_OpsView):
+    """POST `{brand?, model_name?, capacity?, sim?, region?, valid_from?, valid_until?, reason}`: this device into
+    another configuration, a new entry pending approval."""
+
+    def post(self, request, pk):
+        from . import trade_in_tariff_ops as ops
+
+        company, error = _company(request, tariff.CAP_MANAGE)
+        if error:
+            return error
+        entry = _entry(company, pk)
+        if entry is None:
+            return _not_found()
+        try:
+            made, _version = ops.copy_entry(actor=request.user, company=company, entry=entry, data=_body(request),
+                                           request=request)
+        except tariff.TariffError as exc:
+            return _error(exc)
+        return Response(_entry_for(request.user, company, made.pk), status=status.HTTP_201_CREATED)
+
+
+class AdminTradeInTariffBulkDeactivateView(_OpsView):
+    """POST `{entries, reason}`: devices the company no longer buys leave the tariff together (all or nothing)."""
+
+    def post(self, request):
+        from . import trade_in_tariff_ops as ops
+
+        company, error = _company(request, tariff.CAP_MANAGE)
+        if error:
+            return error
+        try:
+            return Response(ops.deactivate_many(actor=request.user, company=company, data=_body(request),
+                                                request=request))
+        except tariff.TariffError as exc:
+            return _error(exc)

@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { formatAdminDate } from "../../../lib/admin";
 import {
   WARNING_LABELS,
+  copyTariffEntry,
   decideTariffVersion,
   deviceName,
   errorField,
@@ -25,9 +26,59 @@ import {
 } from "../../lib/trade-in-api";
 import { internalButtonClass, internalPrimaryButtonClass } from "../internal-ui";
 import { TariffTermsFields, emptyTerms } from "./TariffTermsFields";
-import { Badge, DecisionForm, ErrorNotice, SuccessNotice, VersionStatusBadge } from "./trade-in-ui";
+import { Badge, DecisionForm, ErrorNotice, SuccessNotice, VersionStatusBadge, fieldClass, labelClass } from "./trade-in-ui";
 
-type Open = null | "propose" | "approve" | "reject" | "withdraw" | "deactivate" | "reactivate";
+/**
+ * D1 — this device into another configuration (another capacity, SIM or region): a NEW entry whose first price, copied
+ * from the latest approved one, waits for an approver.
+ */
+function CopyEntryForm({ entry, onDone, onCancel }: {
+  entry: TariffDetail;
+  onDone: (message: string) => void;
+  onCancel: () => void;
+}) {
+  const [words, setWords] = useState({ capacity: entry.capacity, sim: entry.sim, region: entry.region, reason: "" });
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await copyTariffEntry(entry.id, words);
+      onDone("Equipo duplicado en otra configuración: su primer precio queda pendiente de aprobación.");
+    } catch (err) {
+      setError(errorMessage(err, "No se pudo duplicar el equipo."));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const field = (key: "capacity" | "sim" | "region" | "reason", label: string) => (
+    <div>
+      <label htmlFor={`tariff-copy-${entry.id}-${key}`} className={labelClass}>{label}</label>
+      <input id={`tariff-copy-${entry.id}-${key}`} value={words[key]} maxLength={key === "reason" ? 300 : 40}
+        onChange={(e) => setWords({ ...words, [key]: e.target.value })} className={fieldClass} />
+    </div>
+  );
+  return (
+    <form onSubmit={submit} noValidate className="space-y-3 rounded-lg border border-bd-border bg-background p-4">
+      <p className="text-sm font-semibold text-foreground">Duplicar en otra configuración</p>
+      <div className="grid gap-3 sm:grid-cols-3">
+        {field("capacity", "Capacidad")}
+        {field("sim", "SIM")}
+        {field("region", "Región")}
+      </div>
+      {field("reason", "Motivo")}
+      <ErrorNotice message={error} />
+      <div className="flex flex-wrap gap-2">
+        <button type="submit" disabled={busy} className={internalPrimaryButtonClass}>Duplicar</button>
+        <button type="button" onClick={onCancel} className={internalButtonClass}>Cancelar</button>
+      </div>
+    </form>
+  );
+}
+
+type Open = null | "propose" | "approve" | "reject" | "withdraw" | "deactivate" | "reactivate" | "copy";
 
 function termsFrom(version: TariffVersion | null): TariffTerms {
   if (!version) return emptyTerms();
@@ -275,10 +326,17 @@ export function TariffEntryPanel({ entryId, onChanged, onClose }: {
         {actions.reactivate ? (
           <button type="button" aria-expanded={open === "reactivate"} onClick={() => setOpen("reactivate")} className={internalButtonClass}>Reactivar</button>
         ) : null}
+        {actions.propose && current ? (
+          <button type="button" aria-expanded={open === "copy"} onClick={() => setOpen(open === "copy" ? null : "copy")}
+            className={internalButtonClass}>Duplicar en otra configuración</button>
+        ) : null}
       </div>
 
       {open === "propose" ? (
         <ProposeForm entry={entry} onDone={(message, updated) => void settle(message, updated)} onCancel={() => setOpen(null)} />
+      ) : null}
+      {open === "copy" ? (
+        <CopyEntryForm entry={entry} onDone={(message) => void settle(message)} onCancel={() => setOpen(null)} />
       ) : null}
       {open === "approve" ? (
         <DecisionForm confirmLabel="Confirmar aprobación" noteLabel="Nota de la aprobación"

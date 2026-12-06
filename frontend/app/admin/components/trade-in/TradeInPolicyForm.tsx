@@ -30,6 +30,7 @@ type Draft = {
   quote_conditions: string;
   optional_blockers: string[];
   extra_blockers: ExtraBlocker[];
+  value_rounding_step: string;
 };
 
 function draftOf(policy: TradeInPolicy): Draft {
@@ -42,6 +43,7 @@ function draftOf(policy: TradeInPolicy): Draft {
     quote_conditions: policy.quote_conditions,
     optional_blockers: [...policy.optional_blockers],
     extra_blockers: policy.extra_blockers.map((b) => ({ ...b })),
+    value_rounding_step: policy.value_rounding_step ?? "",
   };
 }
 
@@ -61,8 +63,9 @@ export function bodyOf(draft: Draft): PolicyInput {
     quote_conditions: draft.quote_conditions.trim(),
     optional_blockers: draft.optional_blockers,
     extra_blockers: draft.extra_blockers
-      .map((b) => ({ code: b.code.trim(), label: b.label.trim() }))
+      .map((b) => ({ code: b.code.trim(), label: b.label.trim(), ...((b.action ?? "").trim() ? { action: (b.action ?? "").trim() } : {}) }))
       .filter((b) => b.code || b.label),
+    value_rounding_step: draft.value_rounding_step.trim() || null,
   };
 }
 
@@ -160,6 +163,13 @@ export function TradeInPolicyForm() {
                 onChange={(e) => set({ identity_check_validity_hours: e.target.value })}
                 aria-invalid={invalid("identity_check_validity_hours")} className={fieldClass} />
             </div>
+            <div>
+              <label htmlFor={`${id}-rounding`} className={labelClass}>Redondeo del valor ofrecido (múltiplo de)</label>
+              <input id={`${id}-rounding`} inputMode="decimal" value={draft.value_rounding_step} placeholder="Sin redondeo"
+                onChange={(e) => set({ value_rounding_step: e.target.value })}
+                aria-invalid={invalid("value_rounding_step")} aria-describedby={`${id}-rounding-hint`} className={fieldClass} />
+              <p id={`${id}-rounding-hint`} className="mt-1 text-[11px] text-muted">Siempre hacia abajo; nunca cambia un valor ajustado a mano.</p>
+            </div>
             <label className="flex min-h-11 items-center gap-2 text-sm text-foreground sm:col-span-2">
               <input type="checkbox" checked={draft.require_identified_customer}
                 onChange={(e) => set({ require_identified_customer: e.target.checked })} />
@@ -168,7 +178,7 @@ export function TradeInPolicyForm() {
           </div>
 
           <fieldset aria-invalid={invalid("optional_blockers")} className="space-y-2">
-            <legend className="text-xs font-semibold text-muted">Bloqueos que se verifican (un bloqueo deja el equipo NO ELEGIBLE, nunca es un descuento)</legend>
+            <legend className="text-xs font-semibold text-muted">Bloqueos que se verifican (un bloqueo deja el equipo NO APTO PARA RECEPCIÓN, nunca es un descuento)</legend>
             <ul className="grid gap-2 sm:grid-cols-2">
               {policy.blockers.map((b) => {
                 const applies = b.mandatory || !draft.optional_blockers.includes(b.code);
@@ -200,6 +210,11 @@ export function TradeInPolicyForm() {
                 <div>
                   <label htmlFor={`${id}-extra-label-${at}`} className={labelClass}>Texto del bloqueo {at + 1}</label>
                   <input id={`${id}-extra-label-${at}`} value={b.label} maxLength={120} onChange={(e) => setExtra(at, { label: e.target.value })}
+                    className={fieldClass} />
+                </div>
+                <div className="sm:col-span-3 sm:row-start-2">
+                  <label htmlFor={`${id}-extra-action-${at}`} className={labelClass}>Qué hacer si bloquea {at + 1} (opcional)</label>
+                  <input id={`${id}-extra-action-${at}`} value={b.action ?? ""} maxLength={300} onChange={(e) => setExtra(at, { action: e.target.value })}
                     className={fieldClass} />
                 </div>
                 <button type="button" className={internalButtonClass}

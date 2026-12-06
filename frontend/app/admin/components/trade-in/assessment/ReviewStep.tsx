@@ -19,15 +19,19 @@ import {
   type Assessment,
   type DeviceCheck,
   type Quote,
+  type Question,
 } from "../../../lib/trade-in-assessment-api";
 import { formatMoney } from "../../../lib/trade-in-api";
 import { internalButtonClass, internalPrimaryButtonClass } from "../../internal-ui";
 import { DecisionForm } from "../trade-in-ui";
 import { QuoteActions } from "../quotes/QuoteActions";
 import { EligibilityBadge, ExplainedNotice, Fact, QuoteStatusBadge } from "./assessment-ui";
+import { CalculationSummary } from "./SummaryStep";
 
-export function ReviewStep({ assessment, check, onCheck, quote, onAssessment, onQuote, onGoTo, onExit }: {
+export function ReviewStep({ assessment, check, onCheck, quote, onAssessment, onQuote, onGoTo, onExit, questions = [] }: {
   onExit: () => void;
+  /** To name each line of the breakdown by its question. */
+  questions?: Question[];
   assessment: Assessment;
   check: DeviceCheck | null;
   onCheck: (check: DeviceCheck) => void;
@@ -77,6 +81,12 @@ export function ReviewStep({ assessment, check, onCheck, quote, onAssessment, on
         ) : null}
         {assessment.approved_by ? <Fact term="Aprobada por">{assessment.approved_by}</Fact> : null}
       </dl>
+      {assessment.calculation ? (
+        <details className="rounded-lg border border-bd-border bg-background p-4">
+          <summary className="min-h-11 cursor-pointer text-sm font-semibold text-foreground">Desglose del valor</summary>
+          <div className="mt-3"><CalculationSummary assessment={assessment} questions={questions} /></div>
+        </details>
+      ) : null}
 
       {quote ? (
         <section aria-labelledby="tradein-quote" className="space-y-3 rounded-xl border border-bd-border bg-background p-4">

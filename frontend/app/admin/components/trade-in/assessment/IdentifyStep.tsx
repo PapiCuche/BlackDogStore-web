@@ -197,7 +197,7 @@ export function IdentifyStep({
           {badCheckDigit ? (
             <label className="flex items-start gap-2 rounded-lg border border-warning-border bg-warning-surface px-3 py-2 text-sm">
               <input type="checkbox" className="mt-1" checked={confirmedInvalid} onChange={(event) => setConfirmedInvalid(event.target.checked)} />
-              <span>Lo revisé: el equipo muestra este IMEI. Se registra tal cual y el equipo queda NO ELEGIBLE.</span>
+              <span>Lo revisé: el equipo muestra este IMEI. Se registra tal cual y el equipo queda NO APTO PARA RECEPCIÓN.</span>
             </label>
           ) : null}
         </section>

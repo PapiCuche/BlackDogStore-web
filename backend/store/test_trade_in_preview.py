@@ -243,7 +243,8 @@ class BlockedPreviewTest(PreviewBase):
                 self.assertIsNone(seen['calculation']['totals']['computed_value'])
                 self.assertIsNone(seen['calculation']['totals']['offered_value'])
                 self.assertIn({'source': 'security', 'code': 'activation_lock',
-                               'label': eligibility.BLOCKERS['activation_lock']}, seen['blocking'])
+                               'label': eligibility.BLOCKERS['activation_lock'],
+                               'action': eligibility.BLOCKER_ACTIONS['activation_lock']}, seen['blocking'])
 
     def test_a_blocking_rule_is_no_apta_with_no_value(self):
         self.install(groups={}, factors={}, rule_rows=[
@@ -253,7 +254,8 @@ class BlockedPreviewTest(PreviewBase):
         seen = self.preview(created['id'], {'answers': {'pantalla': 'not_working'}})
         self.assertEqual((seen['eligibility'], seen['computed_value'], seen['unanswered']),
                          ('not_eligible', None, ['bateria']))
-        self.assertIn({'source': 'rule', 'code': 'pantalla', 'label': 'Pantalla'}, seen['blocking'])
+        self.assertIn({'source': 'rule', 'code': 'pantalla', 'label': 'Pantalla',
+                       'action': eligibility.RULE_BLOCK_ACTION}, seen['blocking'])
 
     def test_what_is_still_unverified_is_said_apart(self):
         created = self.opened(check=self.clear_check(clean=False))

@@ -26,7 +26,7 @@ quotes, phase 5a). Nothing here writes stock, a payable, a payment or a fiscal d
 from __future__ import annotations
 
 import hashlib
-from decimal import Decimal
+from decimal import ROUND_FLOOR, Decimal
 
 from django.db import IntegrityError, connection, transaction
 from django.utils import timezone
@@ -469,7 +469,17 @@ def compute(*, actor, company, assessment, check, data, today, answers=None, par
         overall = PENDING_VERIFICATION
     else:
         overall = result['eligibility']
-    offered, reason, raised = _offer(data, overall, computed, tariff_version.max_reception_value, check)
+    # The company's rounding step (D1, V5): the DEFAULT offer is rounded DOWN to it — never up. A step larger than the
+    # value would round it to nothing: then the computed value stays the default (review of #511).
+    step = tariff.policy_of(company).value_rounding_step
+    offered_default = computed
+    if step and computed is not None:
+        rounded = ((computed / step).to_integral_value(rounding=ROUND_FLOOR) * step).quantize(Decimal('0.01'))
+        if rounded > 0:
+            offered_default = rounded
+    # A person's offer is measured against that DEFAULT (ADR §4.2 step 13): any other value needs a reason, and one
+    # above it needs an approver — typing the unrounded value is an adjustment like any other.
+    offered, reason, raised = _offer(data, overall, offered_default, tariff_version.max_reception_value, check)
     needs_approval = overall != NOT_ELIGIBLE and (result['needs_approval'] or raised)
     if needs_approval and overall not in (NOT_ELIGIBLE, PENDING_VERIFICATION):
         overall = REQUIRES_APPROVAL
@@ -479,7 +489,9 @@ def compute(*, actor, company, assessment, check, data, today, answers=None, par
     difference = None if price is None or offered is None else max(Decimal('0.00'), price - offered)
     # The snapshot says the FINAL word: the values and the verdict after security and the person's adjustment.
     totals = {**result['totals'], 'computed_value': None if computed is None else str(computed),
-              'offered_value': None if offered is None else str(offered)}
+              'offered_value': None if offered is None else str(offered),
+              'rounding_step': None if not step else str(step),
+              'offered_default': None if computed is None or offered_default is None else str(offered_default)}
     calculation = {
         **result,
         'totals': totals,
@@ -571,30 +583,41 @@ def _tentative_answers(company, assessment, raw) -> dict:
     return given
 
 
-def _reasons(done, check) -> tuple[list[dict], list[dict]]:
-    """(blocking, pending): why the device is NOT ELIGIBLE, and what is still to verify, each named."""
-    calculation = done['calculation']
-    security = calculation['security']
+def reasons_of(calculation: dict, check, factor_labels: dict | None = None) -> tuple[list[dict], list[dict]]:
+    """
+    (blocking, pending) of a calculation: why the device is NO APTO PARA RECEPCIÓN — each cause named, with what can
+    be done about it (`trade_in_eligibility.BLOCKER_ACTIONS`, the company's own text, or the rule's) — and what is
+    still to verify. `factor_labels` names the company's questions; without it they are read once.
+    """
+    security = calculation.get('security') or {}
     labels = {**eligibility.BLOCKERS, **eligibility.due_blockers(check)}
     slot_labels = dict(TradeInIdentityRecord.SLOT_CHOICES)
-    factor_labels = done['factor_labels']
+    status_rules = calculation.get('status_rules') or []
+    if factor_labels is None:
+        from .models import TradeInFactor
 
-    def by_rule(effect):
+        codes = {row['factor'] for row in status_rules}
+        factor_labels = dict(TradeInFactor.objects.filter(company_id=check.company_id, code__in=codes)
+                             .values_list('code', 'label')) if codes else {}
+    needs_policy = set(security.get('blocked') or []) - set(eligibility.BLOCKER_ACTIONS)
+    policy = tariff.policy_of(check.company) if needs_policy else None
+
+    def by_rule(effect, action):
         seen, out = set(), []
-        for row in calculation.get('status_rules') or []:
+        for row in status_rules:
             if row['effect'] == effect and row['factor'] not in seen:
                 seen.add(row['factor'])
-                out.append({'source': 'rule', 'code': row['factor'],
-                            'label': factor_labels.get(row['factor'], row['factor'])})
+                item = {'source': 'rule', 'code': row['factor'], 'label': factor_labels.get(row['factor'], row['factor'])}
+                out.append({**item, 'action': action} if action else item)
         return out
 
-    blocking = [{'source': 'security', 'code': code, 'label': labels.get(code, code)}
-                for code in security['blocked']] + by_rule('not_eligible')
+    blocking = (eligibility.blocking_reasons(security.get('blocked') or [], labels, policy)
+                + by_rule('not_eligible', eligibility.RULE_BLOCK_ACTION))
     pending = ([{'source': 'security', 'code': code, 'label': labels.get(code, code)}
-                for code in security['unverified']]
+                for code in security.get('unverified') or []]
                + [{'source': 'identifier', 'code': slot, 'label': slot_labels.get(slot, slot)}
-                  for slot in security['unchecked_identifiers']]
-               + by_rule('pending_verification'))
+                  for slot in security.get('unchecked_identifiers') or []]
+               + by_rule('pending_verification', ''))
     return blocking, pending
 
 
@@ -622,7 +645,7 @@ def preview(*, actor, company, assessment, data=None) -> dict:
     unsaved = given != stored
     done = compute(actor=actor, company=company, assessment=assessment, check=check, data=data,
                    today=tariff.company_today(company), answers=given, partial=True)
-    blocking, pending = _reasons(done, check)
+    blocking, pending = reasons_of(done['calculation'], check, done['factor_labels'])
     complete = not done['unanswered'] and not done['customer_missing']
     provisional = not complete or unsaved
 
@@ -648,28 +671,31 @@ def _refuse_identifiers(text, field, check) -> None:
                                    last4s=(check.imei_last4, check.imei2_last4))
 
 
-def _offer(data, overall, computed, maximum, check) -> tuple[Decimal | None, str, bool]:
-    """(offered, reason, raised): the computed value unless a person adjusts it, with a reason."""
+def _offer(data, overall, default, maximum, check) -> tuple[Decimal | None, str, bool]:
+    """
+    (offered, reason, raised): the DEFAULT offer (the computed value, rounded down by the company's step) unless a
+    person adjusts it — with a reason whenever it differs from the default, and `raised` when it is above it.
+    """
     raw = data.get('offered_value')
     reason = ' '.join(str(data.get('adjustment_reason') or '').split())
     if len(reason) > 300:
         raise TariffError('El motivo admite hasta 300 caracteres.', field='adjustment_reason')
     _refuse_identifiers(reason, 'adjustment_reason', check)
     if raw in (None, ''):
-        return computed, '', False
-    if overall == NOT_ELIGIBLE or computed is None:
-        raise TariffError('Un equipo no elegible no tiene valor que ajustar.', code='not_eligible',
+        return default, '', False
+    if overall == NOT_ELIGIBLE or default is None:
+        raise TariffError('Un equipo no apto para recepción no tiene valor que ajustar.', code='not_eligible',
                           field='offered_value')
     offered = tariff.parse_money(raw, 'el valor ofrecido', required=True)
-    if offered == computed:
-        return computed, '', False
+    if offered == default:
+        return default, '', False
     if not reason:
         raise TariffError('Indica por qué se ajusta el valor calculado.', code='reason_required',
                           field='adjustment_reason')
     if offered > maximum:
         raise TariffError('El valor ofrecido no puede superar el máximo autorizado del tarifario.',
                           code='above_maximum', field='offered_value', extra={'maximum': str(maximum)})
-    return offered, reason, offered > computed
+    return offered, reason, offered > default
 
 
 def approve(*, actor, company, assessment, note='', request=None) -> TradeInAssessment:

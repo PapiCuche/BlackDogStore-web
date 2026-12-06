@@ -8,7 +8,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
  *  * drafts: leaving a step saves its answers through the existing endpoint; going back loses nothing; nothing is
  *    saved twice;
  *  * live value: the preview is asked once per pause (~400 ms), with the answers not saved yet, and only the server's
- *    numbers are shown; «Provisional» and «Sin guardar» when the server says so; NO APTA shows its reasons and no
+ *    numbers are shown; «Provisional» and «Sin guardar» when the server says so; NO APTO PARA RECEPCIÓN shows its reasons, what can be done, and no
  *    amount;
  *  * permissions: without the server's `edit`, nothing is offered to change and no preview is asked.
  */
@@ -278,21 +278,22 @@ describe('valor en vivo', () => {
       'POST trade-in/assessments/11/preview/': () => reply(200, preview({ provisional: false, complete: true, unanswered: [] })),
     });
     const panel = await screen.findByRole('complementary', { name: 'Valor del equipo' });
-    await within(panel).findByText('S/ 900.00');
+    expect(await within(panel).findByTestId('impact-value')).toHaveTextContent('S/ 900.00');
     expect(within(panel).queryByText('Provisional')).not.toBeInTheDocument();
   });
 
-  it('NO APTA muestra sus motivos y ningún importe', async () => {
+  it('NO APTO PARA RECEPCIÓN muestra cada motivo con lo que se puede hacer, y ningún importe', async () => {
     await openResumed({
       'POST trade-in/assessments/11/preview/': () => reply(200, preview({
-        eligibility: 'not_eligible', eligibility_label: 'NO ELEGIBLE', computed_value: null, offered_value: null,
-        blocking: [{ source: 'security', code: 'activation_lock', label: 'Bloqueo de activación' },
-          { source: 'rule', code: 'pantalla', label: 'Pantalla' }],
+        eligibility: 'not_eligible', eligibility_label: 'NO APTO PARA RECEPCIÓN', computed_value: null, offered_value: null,
+        blocking: [{ source: 'security', code: 'activation_lock', label: 'Bloqueo de activación', action: 'El cliente debe cerrar sesión y volver a comprobar.' },
+          { source: 'rule', code: 'pantalla', label: 'Pantalla', action: 'Una regla de la empresa lo deja fuera.' }],
         calculation: { ...preview().calculation, totals: { base: '1000.00', maximum: '1200.00', deductions: '0.00', computed_value: null, offered_value: null } },
       })),
     });
     const panel = await screen.findByRole('complementary', { name: 'Valor del equipo' });
-    expect(await within(panel).findByText('NO APTA')).toBeInTheDocument();
+    expect(await within(panel).findByText('NO APTO PARA RECEPCIÓN')).toBeInTheDocument();
+    expect(within(panel).getByText('El cliente debe cerrar sesión y volver a comprobar.')).toBeInTheDocument();
     expect(within(panel).getByRole('list', { name: 'Motivos' })).toHaveTextContent('Bloqueo de activación');
     expect(within(panel).getByRole('list', { name: 'Motivos' })).toHaveTextContent('Pantalla');
     expect(panel.textContent).not.toMatch(/S\/|0\.00/);

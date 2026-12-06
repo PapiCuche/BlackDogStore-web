@@ -6,15 +6,15 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
  *
  * Lo que se fija, paso por paso:
  *  1. Identificación: el IMEI se valida y se enmascara al salir del campo; un dígito verificador que no cuadra se
- *     confirma (es el hallazgo, NO ELEGIBLE), «sin IMEI» pide la serie; el selector sólo con `use_catalog`;
+ *     confirma (es el hallazgo, NO APTO PARA RECEPCIÓN), «sin IMEI» pide la serie; el selector sólo con `use_catalog`;
  *     `tariff_ambiguous` lista las candidatas y `tariff_missing` dice a quién pedir el precio; al registrar, lo escrito
  *     se olvida.
- *  2. Seguridad: los bloqueos uno por uno; los del sistema no se responden; un bloqueo termina en NO ELEGIBLE sin
+ *  2. Seguridad: los bloqueos uno por uno; los del sistema no se responden; un bloqueo termina en NO APTO PARA RECEPCIÓN sin
  *     importes; la verificación abre la fuente en pestaña nueva (noopener, noreferrer) y registra resultado, fecha y
  *     hora; IMEI 2 si existe; la declaración sólo para una serie sin fuente.
  *  3. Checklist: agrupado; una pregunta sin responder no se calcula.
  *  4. Resumen: aplicadas, suprimidas («no se cuenta dos veces»), topes, ajuste con motivo, diferencia que no es un
- *     descuento; NO ELEGIBLE sin importes.
+ *     descuento; NO APTO PARA RECEPCIÓN sin importes.
  *  5. Revisión y cotizaciones: cada botón sale de `actions`; los códigos de error se explican; la impresión usa
  *     `Idempotency-Key` (la misma al reintentar, otra al reimprimir); el enlace público de una revisión emitida.
  */
@@ -441,14 +441,19 @@ describe('2 · Procedencia y seguridad', () => {
     expect(await screen.findByText('Bloqueo 2 de 2')).toBeInTheDocument();
   });
 
-  it('un bloqueo termina el flujo en NO ELEGIBLE, sin importes ni checklist', async () => {
+  it('un bloqueo termina el flujo en NO APTO PARA RECEPCIÓN, sin importes ni checklist', async () => {
     route({ 'GET trade-in/verification-sources/': () => reply(200, SOURCES) });
     let onContinue: jest.Mock = jest.fn();
-    await act(async () => { ({ onContinue } = renderSecurity(check({ eligibility: 'not_eligible', label: 'NO ELEGIBLE', blocked: ['activation_lock'],
-      blockers: BLOCKERS.map((b) => b.code === 'activation_lock' ? { ...b, state: 'blocked', source: 'answer' } : b) }))); });
+    await act(async () => { ({ onContinue } = renderSecurity(check({ eligibility: 'not_eligible', label: 'NO APTO PARA RECEPCIÓN', blocked: ['activation_lock'],
+      blockers: BLOCKERS.map((b) => b.code === 'activation_lock' ? { ...b, state: 'blocked', source: 'answer' } : b),
+      blocking: [{ source: 'security', code: 'activation_lock', label: 'Bloqueo de activación',
+        action: 'El cliente debe cerrar sesión en la cuenta del fabricante; después, volver a comprobar.' }] }))); });
     const panel = screen.getByRole('alert');
-    expect(within(panel).getByText('NO ELEGIBLE')).toBeInTheDocument();
-    expect(within(panel).getByText(/Bloqueo de activación/)).toBeInTheDocument();
+    expect(within(panel).getByText('NO APTO PARA RECEPCIÓN')).toBeInTheDocument();
+    expect(within(panel).getByText(/Bloqueado por: Bloqueo de activación/)).toBeInTheDocument();
+    // Each cause with what can be done about it, in the server's words.
+    expect(within(panel).getByRole('list', { name: 'Qué se puede hacer' }))
+      .toHaveTextContent('Bloqueo de activación — El cliente debe cerrar sesión en la cuenta del fabricante; después, volver a comprobar.');
     expect(screen.queryByText(/S\//)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Continuar' })).not.toBeInTheDocument();
     expect(onContinue).not.toHaveBeenCalled();
@@ -650,10 +655,10 @@ describe('4 · Resumen del cálculo', () => {
     expect(screen.getByText('El máximo autorizado para este equipo es S/ 1200.00.')).toBeInTheDocument();
   });
 
-  it('NO ELEGIBLE no muestra importes ni ajuste', async () => {
-    renderSummary(assessment({ ...CALCULATED, eligibility: 'not_eligible', eligibility_label: 'NO ELEGIBLE', computed_value: null, offered_value: null,
+  it('NO APTO PARA RECEPCIÓN no muestra importes ni ajuste', async () => {
+    renderSummary(assessment({ ...CALCULATED, eligibility: 'not_eligible', eligibility_label: 'NO APTO PARA RECEPCIÓN', computed_value: null, offered_value: null,
       calculation: { ...CALCULATION, security: { eligibility: 'not_eligible', blocked: ['activation_lock'], unverified: [], unchecked_identifiers: [] } } }));
-    expect(await screen.findByText(/NO ELEGIBLE por: Bloqueo de activación/)).toBeInTheDocument();
+    expect(await screen.findByText(/NO APTO PARA RECEPCIÓN por: Bloqueo de activación/)).toBeInTheDocument();
     expect(screen.queryByText(/S\//)).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Valor ofrecido')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Continuar a la revisión' })).not.toBeInTheDocument();
