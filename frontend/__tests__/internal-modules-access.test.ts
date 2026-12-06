@@ -218,10 +218,30 @@ describe('el catálogo de módulos', () => {
     expect(devices.description).not.toMatch(/Fase 5/);
     expect(byId('service.delivery')!.description).not.toMatch(/No registra cobro/);
     expect(byId('service.delivery')!.description).toMatch(/cobro/);
-    for (const id of ['purchases.payables', 'sales.invoicing']) {
-      expect(byId(id)?.status).toBe('partial');
-      expect(byId(id)?.href).toBeUndefined();
-    }
+    expect(byId('purchases.payables')?.status).toBe('partial');
+    expect(byId('purchases.payables')?.href).toBeUndefined();
+    // FISCAL-ANNUL-01 · PR-3: Facturación electrónica tiene ya su pantalla, «Anulaciones y ajustes SUNAT». Sigue
+    // parcial: el Resumen Diario todavía no tiene pantalla, y por eso sigue en la hoja de ruta.
+    expect(byId('sales.invoicing')?.status).toBe('partial');
+    expect(byId('sales.invoicing')?.href).toBe('/admin/sales/fiscal-adjustments');
+  });
+
+  it('Anulaciones y ajustes SUNAT: una sola entrada, en Ventas › Facturación, sólo con sales.fiscal.view', () => {
+    const invoicing = byId('sales.invoicing')!;
+    expect(invoicing.requiredCapabilities).toEqual(['sales.fiscal.view']);
+    expect(invoicing.legacyRoles ?? []).toEqual([]);
+    expect(isNavigable(invoicing, member(['sales.fiscal.view']))).toBe(true);
+    expect(isNavigable(invoicing, member(['sales.orders.view', 'sales.fiscal.issue', 'sales.fiscal.annul']))).toBe(false);
+    // Sin empresa resuelta, ningún rol antiguo la abre.
+    expect(isNavigable(invoicing, { capabilities: [], legacyRole: 'admin', isPlatformAdmin: false, hasCompanyContext: false }))
+      .toBe(false);
+
+    const sales = sidebarSections(member(['sales.fiscal.view'])).find((s) => s.id === 'sales')!;
+    expect(sales.items.map((i) => [i.label, i.href])).toEqual([['Facturación', '/admin/sales/fiscal-adjustments']]);
+    const all = sidebarSections({ capabilities: [], legacyRole: null, isPlatformAdmin: true, hasCompanyContext: true });
+    const links = all.flatMap((s) => s.items.flatMap((i) => [i.href, ...i.children.map((c) => c.href)]));
+    expect(links.filter((href) => href === '/admin/sales/fiscal-adjustments')).toHaveLength(1);
+    expect(INTERNAL_MODULES.filter((m) => m.href === '/admin/sales/fiscal-adjustments')).toHaveLength(1);
   });
 
   it('cada enlace del catálogo lleva a una página que existe', () => {

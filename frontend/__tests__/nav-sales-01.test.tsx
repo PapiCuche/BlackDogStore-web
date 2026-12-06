@@ -3,7 +3,8 @@
  *
  *   VENTAS     Resumen comercial · Caja (Punto de venta, Venta rápida de equipo) · Pedidos y bajo pedido (Pedidos,
  *              Bajo pedido, Cancelaciones) · Cotizaciones · Parte de pago (Tarifario, Reglas, Configuración) ·
- *              Documentos (Notas de venta, Ventas sin comprobante) · Promociones · Comisiones
+ *              Documentos (Notas de venta, Ventas sin comprobante) · Facturación (Anulaciones y ajustes SUNAT)
+ *              · Promociones · Comisiones
  *   COMPRAS    Proveedores (Directorio, Lista semanal, Ofertas, Disponibilidad) · Finanzas
  *   CATÁLOGO   Productos (Proveedores salió de aquí: ninguna entrada se repite; ver nav-owner-target.test.tsx)
  *
@@ -65,7 +66,8 @@ const CONTEXTS: Record<string, ModuleAccessContext> = {
 describe('Ventas por destinos', () => {
   it('un administrador con todo ve los destinos de Ventas en el orden de la tarea', () => {
     expect(section(FULL, 'sales')?.items.map((i) => i.label)).toEqual([
-      'Resumen comercial', 'Caja', 'Pedidos y bajo pedido', 'Cotizaciones', 'Parte de pago', 'Documentos', 'Promociones',
+      'Resumen comercial', 'Caja', 'Pedidos y bajo pedido', 'Cotizaciones', 'Parte de pago', 'Documentos', 'Facturación',
+      'Promociones',
       'Comisiones',
     ]);
   });
@@ -155,7 +157,8 @@ describe('Parte de pago (TRADE-IN VALUATION PRO · fase 6): una entrada con cual
 describe('Cotizaciones: con su pantalla (SALES-QUOTE-01), entra sola', () => {
   it('entra entre Pedidos y Documentos, y sólo para quien tiene su permiso', () => {
     expect(section(master, 'sales')?.items.map((i) => i.label)).toEqual([
-      'Resumen comercial', 'Caja', 'Pedidos y bajo pedido', 'Cotizaciones', 'Parte de pago', 'Documentos', 'Promociones',
+      'Resumen comercial', 'Caja', 'Pedidos y bajo pedido', 'Cotizaciones', 'Parte de pago', 'Documentos', 'Facturación',
+      'Promociones',
       'Comisiones',
     ]);
     expect(item(member(['sales.quotes.view']), 'sales', 'Cotizaciones')?.href).toBe('/admin/sales/quotes');

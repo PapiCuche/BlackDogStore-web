@@ -222,9 +222,11 @@ class _CompanyPass:
                 .defer('cdr_raw', 'cdr_zip').order_by('reference_date', 'pk'))
 
     def _blocking_summaries(self):
-        for summary in self._summaries(status=FiscalSummaryStatus.SUBMISSION_UNKNOWN):
+        # A boleta's baja (condition 3) belongs to its annulment request: it never blocks the day's summaries.
+        for summary in self._summaries(status=FiscalSummaryStatus.SUBMISSION_UNKNOWN).exclude(lines__condition_code='3'):
             self._block(summary, 'uncertain', 'envío INCIERTO: conciliar antes, no se reenvía a ciegas')
-        for summary in self._summaries(status__in=_RESUMABLE, submitting_since__isnull=False, ticket=''):
+        for summary in self._summaries(status__in=_RESUMABLE, submitting_since__isnull=False,
+                                       ticket='').exclude(lines__condition_code='3'):
             if is_interrupted(summary):
                 self._block(summary, 'uncertain', 'envío interrumpido: incierto, conciliar, no se reenvía')
             elif is_in_progress(summary):

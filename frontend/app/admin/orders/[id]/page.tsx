@@ -459,6 +459,7 @@ function OrderDetailContent({ user, access }: { user: AuthUser; access: Internal
           isPaid={order.status === "paid"}
           receiptType={order.receipt_type ?? ""}
           canIssue={access.can('sales.fiscal.issue')}
+          canAnnul={access.can('sales.fiscal.annul')}
         />
 
         {/* NOTE-NOT-SUBSTITUTE: la boleta o factura emitida por SUNAT fuera del
