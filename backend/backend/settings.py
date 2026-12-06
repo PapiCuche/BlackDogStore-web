@@ -460,6 +460,8 @@ SERVICE_EVIDENCE_MAX_COMPRESSION_ATTEMPTS = env.int(
 )
 #: Contra la bomba de descompresión: un PNG de 20 KB puede declarar 30.000 px de
 #: lado y pedir varios GB al decodificarse. El límite de bytes no lo ve venir.
+#: Nunca más que el `Image.MAX_IMAGE_PIXELS` de Pillow (ver
+#: `evidence_images.max_pixels`).
 SERVICE_EVIDENCE_MAX_PIXELS = env.int(
     'SERVICE_EVIDENCE_MAX_PIXELS', default=60_000_000
 )
