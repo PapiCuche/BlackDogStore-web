@@ -14,7 +14,9 @@ never overlap):
      and leaves a send in progress from the panel (a fresh claim) alone: each blocks ONLY its own date;
   3. alerts for boletas past the 7-day deadline that were never informed — it does not send them;
   4. with `--sign-generated`, signs the paid boletas left GENERATED inside the deadline (the panel's «Firmar» service,
-     audited, WITHOUT queueing the store's automatic ticket print); without it, it only reports them;
+     audited, WITHOUT queueing the store's automatic ticket print), deciding under the order and document locks:
+     a cancelled or refunded sale, or one without a payment date, is reported and not signed; without the flag it
+     only reports them;
   5. for each date inside the deadline, oldest first: sends the summary already signed and never claimed (or proven
      not transmitted), then generates, signs and sends the eligible boletas (500-line split). Boletas that were in a
      REJECTED summary are not sent again by the machine: they need a person;
@@ -25,7 +27,7 @@ GO); without it that company is refused and nothing is written. Audits carry no 
 `via: fiscal_daily_summary_auto`, like the other scheduled jobs. Boletas are informed only by an accepted CDR — that
 is the services' rule, not this command's.
 
-Exit code (the worst of the run): 1 refused (missing ACK, configuration, not transmitted), 4 uncertain, 5 boletas past
+Exit code (the worst of the run): 4 uncertain, 1 refused (missing ACK, configuration, not transmitted), 5 boletas past
 the deadline, 2 rejected, 75 busy (another run holds the lock), 3 still pending at SUNAT, 0 all accepted or nothing to
 do. The last line is always `SUMMARY_AUTO_DONE rc=… companies=… summaries=… accepted=… pending=… uncertain=…
 rejected=… overdue=… signed=…`. Never prints XML, credentials or a customer's document number.
@@ -39,10 +41,11 @@ import time
 from datetime import datetime, timedelta
 
 from django.core.management.base import BaseCommand, CommandError
+from django.db import transaction
 
 from store import fiscal_config
 from store.fiscal_preflight import RECEIPT_DEADLINE_DAYS, SUMMARY_REACHED_SUNAT
-from store.fiscal_services import FiscalError, sign_fiscal_document
+from store.fiscal_services import FiscalError, _locked_paid_order, sign_fiscal_document
 from store.fiscal_summary_services import (
     FiscalSummaryInProgress, FiscalSummaryInterrupted, FiscalSummaryRunBusy, _issuer_ruc,
     generate_and_sign_daily_summaries, poll_daily_summary, select_eligible_boletas, submit_daily_summary,
@@ -53,7 +56,7 @@ from store.management.commands.fiscal_daily_summary import (
 )
 from store.models import (
     AdminAuditLog, Company, FiscalDailySummary, FiscalDailySummaryDocument, FiscalDocument, FiscalDocumentStatus,
-    FiscalDocumentType, FiscalEnvironment, FiscalSummaryStatus,
+    FiscalDocumentType, FiscalEnvironment, FiscalSummaryStatus, Order,
 )
 
 logger = logging.getLogger(__name__)
@@ -62,8 +65,9 @@ ACK_VARIABLE = 'FISCAL_SUMMARY_AUTO_ACK'
 VIA = 'fiscal_daily_summary_auto'
 
 RC_DONE, RC_REFUSED, RC_REJECTED, RC_PENDING, RC_UNCERTAIN, RC_OVERDUE, RC_BUSY = 0, 1, 2, 3, 4, 5, 75
-#: Worst first: the exit code of the run is the first of these that happened.
-_SEVERITY = (RC_REFUSED, RC_UNCERTAIN, RC_OVERDUE, RC_REJECTED, RC_BUSY, RC_PENDING)
+#: Worst first: the exit code of the run is the first of these that happened. Uncertain leads: something may be at
+#: SUNAT that we do not know about, and that is the story the exit code has to tell, even if a refusal also happened.
+_SEVERITY = (RC_UNCERTAIN, RC_REFUSED, RC_OVERDUE, RC_REJECTED, RC_BUSY, RC_PENDING)
 _CATEGORY_RC = {'pending': RC_PENDING, 'uncertain': RC_UNCERTAIN, 'rejected': RC_REJECTED}
 #: Overdue boletas listed by id (never more: the count says the rest).
 _LISTED = 20
@@ -256,8 +260,9 @@ class _CompanyPass:
                 company=self.company, environment=self.environment, document_type=FiscalDocumentType.RECEIPT,
                 status__in=_UNSIGNED, issued_at__date__gte=self.first_day, issued_at__date__lte=self.today)
             .select_related('order').defer('cdr_raw', 'cdr_zip').order_by('issued_at', 'pk'))
+        # A first cut only; the decision is taken again under the order and document locks (`_sign_one`).
         to_sign = [document for document in unsigned if self.sign_generated
-                   and document.status == FiscalDocumentStatus.GENERATED and document.order.paid]
+                   and document.status == FiscalDocumentStatus.GENERATED]
         left = [document for document in unsigned if document not in to_sign]
         if left:
             self.cmd._say(f'ATENCIÓN resumen diario: {len(left)} boleta(s) SIN FIRMAR quedan fuera: '
@@ -271,10 +276,7 @@ class _CompanyPass:
             return
         for document in to_sign:
             try:
-                signed = sign_fiscal_document(document, key_pem=credentials['key_pem'],
-                                              cert_pem=credentials['cert_pem'],
-                                              credentials_environment=credentials.get('environment'),
-                                              queue_print=False)  # no ticket out of a store printer at night
+                signed = self._sign_one(document, credentials)
             except (fiscal_config.FiscalConfigError, FiscalError) as exc:
                 self.cmd._refuse(f'{document.document_id}: no se pudo firmar ({exc}).')
                 continue
@@ -282,12 +284,47 @@ class _CompanyPass:
                 logger.error('La firma automática de %s falló (%s).', document.pk, type(exc).__name__)
                 self.cmd._refuse(f'{document.document_id}: no se pudo firmar ({type(exc).__name__}).')
                 continue
+            if signed:
+                self.cmd.counts['signed'] += 1
+                self.cmd._say(f'Firmada {document.document_id} (generada sin firmar).')
+
+    def _sign_one(self, document, credentials) -> bool:
+        """
+        Sign ONE forgotten boleta, deciding under the same locks the panel's emission takes: the order row
+        (`_locked_paid_order`, the guard of `get_or_create_fiscal_document`: a cancelled or refunded sale keeps
+        `paid=True`, its status says the truth), then the document row, re-checked GENERATED. True if signed here.
+        """
+        with transaction.atomic():
+            try:
+                _locked_paid_order(document.order)
+            except FiscalError:
+                status = Order.objects.filter(pk=document.order_id).values_list('status', flat=True).first()
+                why = ('anulada antes de firmar: requiere revisión'
+                       if status in (Order.Status.CANCELLED, Order.Status.REFUNDED)
+                       else 'la venta no está pagada: requiere revisión')
+                self.cmd._say(f'ATENCIÓN resumen diario: {document.document_id}: {why}. No se firma ni se informa.',
+                              error=True)
+                return False
+            paid_at = Order.objects.filter(pk=document.order_id).values_list('paid_at', flat=True).first()
+            if paid_at is None:
+                # The XML's issue date comes from `paid_at`; without it, it would be tonight's date.
+                self.cmd._say(f'ATENCIÓN resumen diario: {document.document_id}: venta sin fecha de pago; no se firma '
+                              f'automáticamente (la fecha del comprobante sería la de la firma). Firmarla desde el '
+                              f'panel tras revisarla.', error=True)
+                return False
+            fresh = FiscalDocument.objects.select_for_update().select_related('order').get(pk=document.pk)
+            if fresh.status != FiscalDocumentStatus.GENERATED or fresh.signed_xml:
+                return False  # somebody (the panel) signed it meanwhile: theirs stands
+            signed = sign_fiscal_document(fresh, key_pem=credentials['key_pem'], cert_pem=credentials['cert_pem'],
+                                          credentials_environment=credentials.get('environment'),
+                                          queue_print=False)  # no ticket out of a store printer at night
+            if signed is not fresh:
+                return False  # the service kept another signer's XML (compare-and-set)
             AdminAuditLog.log(
                 actor=None, action='fiscal_document_signed', target_type='fiscal_document', target_id=signed.pk,
                 company=self.company,
                 metadata={'identifier': signed.document_id, 'xml_sha256': signed.signed_xml_sha256, 'via': VIA})
-            self.cmd.counts['signed'] += 1
-            self.cmd._say(f'Firmada {signed.document_id} (generada sin firmar).')
+            return True
 
     # -- one date --------------------------------------------------------------
 

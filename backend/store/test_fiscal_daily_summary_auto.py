@@ -31,6 +31,7 @@ import store.test_fiscal_daily_summary_command as manual
 import store.test_fiscal_prod02 as p02
 import store.test_ops_status as ops_tests
 from store.fiscal.provider import ProviderOutcome, SummaryOutcome, SummarySubmissionResult, TicketStatus
+from store.fiscal.testing import self_signed_pem
 from store.fiscal_services import get_or_create_fiscal_document
 from store.fiscal_summary_services import SUMMARY_RUN_LOCK_CLASS
 from store.models import (
@@ -54,6 +55,8 @@ class _Sunat:
         self.submit_calls += 1
         if self.send == 'unknown':
             return SummarySubmissionResult(outcome=SummaryOutcome.TRANSPORT_UNKNOWN, safe_message='ReadTimeout')
+        if self.send == 'error':
+            return SummarySubmissionResult(outcome=SummaryOutcome.TRANSPORT_ERROR, safe_message='connect')
         return SummarySubmissionResult(outcome=SummaryOutcome.TICKET, ticket=f'AUTO-{next(_TICKETS)}')
 
     def get_ticket_status(self, *, ticket):
@@ -199,6 +202,16 @@ class BlockedDatesTest(_Auto):
         uncertain.refresh_from_db()
         self.assertEqual(uncertain.status, FiscalSummaryStatus.SUBMISSION_UNKNOWN)  # never resent
         self.assertIn('uncertain=1', _done(output))
+
+    def test_uncertain_outranks_a_refusal_in_the_exit_code(self):
+        """Review of #505: something may be at SUNAT — that is the story rc tells, even next to a refusal."""
+        self.boleta(day=self.day)
+        self.apply(manual._SequenceProvider(submit=SummarySubmissionResult(
+            outcome=SummaryOutcome.TRANSPORT_UNKNOWN, safe_message='ReadTimeout'), answers=[manual._processing()]))
+        self.boleta(day=self.ago(3))
+        rc, output = self.auto(provider=_Sunat(send='error'))  # the other date is not transmitted: a refusal
+        self.assertIn('NO se transmitió', output)
+        self.assertEqual(rc, 4, output)
 
     def test_a_send_in_progress_from_the_panel_blocks_its_date_as_pending(self):
         from store.fiscal_summary_services import generate_and_sign_daily_summaries
@@ -358,6 +371,73 @@ class SignGeneratedTest(p02._Base):
         self.auto_printer()
         document = sign_fiscal_document(self.generated(), key_pem=p02.KEY, cert_pem=p02.CERT)
         self.assertTrue(PrintJob.objects.filter(fiscal_document=document).exists())
+
+    # -- review of #505 --------------------------------------------------------
+
+    def run_signing(self):
+        return _run_auto('--include-beta', '--company', self.company.slug, '--sign-generated', provider=_Sunat())
+
+    def test_a_cancelled_sale_is_not_signed_nor_informed(self):
+        for status in (Order.Status.CANCELLED, Order.Status.REFUNDED):
+            with self.subTest(status=status):
+                document = self.generated()
+                Order.objects.filter(pk=document.order_id).update(status=status)  # `paid` stays True
+                rc, output = self.run_signing()
+                self.assertEqual(rc, 0, output)
+                document.refresh_from_db()
+                self.assertEqual(document.status, FiscalDocumentStatus.GENERATED)
+                self.assertFalse(FiscalDailySummary.objects.filter(lines__document=document).exists())
+                self.assertIn(f'{document.document_id}: anulada antes de firmar: requiere revisión', output)
+                self.assertIn('signed=0', _done(output))
+                self.assertFalse(AdminAuditLog.objects.filter(action='fiscal_document_signed',
+                                                              target_id=str(document.pk)).exists())
+
+    def test_a_sale_without_payment_date_is_not_signed_by_the_machine(self):
+        document = self.generated()
+        Order.objects.filter(pk=document.order_id).update(paid_at=None)
+        rc, output = self.run_signing()
+        document.refresh_from_db()
+        self.assertEqual(document.status, FiscalDocumentStatus.GENERATED)
+        self.assertIn('sin fecha de pago', output)
+        self.assertIn('signed=0', _done(output))
+
+    def test_a_panel_signature_in_between_is_not_signed_again(self):
+        import store.management.commands.fiscal_daily_summary_auto as auto_module
+        from store.fiscal_services import sign_fiscal_document
+
+        document = self.generated()
+        original = auto_module._CompanyPass._signing_credentials
+        panel = {}
+
+        def credentials_then_the_panel_signs(pass_):
+            credentials = original(pass_)
+            panel['doc'] = sign_fiscal_document(FiscalDocument.objects.get(pk=document.pk),
+                                                key_pem=p02.KEY, cert_pem=p02.CERT)
+            return credentials
+
+        with mock.patch.object(auto_module._CompanyPass, '_signing_credentials', autospec=True,
+                               side_effect=credentials_then_the_panel_signs):
+            rc, output = self.run_signing()
+        self.assertEqual(rc, 0, output)
+        document.refresh_from_db()
+        self.assertEqual(document.signed_xml_sha256, panel['doc'].signed_xml_sha256)
+        self.assertIn('signed=0', _done(output))
+        self.assertFalse(AdminAuditLog.objects.filter(action='fiscal_document_signed',
+                                                      target_id=str(document.pk)).exists())
+
+    def test_two_signers_with_stale_copies_keep_the_first_signature(self):
+        """The service itself never overwrites a signature another signer stored meanwhile."""
+        from store.fiscal_services import sign_fiscal_document
+
+        document = self.generated()
+        first_copy = FiscalDocument.objects.get(pk=document.pk)
+        second_copy = FiscalDocument.objects.get(pk=document.pk)
+        first = sign_fiscal_document(first_copy, key_pem=p02.KEY, cert_pem=p02.CERT, queue_print=False)
+        other_key, other_cert = self_signed_pem(RUC)  # another signer: a signature that would differ
+        second = sign_fiscal_document(second_copy, key_pem=other_key, cert_pem=other_cert, queue_print=False)
+        document.refresh_from_db()
+        self.assertEqual(document.signed_xml_sha256, first.signed_xml_sha256)
+        self.assertEqual(second.signed_xml_sha256, first.signed_xml_sha256)
 
     def test_without_the_flag_it_is_only_reported(self):
         document = self.generated()

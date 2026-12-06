@@ -912,13 +912,21 @@ def sign_fiscal_document(document: FiscalDocument, *, key_pem: bytes,
     # sale: el rechazo llegaría igual, pero minutos después y como un número.
     schema.validate_invoice(xml)
 
-    document.signed_xml = xml.decode('utf-8')
-    document.signed_xml_sha256 = hashlib.sha256(xml).hexdigest()
-    document.digest_value = signing.digest_value(signed)
-    document.status = FiscalDocumentStatus.SIGNED
-    document.save(update_fields=[
-        'signed_xml', 'signed_xml_sha256', 'digest_value', 'status', 'updated_at',
-    ])
+    fields = {
+        'signed_xml': xml.decode('utf-8'),
+        'signed_xml_sha256': hashlib.sha256(xml).hexdigest(),
+        'digest_value': signing.digest_value(signed),
+        'status': FiscalDocumentStatus.SIGNED,
+    }
+    # Compare-and-set: the signature is stored only if nobody stored one meanwhile (the panel and the scheduled
+    # summary run may sign the same forgotten boleta at once). The first XML stored IS the document — its
+    # DigestValue may already be printed — so the second signer gets that one back, never overwrites it.
+    stored = FiscalDocument.objects.filter(pk=document.pk, signed_xml='').update(
+        **fields, updated_at=timezone.now())
+    if not stored:
+        return FiscalDocument.objects.get(pk=document.pk)
+    for name, value in fields.items():
+        setattr(document, name, value)
     if queue_print:
         _queue_ticket(document)
     return document
