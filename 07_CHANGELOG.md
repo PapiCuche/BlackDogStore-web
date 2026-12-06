@@ -52,6 +52,9 @@ RECEPCIÓN», siempre con la causa concreta y lo que se puede hacer.
   `unassessed_days`. Redondeo del valor ofrecido de la empresa (`value_rounding_step`, siempre hacia abajo, nunca un
   ajuste manual). El máximo por configuración (`max_reception_value`) sigue siendo tope duro.
 - Desglose: cada línea del cálculo dice su % del valor base; los totales, el redondeo.
+- Revisión de #511: un valor ofrecido se mide contra el valor por omisión YA redondeado (escribir el valor sin
+  redondear pide motivo y, si queda por encima, aprobación); un redondeo que dejaría 0 conserva el calculado. En el
+  cambio masivo, el paso de redondeo es en céntimos (0,01 a 10 000, dos decimales) y un resultado ≤ 0 es error de fila.
 - Pruebas: `test_trade_in_no_apto` (9), `test_trade_in_tariff_ops` (18), `test_trade_in_breakdown` (2); suites de
   parte de pago adaptadas a la etiqueta nueva.
 
