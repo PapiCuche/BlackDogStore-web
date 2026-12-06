@@ -10,13 +10,22 @@
 
 export const IMAGE_PENDING_LABEL = "Imagen pendiente";
 
-/** `compact`: a small box (a cart thumbnail) — the drawing only; the name stays for assistive technology. */
-export function ImagePending({ className = "", compact = false }: { className?: string; compact?: boolean }) {
+/**
+ * `compact`: a small box (a cart thumbnail) — the drawing only; the name stays for assistive technology.
+ * `decorative` (CATALOG-COVER-GAP): inside a link or card that already names the model (a catalogue card), the
+ * marker is hidden from assistive technology, like the photo it stands in for would be redundant there.
+ */
+export function ImagePending({
+  className = "",
+  compact = false,
+  decorative = false,
+}: { className?: string; compact?: boolean; decorative?: boolean }) {
   return (
     <div
       data-testid="image-pending"
-      role="img"
-      aria-label={`${IMAGE_PENDING_LABEL}: aún no hay foto de esta opción`}
+      {...(decorative
+        ? { "aria-hidden": true }
+        : { role: "img", "aria-label": `${IMAGE_PENDING_LABEL}: aún no hay foto de esta opción` })}
       title={compact ? IMAGE_PENDING_LABEL : undefined}
       className={`absolute inset-0 flex flex-col items-center justify-center text-center ${compact ? "gap-0 px-1" : "gap-3 px-6"} ${className}`}
     >
