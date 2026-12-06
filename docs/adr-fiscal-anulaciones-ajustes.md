@@ -390,17 +390,21 @@ El estado de la solicitud **se deriva** del estado de su artefacto con una tabla
 4. La NC se envía en un máximo de 3 días (O12). El comando periódico avisa a los 2 días.
 5. **La NC también se otorga al cliente** (O10): queda como paso comercial explícito (§7), no automático.
 
-### 6.3 Señales de otorgamiento (H3)
+### 6.3 Entrega al cliente (H3, decidido por el propietario el 2026-12-05; PR-4)
 
-`collect_facts` toma el comprobante como **«posiblemente otorgado»** si existe **cualquiera** de estas señales, y entonces niega A y B aunque haya atestación:
+**ENTREGADO** es evidencia fiable de que el papel fiscal se puso a disposición del cliente o se le entregó. Los eventos van separados, como acciones de `AdminAuditLog` con la empresa (`fiscal_delivery.py`), sin migración:
 
-- `granted_at` (`models.py:11108`);
-- una venta de mostrador: «una venta de mostrador se entrega al nacer» (`order_returns.py:6`);
-- una descarga del PDF o del ticket por personal con auditoría (`AdminAuditLog` del endpoint `pdf/`, si se registra; hay que verificarlo en PR-2);
-- un correo con el comprobante al cliente;
-- el pedido web con `ever_left` (`order_cancellation.py:205`).
+| Evento | Cuándo | ¿Otorga? |
+|---|---|---|
+| `fiscal_document_downloaded_internal` | Descarga del PDF A4 u 80 mm, del XML o del CDR por el personal o el contador. Una petición HEAD no registra nada. | No |
+| `fiscal_document_printed` | El agente confirma que el ticket ESC/POS salió de la impresora. | No |
+| `fiscal_document_delivered_to_customer` | La caja confirma «Entregado al cliente» (`POST admin/orders/{id}/fiscal-document/delivery/`, permiso `sales.pos.use`). | Sí (`pos_print`) |
+| `fiscal_document_sent_to_customer` | El PDF enviado al correo PROPIO del cliente y aceptado por el servicio de correo. La evidencia dice `smtp_accepted: true`, `effective_delivery: false`. | Sí (`email`) |
+| `fiscal_document_accessed_by_customer` | El cliente lo descarga desde su cuenta. Hoy no existe esa descarga: el evento queda listo. | Sí (`ecommerce_portal`) |
 
-El registro automático de la entrega (llamar a `record_grant` en el POS, en el correo y en el portal) es **PR-4**. Hasta entonces, la atestación más estas señales es la puerta. Una contradicción (una atestación con una señal de entrega) da D `grant_contradiction`.
+No son entrega: la copia interna de #499, un correo a otra dirección (su contador, un buzón o el personal de la empresa: `fiscal_document_sent_to_other_address`), ni lo que la caja marca como «No entregado» (`fiscal_document_not_delivered_reported`, que tampoco es la atestación firmada).
+
+**Atestación «no otorgado».** Sigue auditada y nunca tapa una evidencia: con cualquier evento de entrega, envío o acceso registrado se niega. Un evento posterior no la borra: queda registrado, la contradicción se marca para revisión (`fiscal_document_delivery_contradiction`) y la puerta de la baja se niega. La ausencia de eventos no prueba nada: la baja exige la atestación Y ninguna evidencia. La puerta se revisa al crear, antes de firmar y, bajo el bloqueo del comprobante, justo antes de transmitir.
 
 ### 6.4 B · RC con estado 3 (PR-5)
 
@@ -619,7 +623,7 @@ Cada PR es una sola responsabilidad (AGENTS.md §5). Los de `backend/**` van agr
 
 - **Q1. Plazo de la RA hasta el 31-12-2026 (V1).** ¿Se confirma contar desde la **emisión**, que es lo más estricto y lo que aplica el validador 2957, en lugar de desde la CDR?
 - **Q2.** ¿Se confirma que la RS 000048-2026 rige el 01-01-2027 y que no hay otro aplazamiento (V2)?
-- **Q3. Otorgamiento.** ¿Un ticket impreso o un PDF entregado en mostrador es «otorgado»? (Si la respuesta es sí, en tienda física la RA casi nunca aplica y lo normal es la NC.) ¿Quién puede firmar la atestación de no otorgamiento?
+- **Q3. Otorgamiento.** DECIDIDO (propietario, 2026-12-05): ver §6.3. Entregado es evidencia de que el papel llegó al cliente; descargar o imprimir en la tienda no lo es.
 - **Q4.** Factura con una NC aceptada: ¿se mantiene la prohibición de darla de baja (V3)?
 - **Q5.** ¿Cómo se revierte una **NC aceptada** y ya otorgada? Por ejemplo, si se emitió por error. ¿Con una ND motivo 02, con una factura nueva o con una revisión contable? Hoy la respuesta es D.
 - **Q6. Boleta no informada.** ¿Se informa primero con estado 1 y se anula después con estado 3 en otro RC, o se acepta 1 + 3 en el mismo envío (V6)?
