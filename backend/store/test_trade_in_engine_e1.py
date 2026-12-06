@@ -169,6 +169,35 @@ class RuleCapTest(E1Base):
         row = self.api(self.admin).get(f'{URL}rules/versions/{draft.pk}/').json()['rules']
         self.assertEqual(next(r for r in row if r['id'] == rule.pk)['max_amount'], '30.00')
 
+    def test_a_partial_edit_keeps_the_cap_and_the_percent_it_does_not_name(self):
+        """#511 review (IMPORTANT): a PATCH that names only one part of a percentage effect keeps the other part."""
+        draft = rules.create_draft(actor=self.admin, company=self.company, data={'empty': True})
+        rule = rules.add_rule(actor=self.admin, company=self.company, version=draft, data={
+            'factor': self.screen.pk, 'when_outcome': 'detail', 'effect': 'percent', 'percent': '10',
+            'max_amount': '30.00'})
+        for data, expected in (({'percent': '12'}, (D('12'), D('30.00'))),              # the cap stays
+                               ({'effect': 'percent'}, (D('12'), D('30.00'))),          # both stay
+                               ({'max_amount': '45.00'}, (D('12'), D('45.00'))),        # the percent stays
+                               ({'max_amount': ''}, (D('12'), None))):                  # cleared on purpose
+            with self.subTest(data=data):
+                rules.update_rule(actor=self.admin, company=self.company, rule=rule, data=data)
+                rule.refresh_from_db()
+                self.assertEqual((rule.effect, rule.percent, rule.max_amount), ('percent', *expected))
+
+    def test_a_partial_edit_to_another_effect_still_drops_the_cap(self):
+        draft = rules.create_draft(actor=self.admin, company=self.company, data={'empty': True})
+        rule = rules.add_rule(actor=self.admin, company=self.company, version=draft, data={
+            'factor': self.screen.pk, 'when_outcome': 'detail', 'effect': 'percent', 'percent': '10',
+            'max_amount': '30.00'})
+        with self.assertRaises(tariff.TariffError):
+            rules.update_rule(actor=self.admin, company=self.company, rule=rule, data={'effect': 'fixed'})
+        rules.update_rule(actor=self.admin, company=self.company, rule=rule, data={'effect': 'fixed', 'amount': '15'})
+        rule.refresh_from_db()
+        self.assertEqual((rule.effect, rule.amount, rule.percent, rule.max_amount), ('fixed', D('15.00'), None, None))
+        rules.update_rule(actor=self.admin, company=self.company, rule=rule, data={'notes': 'x', 'amount': '16'})
+        rule.refresh_from_db()
+        self.assertEqual((rule.effect, rule.amount), ('fixed', D('16.00')))
+
     def test_the_pure_engine_caps(self):
         rule = valuation.Rule(id=1, factor='x', effect='percent', when_outcome='detail', percent=D('50'),
                               max_amount=D('100'))
@@ -327,6 +356,19 @@ class DeviceOptionsTest(PaletteBase):
         done = self.calculated()
         quotes.generate(actor=self.valuer, company=self.company, assessment=TradeInAssessment.objects.get(pk=done['id']))
         self.assertEqual(self.patch(done, [self.black.pk], expect=409)['code'], 'not_editable')
+
+
+class NoPaletteTest(E1Base):
+    """#511 review (LOW): a model without a palette offers no options; it does not accept any option of the company."""
+
+    def test_any_option_is_refused_and_an_empty_choice_is_kept(self):
+        colour = VariantAttribute.objects.create(company=self.company, name='Color', kind='color', role='color')
+        black = VariantOption.objects.create(company=self.company, attribute=colour, label='Negro')
+        done = self.calculated()
+        path = f'assessments/{done["id"]}/'
+        res = self.post(path, {'device_options': [black.pk]}, method='patch', expect=400)
+        self.assertEqual((res['field'], res['code']), ('device_options', 'no_palette'))
+        self.assertEqual(self.post(path, {'device_options': []}, method='patch', expect=200)['device_options'], [])
 
 
 class ConfigurationEndpointTest(PaletteBase):
