@@ -21,6 +21,7 @@ const mockPreview = jest.fn();
 const mockCreate = jest.fn();
 const mockCheck = jest.fn();
 const mockWithdraw = jest.fn();
+const mockAttest = jest.fn();
 jest.mock('@/app/lib/fiscal-annulments', () => {
   const actual = jest.requireActual('@/app/lib/fiscal-annulments');
   return {
@@ -31,6 +32,7 @@ jest.mock('@/app/lib/fiscal-annulments', () => {
     createAnnulment: (...args: unknown[]) => mockCreate(...args),
     checkAnnulment: (...args: unknown[]) => mockCheck(...args),
     withdrawAnnulment: (...args: unknown[]) => mockWithdraw(...args),
+    attestNotGranted: (...args: unknown[]) => mockAttest(...args),
   };
 });
 
@@ -434,5 +436,86 @@ describe('la entrada desde el pedido (FiscalDocumentPanel)', () => {
     render(<FiscalDocumentPanel orderId={42} isPaid receiptType="factura" canIssue={false} canAnnul />);
     await screen.findByText(/todavía no tiene comprobante/);
     expect(screen.queryByRole('button', { name: 'Solicitar anulación o ajuste' })).not.toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+
+describe('la declaración «no entregado» (atestación)', () => {
+  const ATTEST = 'Declarar que el comprobante NO fue entregado al cliente';
+
+  async function openAttestation() {
+    mockPreview.mockResolvedValueOnce(preview({ void_if_attested: true }));
+    render(<AnnulmentRequestDialog document={TARGET} onClose={jest.fn()} onCreated={jest.fn()} />);
+    await fillUntilPreview();
+    expect(await screen.findByText(/procedería la comunicación de baja/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: ATTEST }));
+    return screen.getByRole('region', { name: ATTEST });
+  }
+
+  it('sólo se ofrece cuando el servidor dice que la baja procedería con ella', async () => {
+    mockPreview.mockResolvedValue(preview({ void_if_attested: false }));
+    render(<AnnulmentRequestDialog document={TARGET} onClose={jest.fn()} onCreated={jest.fn()} />);
+    await fillUntilPreview();
+    await screen.findByRole('button', { name: 'Emitir nota de crédito' });
+    expect(screen.queryByRole('button', { name: ATTEST })).not.toBeInTheDocument();
+  });
+
+  it('es un paso aparte: motivo, aviso de auditoría y confirmación; después se vuelve a pedir la vista previa', async () => {
+    mockAttest.mockResolvedValue({ identifier: 'F001-60', not_granted_at: '2026-12-06T15:00:00Z' });
+    const step = await openAttestation();
+    expect(within(step).getByText(/queda auditada/)).toBeInTheDocument();
+    expect(within(step).getByText(/no oculta ninguna evidencia de entrega/)).toBeInTheDocument();
+    // While declaring, nothing is emitted.
+    expect(screen.queryByRole('button', { name: /^Emitir/ })).not.toBeInTheDocument();
+    const confirm = within(step).getByRole('button', { name: 'Declarar no entregado' });
+    expect(confirm).toBeDisabled();
+    fireEvent.change(within(step).getByLabelText(/Motivo de la declaración/), { target: { value: 'SE EMITIÓ POR ERROR' } });
+    expect(confirm).toBeDisabled();
+    fireEvent.click(within(step).getByRole('checkbox'));
+    expect(confirm).toBeEnabled();
+
+    mockPreview.mockResolvedValueOnce(preview({ mechanism: 'ra', rule: 'M7', note_reason_code: '', detail: '',
+      emits: 'Comunicación de baja de F001-60', void_if_attested: false }));
+    fireEvent.click(confirm);
+    await waitFor(() => expect(mockAttest).toHaveBeenCalledWith(11, 'SE EMITIÓ POR ERROR'));
+    expect(await screen.findByRole('button', { name: 'Emitir comunicación de baja' })).toBeInTheDocument();
+    expect(mockPreview).toHaveBeenCalledTimes(2);
+    expect(mockPreview).toHaveBeenLastCalledWith(11, 'anular_operacion');
+    expect(screen.getByText(/Declaración registrada/)).toBeInTheDocument();
+  });
+
+  it('si hay evidencia de entrega, el servidor la niega y se dice claramente', async () => {
+    mockAttest.mockRejectedValue(new Error(
+      'F001-60 tiene evidencia de entrega al cliente registrada: no se puede atestiguar que no se otorgó.'));
+    const step = await openAttestation();
+    fireEvent.change(within(step).getByLabelText(/Motivo de la declaración/), { target: { value: 'NO SE ENTREGÓ' } });
+    fireEvent.click(within(step).getByRole('checkbox'));
+    fireEvent.click(within(step).getByRole('button', { name: 'Declarar no entregado' }));
+    const alert = await screen.findByRole('alert');
+    expect(within(alert).getByText('No se registró la declaración')).toBeInTheDocument();
+    expect(within(alert).getByText(/tiene evidencia de entrega al cliente registrada/)).toBeInTheDocument();
+    expect(mockPreview).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: 'Emitir comunicación de baja' })).not.toBeInTheDocument();
+  });
+
+  it('una solicitud detenida por falta de atestación la ofrece en el detalle', async () => {
+    mockAttest.mockResolvedValue({ identifier: 'F001-60', not_granted_at: '2026-12-06T15:00:00Z' });
+    render(<AnnulmentDetail request={request({ mechanism: 'ra', status: 'requiere_intervencion',
+      intervention_code: 'attestation_missing', artifact: null, actions: { can_check: false, can_withdraw: true } })}
+      canAnnul onChanged={jest.fn()} onClose={jest.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: ATTEST }));
+    const step = screen.getByRole('region', { name: ATTEST });
+    fireEvent.change(within(step).getByLabelText(/Motivo de la declaración/), { target: { value: 'NO SE ENTREGÓ' } });
+    fireEvent.click(within(step).getByRole('checkbox'));
+    fireEvent.click(within(step).getByRole('button', { name: 'Declarar no entregado' }));
+    await waitFor(() => expect(mockAttest).toHaveBeenCalledWith(11, 'NO SE ENTREGÓ'));
+    expect(await screen.findByText(/Solicite de nuevo la anulación/)).toBeInTheDocument();
+  });
+
+  it('sin sales.fiscal.annul, el detalle no la ofrece', () => {
+    render(<AnnulmentDetail request={request({ status: 'requiere_intervencion', intervention_code: 'attestation_missing' })}
+      canAnnul={false} onChanged={jest.fn()} onClose={jest.fn()} />);
+    expect(screen.queryByRole('button', { name: ATTEST })).not.toBeInTheDocument();
   });
 });

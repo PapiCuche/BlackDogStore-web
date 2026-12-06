@@ -27,6 +27,7 @@ import {
 } from "../../../lib/fiscal-annulments";
 import { internalButtonClass, internalInputClass, internalPrimaryButtonClass } from "../internal-ui";
 import { AnnulmentStatusBadge } from "./AnnulmentStatusBadge";
+import { ATTESTATION_LABEL, NotGrantedAttestation } from "./NotGrantedAttestation";
 
 const labelClass = "text-[11px] font-semibold uppercase tracking-widest text-muted";
 const fileButtonClass =
@@ -49,11 +50,17 @@ export function AnnulmentDetail({
   const [error, setError] = useState<string | null>(null);
   const [withdrawing, setWithdrawing] = useState(false);
   const [withdrawReason, setWithdrawReason] = useState("");
+  const [attesting, setAttesting] = useState(false);
+  const [attested, setAttested] = useState(false);
   const original = request.document;
   const artifact = request.artifact;
   const cleanWithdraw = normaliseReason(withdrawReason);
   const mayCheck = canAnnul && request.actions?.can_check;
   const mayWithdraw = canAnnul && request.actions?.can_withdraw;
+  // Stopped because the «no otorgado» attestation is missing: it can be declared here (separate, audited step). The
+  // request itself stays stopped — its decision is frozen — so a NEW request decides again.
+  const mayAttest = canAnnul && !attested && request.status === "requiere_intervencion"
+    && request.intervention_code === "attestation_missing";
 
   async function act(label: string, action: () => Promise<AnnulmentRequest>) {
     if (busy) return;
@@ -289,6 +296,25 @@ export function AnnulmentDetail({
           ))}
         </ol>
       </div>
+
+      {mayAttest && !attesting ? (
+        <button type="button" onClick={() => setAttesting(true)} className={internalButtonClass}>
+          {ATTESTATION_LABEL}
+        </button>
+      ) : null}
+      {mayAttest && attesting ? (
+        <NotGrantedAttestation
+          document={original}
+          onCancel={() => setAttesting(false)}
+          onAttested={() => { setAttesting(false); setAttested(true); }}
+        />
+      ) : null}
+      {attested ? (
+        <p role="status" className="rounded-lg border border-bd-border bg-surface-2 px-4 py-3 text-sm text-foreground">
+          Declaración registrada: el comprobante consta como no entregado. Esta solicitud sigue detenida con su decisión.
+          Solicite de nuevo la anulación: el sistema volverá a decidir.
+        </p>
+      ) : null}
 
       {error ? (
         <div role="alert" className="rounded-lg border border-danger-border bg-danger-surface px-4 py-3 text-sm text-danger">

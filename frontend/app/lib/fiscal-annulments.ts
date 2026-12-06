@@ -78,6 +78,11 @@ export type AnnulmentPreview = {
   detail: string;
   emits: string;
   void_deadline: string | null;
+  /**
+   * The ONLY thing between this document and a comunicación de baja is the «no otorgado» attestation. Never true with
+   * delivery evidence. The screen offers the attestation as a separate step and then asks for the preview again.
+   */
+  void_if_attested?: boolean;
   consequences: AnnulmentConsequence[];
   never: string[];
   email_copy: string;
@@ -346,4 +351,29 @@ export async function withdrawAnnulment(id: number, reason: string): Promise<Ann
 /** El enlace al detalle de una solicitud. */
 export function annulmentHref(id: number): string {
   return `/admin/sales/fiscal-adjustments?id=${id}`;
+}
+
+/** The attestation keeps at most this much of its reason (`not_granted_reason`). */
+export const ATTESTATION_REASON_MAX = 200;
+
+export type NotGrantedResult = {
+  identifier: string;
+  not_granted_at: string | null;
+  not_granted_reason?: string;
+  void_deadline?: string | null;
+};
+
+/**
+ * «El comprobante NO fue entregado al cliente»: la declaración firmada y auditada que exige una comunicación de baja,
+ * por el endpoint de siempre (`not-granted/`). El servidor la niega si hay cualquier evidencia de entrega, envío o
+ * acceso del cliente; en producción exige además `sales.fiscal.annul`.
+ */
+export async function attestNotGranted(documentId: number, reason: string): Promise<NotGrantedResult> {
+  const res = await fetchWithAuth(`${API_BASE}/admin/fiscal-documents/${documentId}/not-granted/`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ reason }),
+  });
+  if (!res.ok) throw await failure(res, "No se pudo registrar la declaración.");
+  return res.json();
 }
