@@ -91,6 +91,22 @@ C=docker compose -f docker-compose.prod.yml --env-file deploy/.env.production
 # Aviso (requiere GO, con la línea de arriba): sin latido en 16 minutos, o el último rc no es 0/75.
 # 9-59/15 * * * * cd $REPO && mkdir -p backups && [ ! -f backups/SEND_FISCAL_COPIES_OFF ] && { last=$(grep '^== send_fiscal_copies' backups/send_fiscal_copies.log 2>/dev/null | tail -n 1); if [ -z "$(find backups/send_fiscal_copies.log -mmin -16 2>/dev/null)" ]; then echo "ATENCIÓN copias fiscales: ninguna pasada de send_fiscal_copies en 16 minutos"; elif ! printf '\%s' "$last" | grep -Eq 'rc=(0|75)$'; then echo "ATENCIÓN copias fiscales: la última pasada falló ($last)"; fi; } >> backups/healthcheck.log 2>&1
 
+# FISCAL-SUMMARY-AUTO: Resumen Diario de Boletas, cada noche a las 23:30 de Lima. PREPARADA, NO INSTALADA: requiere
+# «GO alta programador resumen diario prod-02» (docs/runbook-resumen-diario.md §7). Consulta lo que espera en SUNAT,
+# informa cada fecha dentro del plazo de 7 días (la más antigua primero), firma antes las boletas pagadas que quedaron
+# generadas (--sign-generated) y avisa de lo incierto y de lo vencido; nunca reenvía un resumen incierto. En
+# producción exige FISCAL_SUMMARY_AUTO_ACK=resumen-diario-automatico-<slug>: cambia SLUG_DE_LA_EMPRESA por el slug de
+# la empresa emisora al instalarla. HORA: el crontab usa la hora del SERVIDOR; el servidor está en America/Lima
+# (docs/despliegue-produccion.md, «Hora del servidor»; comprobar con `timedatectl` antes de instalar). Si estuviera
+# en UTC, la línea sería `30 4 * * *`. `flock -n -E 75` (otra pasada en curso: sale con 75 y no corre; además el
+# comando toma un candado de PostgreSQL por empresa, compartido con la pasada manual), `timeout` DENTRO del
+# contenedor y un latido `== fiscal_daily_summary_auto <fecha> rc=N` por pasada. Interruptor:
+# `touch backups/FISCAL_SUMMARY_OFF`. Códigos: 0 bien, 3 pendiente en SUNAT, 2 rechazado, 5 vencido, 4 incierto,
+# 1 negado, 75 ocupado. SI SE VUELVE A UNA VERSIÓN ANTERIOR A FISCAL-SUMMARY-AUTO, QUITA ESTAS LÍNEAS.
+# 30 23 * * * cd $REPO && mkdir -p backups && [ ! -f backups/FISCAL_SUMMARY_OFF ] && { flock -n -E 75 /tmp/bds-fiscal-daily-summary.lock $C exec -T -e FISCAL_SUMMARY_AUTO_ACK=resumen-diario-automatico-SLUG_DE_LA_EMPRESA backend timeout -k 15 900 python manage.py fiscal_daily_summary_auto --sign-generated; echo "== fiscal_daily_summary_auto $(date -Iseconds) rc=$?"; } >> backups/fiscal_daily_summary.log 2>&1
+# Aviso (requiere el mismo GO, con la línea de arriba), cada hora: sin latido en 25 horas, o el último rc no es 0/3.
+# 50 * * * * cd $REPO && mkdir -p backups && [ ! -f backups/FISCAL_SUMMARY_OFF ] && { last=$(grep '^== fiscal_daily_summary_auto' backups/fiscal_daily_summary.log 2>/dev/null | tail -n 1); if [ -z "$(find backups/fiscal_daily_summary.log -mmin -1500 2>/dev/null)" ]; then echo "ATENCIÓN resumen diario: ninguna pasada de fiscal_daily_summary_auto en 25 horas"; elif ! printf '\%s' "$last" | grep -Eq 'rc=(0|3)$'; then echo "ATENCIÓN resumen diario: la última pasada no terminó bien ($last); ver backups/fiscal_daily_summary.log"; fi; } >> backups/healthcheck.log 2>&1
+
 # Estado: contenedores, tienda, base, pagos, WhatsApp, copia y disco. Cada 15
 # minutos. No imprime nada si todo está bien; si algo necesita atención lo
 # escribe (y cron lo envía a MAILTO). El registro completo queda en el archivo.
