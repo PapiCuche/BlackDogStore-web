@@ -687,3 +687,111 @@ class ConcurrentAnnulmentTest(TransactionTestCase):
         self.assertEqual(provider.sent, 0)
         req.refresh_from_db()
         self.assertEqual((req.status, req.intervention_code), ('requiere_intervencion', 'delivery_evidence'))
+
+
+@override_settings(FISCAL_ENABLED=True, FISCAL_SOL_RUC='20100066603',
+                   FISCAL_SOL_USER='MODDATOS', FISCAL_SOL_PASSWORD='moddatos')
+class VerdictAfterInterventionTest(_AnnulmentApiBase):
+    """Re-review of #507: a stop for review never hides what SUNAT later said about the artifact."""
+
+    def sent_void(self):
+        invoice = self.undelivered_invoice()
+        res = self.call('post', '', self.body(invoice), provider=_TicketProvider())
+        self.assertEqual(res.data['status'], 'pendiente_respuesta')
+        return res.data['id']
+
+    def test_an_accepted_verdict_shows_and_the_intervention_stays_in_history(self):
+        from store import fiscal_annulment_services as engine
+        pk = self.sent_void()
+        engine.intervene(FiscalAnnulmentRequest.objects.get(pk=pk), 'delivery_evidence', 'entrega tras el envío')
+        res = self.call('post', f'{pk}/check/', provider=_TicketProvider())
+        self.assertEqual((res.data['status'], res.data['intervention_code']), ('aceptada', 'delivery_evidence'))
+        self.assertIn('requiere_intervencion', [e['to'] for e in res.data['events']])
+
+    def test_a_rejected_verdict_shows_too(self):
+        from store import fiscal_annulment_services as engine
+        pk = self.sent_void()
+        engine.intervene(FiscalAnnulmentRequest.objects.get(pk=pk), 'state_uncertain', 'revisar')
+        res = self.call('post', f'{pk}/check/', provider=_TicketProvider(outcome=ProviderOutcome.REJECTED,
+                                                                          code='2957'))
+        self.assertEqual(res.data['status'], 'rechazada')
+
+    def test_a_non_terminal_artifact_stays_in_review(self):
+        from store import fiscal_annulment_services as engine
+        pk = self.sent_void()
+        engine.intervene(FiscalAnnulmentRequest.objects.get(pk=pk), 'state_uncertain', 'revisar')
+        req = engine.sync(FiscalAnnulmentRequest.objects.get(pk=pk))
+        self.assertEqual(req.status, 'requiere_intervencion')
+
+
+class DeliveryImportFallbackTest(SimpleTestCase):
+    """The fallback to `granted_at` only covers the module being absent, nothing else (TODO in the code)."""
+
+    def test_absent_module_falls_back_and_another_import_error_propagates(self):
+        import sys
+        import types
+
+        from store import fiscal_annulment_services as engine
+        document = mock.Mock(granted_at=None)
+        with mock.patch.dict(sys.modules, {'store.fiscal_delivery': None}):
+            self.assertFalse(engine._customer_evidence(document))
+        broken = types.ModuleType('store.fiscal_delivery')           # present, but without the function
+        with mock.patch.dict(sys.modules, {'store.fiscal_delivery': broken}):
+            with self.assertRaises(ImportError):
+                engine._customer_evidence(document)
+
+
+class WithdrawAgainstSendTest(TransactionTestCase):
+    """Re-review of #507: a withdraw and a send at once — exactly one wins, never a transmitted RA that was withdrawn."""
+
+    setUp = Fiscal5aNoteBase.setUp
+    _paid_invoice_order = Fiscal5aNoteBase._paid_invoice_order
+    _accepted_invoice = Fiscal5aNoteBase._accepted_invoice
+
+    def test_exactly_one_wins(self):
+        if connection.vendor == 'sqlite':
+            self.skipTest('PostgreSQL only.')
+        from store import fiscal_annulment_services as engine
+        from store.fiscal_void_services import attest_not_granted
+
+        actor = _p2d_member(self.company, 'annul_race', ['company.view', 'sales.fiscal.annul'])[0]
+        for round_ in range(3):
+            invoice = self._accepted_invoice()
+            attest_not_granted(FiscalDocument.objects.get(pk=invoice.pk), actor=actor, reason='NUNCA SE ENTREGÓ')
+            invoice = FiscalDocument.objects.get(pk=invoice.pk)
+            req, _ = engine.create_request(invoice, intent=rules.INTENT_ANNUL, reason='VENTA NO REALIZADA',
+                                           request_key=f'k{round_}', confirm=invoice.document_id, actor=actor)
+            req = engine.prepare(req, credentials={'key_pem': self._key, 'cert_pem': self._cert}, actor=actor)
+            self.assertEqual(req.status, 'lista_para_envio')
+            barrier, outcome = threading.Barrier(2), {}
+            provider = _TicketProvider()
+
+            def withdraw():
+                try:
+                    barrier.wait()
+                    engine.withdraw(FiscalAnnulmentRequest.objects.get(pk=req.pk), reason='YA NO CORRESPONDE',
+                                    actor=actor)
+                    outcome['withdrawn'] = True
+                except Exception as exc:  # noqa: BLE001 — the loser's refusal
+                    outcome['withdraw_error'] = exc
+                finally:
+                    connections.close_all()
+
+            def send():
+                try:
+                    barrier.wait()
+                    engine.send(FiscalAnnulmentRequest.objects.get(pk=req.pk), provider, actor=actor)
+                except Exception as exc:  # noqa: BLE001 — the loser's refusal
+                    outcome['send_error'] = exc
+                finally:
+                    connections.close_all()
+
+            threads = [threading.Thread(target=withdraw), threading.Thread(target=send)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(20)
+            final = FiscalAnnulmentRequest.objects.get(pk=req.pk)
+            with self.subTest(round=round_, outcome=str(outcome), status=final.status, sent=provider.sent):
+                self.assertNotEqual(bool(outcome.get('withdrawn')), provider.sent == 1, 'exactamente uno gana')
+                self.assertFalse(final.status == 'descartada' and provider.sent, 'nunca una RA enviada y retirada')

@@ -84,6 +84,9 @@ def _advance(request, req, *, credentials=None):
     pending. Each step is the existing service's, with its own guards; nothing is resent blindly.
     """
     req = engine.sync(req, actor=request.user, request=request)
+    if req.status in engine.STICKY and engine.derived_status(req) in (S.AWAITING_RESPONSE, S.UNCERTAIN):
+        # Stopped for review after it was sent: SUNAT is still asked, so its verdict shows (re-review of #507).
+        return _poll(request, req)
     if req.status == S.SENT:
         # A claim that never finished: uncertain through #497's helper, then reconciled. Never resent.
         req = engine.settle_stale_send(req, actor=request.user, request=request)
@@ -103,19 +106,24 @@ def _advance(request, req, *, credentials=None):
             return req, refused
         req = engine.send(req, provider, actor=request.user, request=request)
     elif req.status in (S.AWAITING_RESPONSE, S.UNCERTAIN):
-        if req.void_communication_id:
-            provider, refused = _send_provider(request, req)
-            if refused:
-                return req, refused
-        else:
-            try:
-                provider = resolve_consult_provider(req.company, environment=req.environment,
-                                                    issuer_tax_id=req.document.issuer_tax_id)
-            except FiscalConfigError as exc:
-                return req, config_refusal(request, req.company, exc, endpoint=ENDPOINT,
-                                           target_type='fiscal_annulment_request', target_id=req.pk)
-        req = engine.poll(req, provider, actor=request.user, request=request)
+        return _poll(request, req)
     return req, None
+
+
+def _poll(request, req):
+    """Ask SUNAT about a sent artifact: the RA's ticket, or the note's CDR. Never resends."""
+    if req.void_communication_id:
+        provider, refused = _send_provider(request, req)
+        if refused:
+            return req, refused
+    else:
+        try:
+            provider = resolve_consult_provider(req.company, environment=req.environment,
+                                                issuer_tax_id=req.document.issuer_tax_id)
+        except FiscalConfigError as exc:
+            return req, config_refusal(request, req.company, exc, endpoint=ENDPOINT,
+                                       target_type='fiscal_annulment_request', target_id=req.pk)
+    return engine.poll(req, provider, actor=request.user, request=request), None
 
 
 def _answer(req, *, code=status.HTTP_200_OK):

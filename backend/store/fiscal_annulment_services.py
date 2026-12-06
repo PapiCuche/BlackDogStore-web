@@ -228,9 +228,12 @@ def sync(req: FiscalAnnulmentRequest, *, actor=None, request=None) -> FiscalAnnu
     with transaction.atomic():
         fresh = (FiscalAnnulmentRequest.objects.select_for_update(of=('self',))
                  .select_related('document', 'void_communication', 'credit_note').get(pk=req.pk))
-        if fresh.status in STICKY:
-            return fresh
         new = derived_status(fresh)
+        # A stop for review (or a withdrawal) sticks while the artifact is NOT terminal. SUNAT's final verdict on
+        # the artifact always shows (re-review of #507); the intervention code stays on the request and in its
+        # events.
+        if fresh.status in STICKY and new not in (S.ACCEPTED, S.REJECTED):
+            return fresh
         artifact = fresh.void_communication or fresh.credit_note
         code = getattr(artifact, 'sunat_response_code', '') or ''
         message = getattr(artifact, 'sunat_response_message', '') or ''
@@ -356,10 +359,13 @@ def _customer_evidence(document) -> bool:
     Evidence that the paper reached the customer. With PR-4 (`fiscal_delivery`) this also reads the customer events
     on record (a «no otorgado» attestation never erases them); without it, the grant. Its ABSENCE proves nothing.
     """
+    # TODO(FISCAL-ANNUL-01): remove this fallback once #506 (`fiscal_delivery`) and #507 are both in master.
     try:
         from .fiscal_delivery import has_customer_evidence
-    except ImportError:  # PR-4 not merged yet
-        return document.granted_at is not None
+    except ModuleNotFoundError as exc:
+        if exc.name != 'store.fiscal_delivery':
+            raise
+        return document.granted_at is not None      # #506 not merged yet: the grant is the only evidence
     return has_customer_evidence(document)
 
 
@@ -537,7 +543,7 @@ def poll(req: FiscalAnnulmentRequest, provider, *, actor=None, request=None) -> 
         from .fiscal_void_services import poll_void_communication
 
         poll_void_communication(req.void_communication, provider, actor=actor)
-    elif req.credit_note_id and req.status in (S.AWAITING_RESPONSE, S.UNCERTAIN):
+    elif req.credit_note_id and derived_status(req) in (S.AWAITING_RESPONSE, S.UNCERTAIN):
         from .fiscal_services import reconcile_fiscal_document
 
         reconcile_fiscal_document(req.credit_note, provider)
@@ -561,6 +567,8 @@ def withdraw(req: FiscalAnnulmentRequest, *, reason: str, actor, request=None) -
     """
     from .models import FiscalVoidCommunicationDocument
 
+    from .models import FiscalVoidCommunication
+
     reason = clean_reason(reason)
     with transaction.atomic():
         FiscalDocument.objects.select_for_update().filter(pk=req.document_id).only('pk').first()
@@ -569,7 +577,11 @@ def withdraw(req: FiscalAnnulmentRequest, *, reason: str, actor, request=None) -
         if fresh.status in (S.ACCEPTED, S.REJECTED, S.DISCARDED):
             raise AnnulmentConflict(f'La solicitud ya está «{fresh.get_status_display().lower()}».')
         detail = {'reason': reason}
-        void, note = fresh.void_communication, fresh.credit_note
+        note = fresh.credit_note
+        # The RA row itself, under the lock its sender's claim takes: a send that already claimed it (or got a
+        # ticket) wins and the withdrawal is refused; once superseded here, the sender re-reads it and refuses.
+        void = (FiscalVoidCommunication.objects.select_for_update().get(pk=fresh.void_communication_id)
+                if fresh.void_communication_id else None)
         if void is not None:
             if void.ticket or void.submitting_since or void.status not in (VS.GENERATED, VS.SIGNED,
                                                                             VS.SUBMISSION_ERROR):

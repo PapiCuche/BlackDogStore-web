@@ -655,6 +655,11 @@ def submit_void_communication(void: FiscalVoidCommunication, provider, *, actor=
         if fresh.ticket:
             # Ya está en la cola de SUNAT: no se reenvía, se consulta.
             return fresh
+        if not fresh.lines.filter(superseded=False).exists():
+            # Retirada mientras tanto (FISCAL-ANNUL-01): se relee BAJO el bloqueo de la baja, el
+            # mismo que toma el retiro, antes de marcar el envío. Nunca se transmite.
+            raise FiscalError(
+                f'{fresh.identifier} fue retirada o rechazada: no se transmite. Su número queda gastado.')
         if fresh.status == FiscalVoidStatus.SUBMISSION_UNKNOWN:
             raise FiscalError(
                 f'El envío de {fresh.identifier} quedó con resultado INCIERTO: '
