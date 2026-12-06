@@ -3,6 +3,42 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-06 — R19 `6cc8080f` DESPLEGADA en prod-02 · esquema 0203 · primera boleta real B001-193 informada
+
+- **Despliegue:** GO del propietario «GO despliegue 6cc8080 prod-02».
+  - Cambio de contenedores a las 01:55 (Lima).
+  - Respaldo previo `backups/db-20261206-015453.sql.gz`.
+  - Migraciones 0202 y 0203 en 14,6 s.
+  - Backend y frontend sanos.
+- **Fiscal intacto:**
+  - F001 → 62 y B001 → 194, sin comprobantes nuevos.
+  - `fiscal_preflight --target production` en GO; `fiscal_submission_unknown` en 0.
+  - Plan del resumen diario y simulación de copias: correctos. Bandeja de copias vacía.
+- **Hallazgo — Caddy no se recreó.** El kit validó el Caddyfile pasando una ruta relativa a `docker run -v`, y Docker la rechaza.
+  - Caddy sigue con el archivo anterior. La tienda funciona; sólo falta la ruta de 16 MiB para la evidencia de la revisión 1033.
+  - `backups/release-r19/caddy_recreate_r19.sh` (ruta absoluta, preflight OK) espera «GO recreado Caddy R19 prod-02».
+- **Primera boleta real (2026-12-05):** B001-193 (S/ 10).
+  - RC-20261205-1, ticket 500000508764559, aceptado con código 0.
+  - El portal de SUNAT la da por «informada».
+  - F001-61 la emitió el personal y fue aceptada.
+- **Pendiente con GO propio:**
+  - «GO alta programador resumen diario prod-02» (23:30 Lima);
+  - «GO alta programador copias fiscales prod-02»;
+  - recreado de Caddy.
+  
+  Mientras no se instale el programador, el resumen diario se envía a mano.
+- **Correo de copia:** `fiscal_copy_email` sin configurar todavía. Se escribe en Configuración; la decisión del propietario es el correo de la tienda.
+- **Vuelta atrás:** sólo de código, a `release-6df349d`. La de esquema siempre se rechaza en producción, porque la credencial SUNAT tiene secretos.
+- **Fusionado después de R19 (sin desplegar):**
+  - #503 Trade-In PR B;
+  - #506 registro de entrega.
+- **En curso:**
+  - #507 motor de anulaciones;
+  - #509 Trade-In asistente;
+  - pantalla de anulaciones;
+  - Trade-In D y E1;
+  - corrección de la galería de la tienda.
+
 ## 2026-12-05 — FISCAL-SUMMARY-AUTO: resumen diario programado (rama `feat/fiscal-summary-auto`, sin fusionar)
 
 Estado: **PARCIAL**. El código está en la rama y no se ha desplegado. La línea del crontab está preparada y comentada.
@@ -89,6 +125,12 @@ Esta entrada registra el estado real; no da por terminado nada que siga pendient
 - Series de PRODUCCIÓN creadas desde la sesión MASTER del propietario: F001=60, B001=193, FC01=1, FD01=1.
 - NV-300 aplicado: próxima nota de venta NV-000300.
 - SUNAT producción sigue apagado; G6 apagado. Faltan los GO de credenciales, interruptores y consola.
+## 2026-12-05 — Parte de pago v2 · PR C (rama `feat/tradein-wizard`, sobre PR B; sin fusionar ni desplegar)
+
+- Asistente de inspección en 10 pasos con borradores, avance, chips de la caja y valor en vivo de la vista previa del
+  servidor (docs/adr-trade-in-v2-cotizador.md §6). Sólo frontend. Pendiente: color con foto en «Configuración» (espera
+  `device_options`, PR E1) y fotos de estado (PR F).
+
 ## 2026-12-05 — Parte de pago v2 · PR B (rama `feat/tradein-preview`, sin fusionar ni desplegar)
 
 - Vista previa del valor de una evaluación sin escribir nada, etapas del propietario derivadas y clave de idempotencia

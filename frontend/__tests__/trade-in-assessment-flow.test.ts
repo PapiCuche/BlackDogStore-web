@@ -17,7 +17,12 @@ import {
   eligibilityExplanation,
   explainError,
   groupQuestions,
+  questionsOfStep,
   reachableSteps,
+  resolveStep,
+  STEPS,
+  stepIndex,
+  stepOfQuestion,
   summaryOf,
 } from '@/app/admin/lib/trade-in-assessment-flow';
 import { TradeInApiError } from '@/app/admin/lib/trade-in-api';
@@ -63,22 +68,42 @@ describe('pasos', () => {
     expect(reachableSteps({ check: null, assessment: null })).toEqual(['identify']);
   });
 
-  it('con la evaluación abierta: seguridad y checklist; el resumen y la revisión tras calcular', () => {
+  it('con la evaluación abierta: los diez pasos salvo la confirmación, que espera al cálculo', () => {
     const check = { eligibility: 'pending_verification' } as never;
-    expect(reachableSteps({ check, assessment: { status: 'draft' } as never }))
-      .toEqual(['identify', 'security', 'checklist']);
-    expect(reachableSteps({ check, assessment: { status: 'calculated' } as never }))
-      .toEqual(['identify', 'security', 'checklist', 'summary', 'review']);
+    const open = ['identify', 'configuration', 'exterior', 'screen_battery', 'functional', 'security', 'accessories',
+      'photos', 'summary'];
+    expect(reachableSteps({ check, assessment: { status: 'draft' } as never })).toEqual(open);
+    expect(reachableSteps({ check, assessment: { status: 'calculated' } as never })).toEqual([...open, 'review']);
+    expect(STEPS.map((step) => step.label)).toEqual(['Equipo', 'Configuración', 'Estado exterior', 'Pantalla y batería',
+      'Pruebas funcionales', 'Seguridad y procedencia', 'Accesorios', 'Fotografías', 'Valorización', 'Confirmación']);
   });
 
-  it('anulada, sólo queda la revisión (para cerrar la comprobación), sin checklist ni resumen', () => {
+  it('anulada, sólo queda ver lo que fue y la confirmación (para cerrar la comprobación)', () => {
     const check = { eligibility: 'eligible' } as never;
-    expect(reachableSteps({ check, assessment: { status: 'cancelled' } as never })).toEqual(['identify', 'security', 'review']);
+    expect(reachableSteps({ check, assessment: { status: 'cancelled' } as never }))
+      .toEqual(['identify', 'configuration', 'security', 'review']);
   });
 
-  it('un bloqueo termina el flujo: no hay checklist ni importes', () => {
+  it('un bloqueo termina el flujo: no hay preguntas ni importes', () => {
     const check = { eligibility: 'not_eligible' } as never;
-    expect(reachableSteps({ check, assessment: { status: 'calculated' } as never })).toEqual(['identify', 'security']);
+    expect(reachableSteps({ check, assessment: { status: 'calculated' } as never }))
+      .toEqual(['identify', 'configuration', 'security']);
+  });
+
+  it('cada pregunta va al paso del TIPO de su grupo, nunca por el nombre que le dio la empresa', () => {
+    const q = (code: string, kind: string) => ({ code, group_kind: kind, group: 'Cualquier nombre' }) as never;
+    const questions = [q('a', 'cosmetic'), q('b', 'battery'), q('c', 'functional'), q('d', 'repairs'),
+      q('e', 'accessories'), q('f', 'custom'), q('g', '')];
+    expect(['exterior', 'screen_battery', 'functional', 'accessories'].map((step) =>
+      questionsOfStep(questions, step as never).map((question: { code: string }) => question.code)))
+      .toEqual([['a'], ['b'], ['c', 'd'], ['e', 'f', 'g']]);
+    expect(stepOfQuestion({ group_kind: 'battery' } as never)).toBe('screen_battery');
+  });
+
+  it('el viejo «checklist» lleva al primer paso de preguntas', () => {
+    expect(resolveStep('checklist')).toBe('exterior');
+    expect(stepIndex('checklist')).toBe(2);
+    expect(stepIndex('review')).toBe(9);
   });
 });
 
@@ -139,7 +164,7 @@ describe('códigos de error', () => {
   it.each([
     ['tariff_ambiguous', 'identify'],
     ['customer_required', 'security'],
-    ['unanswered', 'checklist'],
+    ['unanswered', 'exterior'],
     ['calculation_stale', 'summary'],
     ['not_eligible', 'security'],
     ['pending_verification', 'security'],

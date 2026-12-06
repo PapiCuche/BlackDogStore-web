@@ -13,29 +13,78 @@
 import { TradeInApiError, formatMoney, outcomeLabel, type FactorInput } from "./trade-in-api";
 import type { Assessment, Calculation, DeviceCheck, Eligibility, Question, QuoteStatus } from "./trade-in-assessment-api";
 
-export type StepId = "identify" | "security" | "checklist" | "summary" | "review";
+/**
+ * The ten steps (docs/adr-trade-in-v2-cotizador.md §6). The ids of the five first-generation steps stay
+ * (`identify`, `security`, `summary`, `review`): links, hints and tests keep naming them. `checklist` is the old
+ * single checklist; it is still a valid target (a hint that sends there) and resolves to the first question step.
+ */
+export type StepId =
+  | "identify" | "configuration" | "exterior" | "screen_battery" | "functional" | "security" | "accessories"
+  | "photos" | "summary" | "review" | "checklist";
 
 export const STEPS: { id: StepId; label: string }[] = [
-  { id: "identify", label: "Identificación" },
-  { id: "security", label: "Procedencia y seguridad" },
-  { id: "checklist", label: "Checklist técnico" },
-  { id: "summary", label: "Resumen del cálculo" },
-  { id: "review", label: "Revisión" },
+  { id: "identify", label: "Equipo" },
+  { id: "configuration", label: "Configuración" },
+  { id: "exterior", label: "Estado exterior" },
+  { id: "screen_battery", label: "Pantalla y batería" },
+  { id: "functional", label: "Pruebas funcionales" },
+  { id: "security", label: "Seguridad y procedencia" },
+  { id: "accessories", label: "Accesorios" },
+  { id: "photos", label: "Fotografías" },
+  { id: "summary", label: "Valorización" },
+  { id: "review", label: "Confirmación" },
 ];
+
+/** The steps that ask the company's questions, in order. */
+export const QUESTION_STEPS: StepId[] = ["exterior", "screen_battery", "functional", "accessories"];
+
+/**
+ * Where each question goes: by its group's CLOSED kind (never by the name the company gave the group). Repairs and
+ * replaced parts are technical history, asked with the functional tests; «other» groups go last, with accessories.
+ */
+const STEP_OF_KIND: Record<string, StepId> = {
+  cosmetic: "exterior",
+  battery: "screen_battery",
+  functional: "functional",
+  repairs: "functional",
+  accessories: "accessories",
+  custom: "accessories",
+};
+
+export function stepOfQuestion(question: Pick<Question, "group_kind">): StepId {
+  return STEP_OF_KIND[question.group_kind ?? ""] ?? "accessories";
+}
+
+export function questionsOfStep(questions: Question[], step: StepId): Question[] {
+  return questions.filter((question) => stepOfQuestion(question) === step);
+}
+
+/** An old target (`checklist`) as one of the ten. */
+export function resolveStep(step: StepId): StepId {
+  return step === "checklist" ? "exterior" : step;
+}
+
+export function stepIndex(step: StepId): number {
+  return STEPS.findIndex((s) => s.id === resolveStep(step));
+}
 
 const CALCULATED = new Set(["calculated", "approved", "quoted"]);
 
-/** The steps open now. Without an assessment only the identification; a blocked device stops at security. */
+/**
+ * The steps open now. Without an assessment only «Equipo»; a blocked device stops at its security (NO APTA: no
+ * questions, no value); a cancelled one only shows what it was. While it is a draft every question step, the photos
+ * and the valuation (where it is calculated) are open; the confirmation waits for a calculation.
+ */
 export function reachableSteps(state: {
   check: Pick<DeviceCheck, "eligibility"> | null;
   assessment: Pick<Assessment, "status"> | null;
 }): StepId[] {
   if (!state.check || !state.assessment) return ["identify"];
-  if (state.check.eligibility === "not_eligible") return ["identify", "security"];
-  // Cancelled: nothing is edited any more; the review says so and offers closing the device check.
-  if (state.assessment.status === "cancelled") return ["identify", "security", "review"];
-  const steps: StepId[] = ["identify", "security", "checklist"];
-  if (CALCULATED.has(state.assessment.status)) steps.push("summary", "review");
+  if (state.check.eligibility === "not_eligible") return ["identify", "configuration", "security"];
+  if (state.assessment.status === "cancelled") return ["identify", "configuration", "security", "review"];
+  const steps: StepId[] = ["identify", "configuration", "exterior", "screen_battery", "functional", "security",
+    "accessories", "photos", "summary"];
+  if (CALCULATED.has(state.assessment.status)) steps.push("review");
   return steps;
 }
 
@@ -193,10 +242,10 @@ const HINTS: Record<string, { step?: StepId; hint: string }> = {
   // No step: with an assessment open the entry is fixed, and the way out is a price, not a step.
   tariff_missing: { hint: "Ese equipo no tiene precio en vigor en el tarifario. Pide su precio a quien administra el tarifario." },
   tariff_ambiguous: { step: "identify", hint: "Varios equipos del tarifario podrían ser éste: elige el exacto en la lista." },
-  rules_missing: { step: "checklist", hint: "No hay reglas de valorización en vigor hoy: pide a quien las administra que apruebe una versión." },
-  customer_required: { step: "security", hint: "La empresa pide identificar al cliente: elígelo en «Procedencia y seguridad»." },
-  unanswered: { step: "checklist", hint: "Responde todas las preguntas del checklist: una sin responder no es «sin deducción»." },
-  invalid_answer: { step: "checklist", hint: "Revisa la respuesta marcada en el checklist." },
+  rules_missing: { step: "exterior", hint: "No hay reglas de valorización en vigor hoy: pide a quien las administra que apruebe una versión." },
+  customer_required: { step: "security", hint: "La empresa pide identificar al cliente: elígelo en «Seguridad y procedencia»." },
+  unanswered: { step: "exterior", hint: "Responde todas las preguntas: una sin responder no es «sin deducción»." },
+  invalid_answer: { step: "exterior", hint: "Revisa la respuesta marcada." },
   not_eligible: { step: "security", hint: "El equipo es NO ELEGIBLE: no tiene valor que ajustar y no se cotiza." },
   pending_verification: { step: "security", hint: "Completa los bloqueos y las verificaciones de identidad pendientes, y vuelve a calcular." },
   reason_required: { hint: "Escribe el motivo." },
