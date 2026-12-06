@@ -1,4 +1,29 @@
-# NEXT ACTION — 2026-12-05 (mañana)
+# NEXT ACTION — 2026-12-05 (noche)
+
+## SUNAT PRODUCCIÓN ACTIVA (2026-12-05) — qué sigue
+- **Estado:**
+  - Consola en PRODUCCIÓN; interruptores de producción, consulta y G6 encendidos.
+  - Credencial propia de la empresa en su versión 4 (usuario SOL secundario dedicado).
+  - F001-60 aceptada. Siguientes números: F001-61 y B001-193.
+- **Primera boleta real:** necesita una venta legítima y un GO ligado a ella.
+  - Después, el resumen diario, también con su GO.
+  - Mientras no se despliegue #497, se envía por la API (`admin/fiscal-summaries/`); desplegado, con `fiscal_daily_summary`. Runbook: `docs/runbook-resumen-diario.md`.
+- **Release candidata con #496–#502** (incluye la migración `0203`):
+  - Pasos: ensayo, kit con su MANIFEST y respaldo.
+  - Necesita «GO despliegue <sha> prod-02».
+- **Copia fiscal por correo:** después del despliegue, el propietario escribe el correo de copia en Configuración.
+  - La tarea programada `send_fiscal_copies` necesita su propio GO.
+  - Hasta entonces, las copias de boletas quedan pendientes y el monitoreo avisa.
+- **Pendiente del propietario y del contador:** las preguntas del ADR de anulaciones (§13), sobre todo:
+  - si el ticket entregado cuenta como «otorgado»;
+  - quién ejecuta las anulaciones en producción.
+  
+  También las preguntas O-1 a O-7 y C-1 a C-10 del ADR de Trade-In v2.
+- **Opcionales, cada uno con su GO:**
+  - descartar el borrador BETA, que tiene el usuario principal;
+  - quitar el usuario principal de la consola;
+  - registrar el correo SEE en SOL.
+
 
 ## PRODUCCIÓN (prod-02) — R18.1 `6df349dc` desde 2026-12-04 21:57 (Lima); esquema `0201_fiscal_credential`; sana
 R18.1 = R18 `c1f76641` + #493 (tasa del IGV en cada línea del Resumen Diario). Backend `sha256:a5c24316…`, frontend sin
