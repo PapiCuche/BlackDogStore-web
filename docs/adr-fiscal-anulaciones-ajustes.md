@@ -432,6 +432,21 @@ No son entrega: la copia interna de #499, un correo a un buzón de la empresa o 
    - si el candado está ocupado, la solicitud queda como estaba y «Consultar» lo reintenta;
    - la pasada programada nunca envía ni bloquea por un resumen de baja (`fiscal_daily_summary.is_resumable`);
    - la solicitud llega a «aceptada» sólo cuando ese resumen es aceptado.
+6. **Correcciones de la revisión de #514.**
+   - **El envío de un resumen de baja tiene un solo control.** `submit_daily_summary` lo aplica a cualquier resumen con líneas en estado 3, también si llega por el endpoint genérico «Enviar resumen».
+     - Bloquea las boletas en orden de pk y después el resumen, en el mismo orden que la comunicación de baja.
+     - Exige que la solicitud dueña siga abierta y fuera de intervención.
+     - Repite los controles de la baja: evidencia de entrega, atestación, estado incierto, plazo y notas vivas.
+     - Si algo falla, no envía nada y explica el motivo (`FiscalVoidSummaryBlocked`, con su código). El motor pasa la solicitud a intervención con ese código.
+   - **Permiso en producción.** En producción, el endpoint genérico exige además `sales.fiscal.annul` para un resumen de baja (403 `annul_capability_required`, auditado).
+   - **Datos para el panel.** `summary_payload` informa `is_void_summary`, y `can_submit` es falso para esos resúmenes: se envían desde «Anulaciones y ajustes».
+   - **Retiro contra preparación.** `_prepare_summary_void` bloquea la solicitud dentro del bloqueo de la boleta y no hace nada si ya no está abierta.
+   - **Línea de baja de otra solicitud.** `create_void_summary` devuelve una línea de baja viva sólo a su propia solicitud. Si es de otra solicitud, se niega.
+   - **Número del RC.** El «Generar» manual del panel toma `summary_run_lock`; si está ocupado responde 409 `summary_run_busy`. Si el número del RC choca de todos modos, `create_void_summary` reintenta una vez y después pide «reintente en un momento», sin error 500.
+   - **Comando manual.** `fiscal_daily_summary` tampoco cuenta los resúmenes de baja como inciertos, interrumpidos o en curso, igual que la pasada programada.
+   - **Pantalla.** El mecanismo `rc_void` se llama «Baja por resumen diario»:
+     - el detalle muestra «Resumen diario (baja)» con su número, su estado (los nombres de `FiscalSummaryStatus`) y su ticket;
+     - la vista previa muestra el plazo y el botón «Emitir baja por resumen diario».
 
 ### 6.5 D · Bloqueo
 
