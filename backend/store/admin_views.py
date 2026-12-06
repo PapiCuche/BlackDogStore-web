@@ -1919,20 +1919,24 @@ class AdminOrderDocumentCopyView(APIView):
 
         audit('sent')
         if sent['kind'] == 'fiscal':
-            # FISCAL-ANNUL-01 PR-4 (propietario, regla 5): sólo el correo PROPIO del cliente es una
-            # entrega por el canal electrónico, y se registra como aceptado por el servicio de correo,
-            # no como recibido. Otra dirección (su contador, un buzón de la empresa, el personal) no.
+            # FISCAL-ANNUL-01 PR-4 (propietario, regla 5; revisión de #506): un correo a CUALQUIER dirección
+            # fuera de la empresa es una entrega por el canal electrónico —una factura de mostrador no trae el
+            # correo del cliente—, registrada como aceptada por el servicio de correo, no como recibida. La
+            # auditoría distingue la dirección del pedido de otra; los buzones de la empresa son internos.
             from . import fiscal_delivery as delivery
 
             fiscal_document = copies._fiscal_document(order)
-            if delivery.is_customer_address(order, recipient):
-                delivery.record_customer_event(
-                    fiscal_document, delivery.DOCUMENT_SENT_TO_CUSTOMER, actor=request.user, request=request,
-                    evidence={'source': 'order_document_copy', 'smtp_accepted': True, 'effective_delivery': False,
-                              'recipient_digest': copies.recipient_digest(recipient)})
+            event = delivery.classify_recipient(order, recipient)
+            digest = copies.recipient_digest(recipient)
+            if event == delivery.DOCUMENT_SENT_TO_COMPANY_ADDRESS:
+                delivery.log_event(fiscal_document, event, actor=request.user, request=request,
+                                   recipient_digest=digest)
             else:
-                delivery.log_event(fiscal_document, delivery.DOCUMENT_SENT_TO_OTHER_ADDRESS, actor=request.user,
-                                   request=request, recipient_digest=copies.recipient_digest(recipient))
+                delivery.record_customer_event(
+                    fiscal_document, event, actor=request.user, request=request,
+                    evidence={'source': 'order_document_copy', 'smtp_accepted': True, 'effective_delivery': False,
+                              'order_address': event == delivery.DOCUMENT_SENT_TO_CUSTOMER,
+                              'recipient_digest': digest})
         return Response({
             'detail': f'Copia enviada a {recipient}.',
             'sent_to': recipient,

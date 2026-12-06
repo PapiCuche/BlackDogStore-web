@@ -7,10 +7,11 @@
  * lo ve quien está en el mostrador. Esa entrega es la que cierra la comunicación de baja, así que se confirma aquí,
  * con un toque y sin trabar la venta: «Entregado al cliente» es la opción destacada (la habitual en caja) y
  * «No entregado» queda a la vista. Nada se registra hasta que la persona elige: la falta de una respuesta no es una
- * prueba de nada.
+ * prueba de nada. NINGÚN BOTÓN TOMA EL FOCO (revisión de #506): el Enter final de un lector de códigos no debe
+ * otorgar nada. El servidor sólo lo acepta en ventas de caja y dentro de las 24 horas de la venta.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 
 import { confirmFiscalDelivery } from "@/app/lib/fiscal";
 
@@ -26,12 +27,6 @@ export function PosDeliveryConfirm({
   const [busy, setBusy] = useState(false);
   const [answer, setAnswer] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const primary = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    primary.current?.focus();
-  }, []);
-
   async function choose(delivered: boolean) {
     if (busy) return;
     setBusy(true);
@@ -64,7 +59,6 @@ export function PosDeliveryConfirm({
       ) : null}
       <div className="mt-3 flex flex-wrap gap-2">
         <button
-          ref={primary}
           type="button"
           onClick={() => void choose(true)}
           disabled={busy}

@@ -16,12 +16,21 @@ jest.mock('@/app/lib/auth', () => ({ fetchWithAuth: jest.fn() }));
 
 beforeEach(() => jest.mocked(fetchWithAuth).mockReset());
 
-it('ofrece la entrega como opción destacada y la otra a la vista', () => {
+it('ofrece la entrega como opción destacada y la otra a la vista, sin foco en ninguna', () => {
+  // Revisión de #506: el Enter final de un lector de códigos no debe otorgar nada.
   render(<PosDeliveryConfirm orderId={7} documentNumber="B001-12" confirm={jest.fn()} />);
   const delivered = screen.getByRole('button', { name: 'Entregado al cliente' });
-  expect(delivered).toHaveFocus();
-  expect(screen.getByRole('button', { name: 'No entregado' })).toBeInTheDocument();
+  const notDelivered = screen.getByRole('button', { name: 'No entregado' });
+  expect(delivered).not.toHaveFocus();
+  expect(notDelivered).not.toHaveFocus();
   expect(screen.getByText(/B001-12/)).toBeInTheDocument();
+});
+
+it('un Enter suelto (lector de códigos) no registra nada', async () => {
+  const confirm = jest.fn();
+  render(<PosDeliveryConfirm orderId={7} documentNumber="B001-12" confirm={confirm} />);
+  await userEvent.keyboard('{Enter}');
+  expect(confirm).not.toHaveBeenCalled();
 });
 
 it('un toque en «Entregado al cliente» lo registra y lo dice', async () => {

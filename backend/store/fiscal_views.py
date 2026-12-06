@@ -911,7 +911,14 @@ class AdminOrderFiscalDeliveryView(APIView):
     the signed «no otorgado» attestation a void needs (that is a separate act, with its reason). The document is the
     sale's live electronic receipt; company and branch come from the order (`_fiscal_order`), so another company's
     or an invisible branch's sale answers 404. Authority: `sales.pos.use`, the till's own.
+
+    ONLY A COUNTER SALE, AND ONLY WITHIN 24 HOURS OF IT (review of #506). The hand-over happens at the counter, right
+    after the sale: a web order (400) is delivered by other channels, and a confirmation a day later is not the
+    cashier watching it happen. 24 hours from the payment (`paid_at`, or the order's creation) rather than «the same
+    business day»: one rule that does not depend on the shop's opening hours or time zone edges.
     """
+
+    WINDOW_HOURS = 24
 
     permission_classes = [permissions.IsAuthenticated]
     throttle_classes = [FiscalIssueThrottle]
@@ -927,6 +934,19 @@ class AdminOrderFiscalDeliveryView(APIView):
         if not isinstance(flag, bool):
             return Response({'detail': 'Indique si el comprobante se entregó al cliente (delivered: true o false).'},
                             status=status.HTTP_400_BAD_REQUEST)
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from .models import SalesChannel
+
+        if order.sales_channel != SalesChannel.POS:
+            return Response({'detail': 'La entrega en mostrador sólo se confirma para ventas de caja.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        sold_at = order.paid_at or order.created_at
+        if sold_at is None or timezone.now() - sold_at > timedelta(hours=self.WINDOW_HOURS):
+            return Response({'detail': f'La entrega en mostrador se confirma dentro de las {self.WINDOW_HOURS} '
+                                       f'horas de la venta.'}, status=status.HTTP_400_BAD_REQUEST)
         document = live_fiscal_document(order)
         if document is None:
             return Response({'detail': 'Esta venta no tiene un comprobante electrónico vigente.'},

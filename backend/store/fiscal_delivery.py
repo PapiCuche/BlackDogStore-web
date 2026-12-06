@@ -10,9 +10,15 @@ actually handed over. Downloading, printing or viewing it inside the shop is not
   DOCUMENT_DOWNLOADED_INTERNAL    PDF A4 / 80 mm, XML or CDR downloaded by staff or the accountant. Not a delivery.
   DOCUMENT_PRINTED                the ESC/POS ticket confirmed printed by the agent. Not a delivery by itself.
   DOCUMENT_DELIVERED_TO_CUSTOMER  the till confirms the ticket was handed over («Entregado al cliente»). GRANT.
-  DOCUMENT_SENT_TO_CUSTOMER       the PDF e-mailed to the CUSTOMER'S OWN address and accepted by the mail service.
-                                  GRANT through the electronic channel: the evidence says «accepted by SMTP», never
-                                  «received» (`smtp_accepted: true`, `effective_delivery: false`).
+  DOCUMENT_SENT_TO_CUSTOMER       the PDF e-mailed to the order's own customer address and accepted by the mail
+                                  service. GRANT through the electronic channel: the evidence says «accepted by
+                                  SMTP», never «received» (`smtp_accepted: true`, `effective_delivery: false`).
+  (DOCUMENT_SENT_TO_OTHER_ADDRESS) the PDF e-mailed to any OTHER address that is not the company's own: a walk-in
+                                  factura has no customer e-mail, and the buyer gives one at the counter (review of
+                                  #506). Kept apart in the audit, and it GRANTS too (`email`, `order_address: false`):
+                                  the simpler safe option — whoever received it is outside the shop. Only the
+                                  company's own mailboxes (#499 copy, notification address, staff) are internal
+                                  (DOCUMENT_SENT_TO_COMPANY_ADDRESS).
   DOCUMENT_ACCESSED_BY_CUSTOMER   the authenticated customer downloaded it from their own account. GRANT. There is NO
                                   customer-facing download of fiscal documents today (checked 2026-12-05: the customer
                                   order endpoints serve no fiscal PDF), so nothing records it yet; the event and its
@@ -51,12 +57,14 @@ DOCUMENT_ACCESSED_BY_CUSTOMER = 'fiscal_document_accessed_by_customer'
 #: and an event that contradicts a «no otorgado» attestation or arrives while a void is in flight.
 DOCUMENT_NOT_DELIVERED_REPORTED = 'fiscal_document_not_delivered_reported'
 DOCUMENT_SENT_TO_OTHER_ADDRESS = 'fiscal_document_sent_to_other_address'
+DOCUMENT_SENT_TO_COMPANY_ADDRESS = 'fiscal_document_sent_to_company_address'
 DOCUMENT_DELIVERY_CONTRADICTION = 'fiscal_document_delivery_contradiction'
 
 #: The customer events that GRANT, and the channel each grants through.
 GRANTING_EVENTS = {
     DOCUMENT_DELIVERED_TO_CUSTOMER: FiscalGrantMethod.POS_PRINT,
     DOCUMENT_SENT_TO_CUSTOMER: FiscalGrantMethod.EMAIL,
+    DOCUMENT_SENT_TO_OTHER_ADDRESS: FiscalGrantMethod.EMAIL,
     DOCUMENT_ACCESSED_BY_CUSTOMER: FiscalGrantMethod.ECOMMERCE_PORTAL,
 }
 
@@ -141,8 +149,15 @@ def company_own_addresses(company) -> set[str]:
     return {address.strip().lower() for address in own}
 
 
-def is_customer_address(order, recipient: str) -> bool:
-    """The address is the customer's own (the order's), and not one of the company's mailboxes."""
-    customer = (getattr(order, 'customer_email', '') or '').strip().lower()
+def classify_recipient(order, recipient: str) -> str:
+    """
+    Which event an e-mail of the fiscal PDF to `recipient` is: the company's own mailbox (internal), the order's
+    customer address, or another address outside the company (the buyer's, given at the counter).
+    """
     address = (recipient or '').strip().lower()
-    return bool(customer) and address == customer and address not in company_own_addresses(order.company)
+    if address in company_own_addresses(order.company):
+        return DOCUMENT_SENT_TO_COMPANY_ADDRESS
+    customer = (getattr(order, 'customer_email', '') or '').strip().lower()
+    if customer and address == customer:
+        return DOCUMENT_SENT_TO_CUSTOMER
+    return DOCUMENT_SENT_TO_OTHER_ADDRESS

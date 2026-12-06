@@ -87,6 +87,13 @@ class PrintAndTillTest(FiscalPrintBase):
             company=self.company, branch=self.branch, name='Mostrador', actor=None)
         self.cashier, _ = _p2d_member(self.company, 'grant_cashier', ['company.view', 'sales.pos.use'])
 
+    def issue(self, **kw):
+        # A till sale: the counter is the only place a hand-over is confirmed.
+        from store.models import Order, SalesChannel
+        document = super().issue(**kw)
+        Order.objects.filter(pk=document.order_id).update(sales_channel=SalesChannel.POS)
+        return document
+
     def print_it(self, ok=True, **kw):
         job = printing.claim_next(self.agent)
         with self.captureOnCommitCallbacks(execute=True):
@@ -153,6 +160,28 @@ class PrintAndTillTest(FiscalPrintBase):
         FiscalDocument.objects.filter(pk=document.pk).update(status='rejected')
         self.assertEqual(self.confirm(document, True).status_code, 404)
 
+    def test_a_web_order_is_not_confirmed_at_the_till(self):
+        from store.models import Order, SalesChannel
+        document = self.issue()
+        Order.objects.filter(pk=document.order_id).update(sales_channel=SalesChannel.ONLINE)
+        self.assertEqual(self.confirm(document, True).status_code, 400)
+        self.assertIsNone(row(document)['granted_at'])
+
+    def test_only_within_24_hours_of_the_sale(self):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from store.models import Order
+        document = self.issue()
+        Order.objects.filter(pk=document.order_id).update(paid_at=timezone.now() - timedelta(hours=25))
+        res = self.confirm(document, True)
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('24 horas', res.data['detail'])
+        self.assertIsNone(row(document)['granted_at'])
+        Order.objects.filter(pk=document.order_id).update(paid_at=timezone.now() - timedelta(hours=23))
+        self.assertEqual(self.confirm(document, True).status_code, 200)
+
     def test_delivered_must_be_said(self):
         document = self.issue()
         client = APIClient()
@@ -173,12 +202,41 @@ class EmailTest(CopyBase):
         self.assertEqual(granted['granted_evidence']['effective_delivery'], False)
         self.assertNotIn(self.order.customer_email, str(granted['granted_evidence']))
 
-    def test_another_address_is_not_the_customer(self):
+    def test_any_address_outside_the_company_is_evidence_and_grants(self):
+        # Review of #506: a walk-in factura has no customer e-mail; staff send the PDF to whatever address the buyer
+        # gives. Any address that is not the company's own is a delivery: the grant is recorded (simplest safe
+        # option), and the audit still says it was not the order's own address.
         document = self.fiscal()
-        self.assertEqual(self.post(document='fiscal').status_code, 200)        # ALTERNATE: an accountant
-        self.assertIsNone(row(document)['granted_at'])
+        self.assertEqual(self.post(document='fiscal').status_code, 200)        # ALTERNATE: the buyer's accountant
+        granted = row(document)
+        self.assertEqual(granted['granted_method'], FiscalGrantMethod.EMAIL)
+        self.assertEqual(granted['granted_evidence']['order_address'], False)
         event = events(document, delivery.DOCUMENT_SENT_TO_OTHER_ADDRESS).get()
         self.assertNotIn(ALTERNATE, str(event.metadata))
+        self.assertTrue(delivery.has_customer_evidence(FiscalDocument.objects.get(pk=document.pk)))
+
+    def test_a_walk_in_sale_without_an_email_cannot_be_attested_after_sending_the_pdf(self):
+        from store.fiscal_void_services import attest_not_granted
+        from store.models import Order
+        Order.objects.filter(pk=self.order.pk).update(customer_email='')
+        self.order.refresh_from_db()
+        document = self.fiscal()
+        self.post(document='fiscal', to='comprador@correo.test', to_confirmation='comprador@correo.test')
+        with self.assertRaises(FiscalError):
+            attest_not_granted(FiscalDocument.objects.get(pk=document.pk), actor=self.admin, reason='NO SE ENTREGÓ')
+
+    def test_evidence_without_the_grant_still_closes_the_gate(self):
+        # An address outside the company e-mailed AFTER a «no otorgado» attestation: the attestation stays, the
+        # e-mail is evidence (what the void gate reads), and the contradiction is flagged.
+        from store.fiscal_void_services import attest_not_granted
+        document = self.fiscal()
+        attest_not_granted(document, actor=self.admin, reason='NO SE ENTREGÓ AL ADQUIRENTE')
+        self.assertFalse(delivery.has_customer_evidence(FiscalDocument.objects.get(pk=document.pk)))
+        self.post(document='fiscal')
+        document.refresh_from_db()
+        self.assertIsNotNone(document.not_granted_at)
+        self.assertTrue(delivery.has_customer_evidence(document))
+        self.assertTrue(events(document, delivery.DOCUMENT_DELIVERY_CONTRADICTION).exists())
 
     def test_a_company_mailbox_is_never_the_customer(self):
         from store.models import Order
@@ -186,6 +244,8 @@ class EmailTest(CopyBase):
         CompanySettings.objects.filter(company=self.company).update(fiscal_copy_email=self.order.customer_email)
         self.post(document='fiscal', to=self.order.customer_email, to_confirmation=self.order.customer_email)
         self.assertIsNone(row(document)['granted_at'])
+        self.assertTrue(events(document, delivery.DOCUMENT_SENT_TO_COMPANY_ADDRESS).exists())
+        self.assertFalse(delivery.has_customer_evidence(FiscalDocument.objects.get(pk=document.pk)))
 
         staff_mail = 'copy_admin@tienda.test'
         type(self.admin).objects.filter(pk=self.admin.pk).update(email=staff_mail)
