@@ -96,9 +96,9 @@ C=docker compose -f docker-compose.prod.yml --env-file deploy/.env.production
 # informa cada fecha dentro del plazo de 7 días (la más antigua primero), firma antes las boletas pagadas que quedaron
 # generadas (--sign-generated) y avisa de lo incierto y de lo vencido; nunca reenvía un resumen incierto. En
 # producción exige FISCAL_SUMMARY_AUTO_ACK=resumen-diario-automatico-<slug>: cambia SLUG_DE_LA_EMPRESA por el slug de
-# la empresa emisora al instalarla. HORA: el crontab usa la hora del SERVIDOR; el servidor está en America/Lima
-# (docs/despliegue-produccion.md, «Hora del servidor»; comprobar con `timedatectl` antes de instalar). Si estuviera
-# en UTC, la línea sería `30 4 * * *`. `flock -n -E 75` (otra pasada en curso: sale con 75 y no corre; además el
+# la empresa emisora al instalarla. HORA: el crontab usa la hora del SERVIDOR; prod-02 imprime `-05`
+# (America/Lima, verificado el 2026-12-05; volver a mirar `date +%z` antes de instalar). Si estuviera en UTC, la
+# línea sería `30 4 * * *`. `flock -n -E 75` (otra pasada en curso: sale con 75 y no corre; además el
 # comando toma un candado de PostgreSQL por empresa, compartido con la pasada manual), `timeout` DENTRO del
 # contenedor y un latido `== fiscal_daily_summary_auto <fecha> rc=N` por pasada. Interruptor:
 # `touch backups/FISCAL_SUMMARY_OFF`. Códigos: 0 bien, 3 pendiente en SUNAT, 2 rechazado, 5 vencido, 4 incierto,

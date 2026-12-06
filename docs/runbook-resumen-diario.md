@@ -114,7 +114,9 @@ SUNAT PRODUCCIÓN (BETA sólo con `--include-beta`, para ensayos):
    500). Retoma el ya firmado que nunca se empezó a enviar, o el de error de envío demostrado.
 3. Con `--sign-generated` (la línea programada lo lleva), firma antes las boletas **pagadas** que quedaron
    generadas sin firmar (alguien olvidó «Firmar comprobante»), con el mismo servicio que el panel, en la bitácora
-   como `fiscal_document_signed`. Las demás sin firmar sólo se avisan.
+   como `fiscal_document_signed`. A diferencia del panel, **no encola el ticket automático**: nada sale por la
+   impresora de la tienda a la mañana siguiente (se reimprime a mano si hace falta). Las demás sin firmar sólo se
+   avisan.
 4. **No envía**: lo vencido (más de 7 días: «ATENCIÓN … FUERA DE PLAZO», código 5), un resumen incierto o
    interrumpido (bloquea **sólo su fecha**, código 4), una fecha con un envío en curso desde el panel (código 3), ni
    boletas que estuvieron en un resumen **rechazado** (necesitan una persona, código 2).
@@ -134,7 +136,9 @@ empresa). Va en la línea del crontab; sin ella esa empresa se niega (código 1)
 **Alta.** Sólo con el GO escrito del propietario **«GO alta programador resumen diario prod-02»**, bajo el candado
 del servidor (`AGENTS.md` §10):
 
-1. Comprobar que el servidor está en hora de Lima (`timedatectl`); si estuviera en UTC, la línea va a las `30 4`.
+1. Hora del servidor: el crontab usa la del servidor. **Verificado el 2026-12-05: producción (prod-02) imprime
+   `-05` (America/Lima)**, así que la línea va a las `30 23`. Volver a mirarlo (`date +%z`) antes de instalar; si
+   algún día estuviera en UTC, la línea iría a las `30 4`.
 2. Antes, en seco: `fiscal_daily_summary --company <slug>` para cada fecha pendiente (plan, sin escribir).
 3. Instalar las dos líneas comentadas de `deploy/crontab.example` (la pasada y su aviso) con `crontab -e`,
    cambiando `SLUG_DE_LA_EMPRESA`.
