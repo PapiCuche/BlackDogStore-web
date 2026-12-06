@@ -29,10 +29,12 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .fiscal_config import FiscalConfigError, resolve_provider
+from .fiscal_note_services import FullCreditNoteExists
 from .fiscal_services import FiscalError
 from .fiscal_summary_services import CLAIM_IN_PROGRESS, CLAIM_INTERRUPTED, claim_state
 from .fiscal_views import (
-    CAP_FISCAL_ISSUE, CAP_FISCAL_VIEW, _NO_LEGACY_BRIDGE, _fiscal_document, issuing_credentials,
+    CAP_FISCAL_ISSUE, CAP_FISCAL_VIEW, _NO_LEGACY_BRIDGE, _fiscal_document, full_credit_note_refusal,
+    issuing_credentials,
 )
 from .fiscal_void_services import (
     FiscalVoidInProgress, FiscalVoidInterrupted, attest_not_granted, create_void_communication,
@@ -257,6 +259,9 @@ class AdminFiscalDocumentVoidView(APIView):
             void = create_void_communication(
                 document.company, targets=[(document, reason)],
                 request_key=request_key)
+        except FullCreditNoteExists as exc:
+            # La baja la frena una NC total viva: se nombra igual que en la nota.
+            return full_credit_note_refusal(exc)
         except FiscalError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         except FiscalConfigError as exc:
