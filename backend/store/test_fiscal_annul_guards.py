@@ -204,14 +204,79 @@ class CreditNoteReasonTest(Fiscal5aNoteBase):
 @override_settings(FISCAL_ENABLED=True, FISCAL_SOL_RUC='20100066603',
                    FISCAL_SOL_USER='MODDATOS', FISCAL_SOL_PASSWORD='moddatos')
 class CreditNoteReasonApiTest(Fiscal5aNoteBase):
-    def post(self, original, body):
+    def post(self, original, body, path='credit-notes'):
         if not hasattr(self, '_emisor'):
             self._emisor, _ = _p2d_member(self.company, 'annul_emisor',
                                           ['company.view', 'sales.fiscal.view', 'sales.fiscal.issue'])
         client = APIClient()
         client.force_authenticate(user=self._emisor)
         with override_settings(FISCAL_CERT_PEM=self._cert.decode(), FISCAL_KEY_PEM=self._key.decode()):
-            return client.post(f'/api/admin/fiscal-documents/{original.pk}/credit-notes/', body, format='json')
+            return client.post(f'/api/admin/fiscal-documents/{original.pk}/{path}/', body, format='json')
+
+    def stuck_note(self, original, key='lost-uuid'):
+        """A credit note left GENERATED: the number was spent and signing crashed."""
+        from store.fiscal_note_services import create_fiscal_note
+        note, _ = create_fiscal_note(original, note_type=FiscalDocumentType.CREDIT_NOTE, reason_code='01',
+                                     reason_description='ANULACION', request_key=key)
+        self.assertEqual(note.status, FiscalDocumentStatus.GENERATED)
+        return note
+
+    def test_the_note_payload_carries_its_key_and_reason(self):
+        res = self.post(self._accepted_invoice(),
+                        {'reason_code': '06', 'reason_description': 'DEVOLUCION', 'request_key': 'mi-clave'})
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data['request_key'], 'mi-clave')
+        self.assertEqual(res.data['note_reason_code'], '06')
+
+    def test_a_lost_key_is_answered_409_with_the_key_and_resuming_signs_it(self):
+        original = self._accepted_invoice()
+        stuck = self.stuck_note(original)
+        res = self.post(original, {'reason_code': '01', 'reason_description': 'ANULACION',
+                                   'request_key': 'new-uuid'})
+        self.assertEqual(res.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(res.data['code'], 'credit_note_pending_signature')
+        self.assertEqual(res.data['note']['id'], stuck.pk)
+        self.assertEqual(res.data['note']['identifier'], stuck.document_id)
+        self.assertEqual(res.data['note']['request_key'], 'lost-uuid')
+        self.assertEqual(res.data['note']['note_reason_code'], '01')
+        self.assertIn(f'Hay una nota de crédito generada sin firmar ({stuck.document_id})', res.data['detail'])
+        self.assertIn('Reintenta con su misma clave para firmarla', res.data['detail'])
+        stuck.refresh_from_db()
+        self.assertEqual(stuck.status, FiscalDocumentStatus.GENERATED, 'no se firma en una petición con otra clave')
+        self.series_nc.refresh_from_db()
+        self.assertEqual(self.series_nc.next_number, 2)
+
+        again = self.post(original, {'reason_code': res.data['note']['note_reason_code'],
+                                     'reason_description': 'ANULACION',
+                                     'request_key': res.data['note']['request_key']})
+        self.assertEqual(again.status_code, status.HTTP_200_OK)
+        self.assertEqual(again.data['id'], stuck.pk)
+        self.assertEqual(again.data['status'], FiscalDocumentStatus.SIGNED)
+        self.series_nc.refresh_from_db()
+        self.assertEqual(self.series_nc.next_number, 2)
+
+    def test_a_signed_live_note_keeps_the_refusal_and_names_it(self):
+        original = self._accepted_invoice()
+        first = self.post(original, {'reason_code': '01', 'reason_description': 'ANULACION', 'request_key': 'a'})
+        self.assertEqual(first.data['status'], FiscalDocumentStatus.SIGNED)
+        res = self.post(original, {'reason_code': '01', 'reason_description': 'ANULACION', 'request_key': 'b'})
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(res.data['code'], 'credit_note_exists')
+        self.assertEqual(res.data['note']['id'], first.data['id'])
+        self.assertEqual(res.data['note']['identifier'], first.data['identifier'])
+
+    def test_the_void_refusal_names_the_pending_note(self):
+        from store.fiscal_void_services import attest_not_granted
+        original = self._accepted_invoice()
+        actor, _ = _p2d_member(self.company, 'annul_attestor_api', ['company.view'])
+        attest_not_granted(original, actor=actor, reason='NUNCA SE ENTREGÓ AL ADQUIRENTE')
+        stuck = self.stuck_note(original)
+        res = self.post(original, {'reason': 'NO OTORGADA', 'request_key': 'ra-1'}, path='void')
+        self.assertEqual(res.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(res.data['code'], 'credit_note_pending_signature')
+        self.assertEqual(res.data['note']['request_key'], 'lost-uuid')
+        self.assertIn(f'Hay una nota de crédito generada sin firmar ({stuck.document_id})', res.data['detail'])
+        self.assertFalse(FiscalVoidCommunication.objects.exists())
 
     def test_the_endpoint_refuses_a_partial_reason_with_400_and_no_number(self):
         original = self._accepted_invoice()

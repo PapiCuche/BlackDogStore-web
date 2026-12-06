@@ -253,6 +253,9 @@ def document_payload(document: FiscalDocument) -> dict:
         'original_document_id': document.original_document_id,
         'note_reason_code': document.note_reason_code,
         'note_reason_description': document.note_reason_description,
+        # La clave de idempotencia de la nota. No es secreta: es la del propio cliente,
+        # y es lo único que reanuda una nota que quedó generada sin firmar.
+        'request_key': document.note_request_key,
         # El código y el mensaje de SUNAT ya vienen saneados por el adaptador.
         'response_code': document.sunat_response_code,
         'response_message': document.sunat_response_message,
@@ -534,6 +537,18 @@ class AdminOrderFiscalDocumentView(APIView):
         )
 
 
+def full_credit_note_refusal(exc) -> Response:
+    """
+    H4 dicho con la nota que lo causa. Una NC GENERADA sin firmar es 409
+    `credit_note_pending_signature`, con su id, número, clave y motivo: el cliente la
+    reanuda repitiendo ESA clave (nunca se firma en una petición que trajo otra). Una
+    firmada o posterior mantiene el 400 de siempre, ahora con su id y número.
+    """
+    return Response({'detail': str(exc), 'code': exc.code, 'note': exc.note_payload()},
+                    status=(status.HTTP_409_CONFLICT if exc.pending_signature
+                            else status.HTTP_400_BAD_REQUEST))
+
+
 def _parse_note_amount(raw) -> "Decimal | None":
     """Un importe del cuerpo, si viene. Vacío = ausente. Basura = error."""
     from decimal import Decimal, InvalidOperation
@@ -571,7 +586,9 @@ class _AdminFiscalNoteView(APIView):
     note_type: str = ''
 
     def post(self, request, pk):
-        from .fiscal_note_services import FiscalNoteConflict, create_fiscal_note, sign_fiscal_note
+        from .fiscal_note_services import (
+            FiscalNoteConflict, FullCreditNoteExists, create_fiscal_note, sign_fiscal_note,
+        )
 
         original, error = _fiscal_document(request, pk, CAP_FISCAL_ISSUE)
         if error:
@@ -649,6 +666,8 @@ class _AdminFiscalNoteView(APIView):
             # La clave ya atendió otra petición: no es un error del contenido, es un choque.
             return Response({'detail': str(exc), 'code': 'request_key_conflict'},
                             status=status.HTTP_409_CONFLICT)
+        except FullCreditNoteExists as exc:
+            return full_credit_note_refusal(exc)
         except FiscalError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         except FiscalConfigError as exc:

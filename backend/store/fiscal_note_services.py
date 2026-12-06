@@ -85,6 +85,45 @@ class FiscalNoteConflict(FiscalError):
     """La clave de idempotencia ya atendió OTRA petición sobre este original (409)."""
 
 
+class FullCreditNoteExists(FiscalError):
+    """
+    El original ya tiene una NC total VIVA (H4), y se dice CUÁL.
+
+    Si esa nota está GENERADA SIN FIRMAR (`pending_signature`), la petición nueva no es
+    una segunda nota: es casi siempre la misma, reintentada con otra clave porque el
+    cliente perdió la suya tras un fallo al firmar. No se firma aquí —una petición con
+    otra clave no reanuda nada en silencio—: se devuelven la nota y su clave para que el
+    cliente la reanude EXPLÍCITAMENTE con esa misma clave. Sin esto la nota bloquearía
+    para siempre la NC y la baja del comprobante.
+    """
+
+    def __init__(self, original: FiscalDocument, note: FiscalDocument, *, for_void: bool = False):
+        self.note = note
+        self.pending_signature = note.status in _UNSIGNED_STATES
+        if self.pending_signature:
+            tail = ('No se da de baja mientras esa nota exista.' if for_void
+                    else 'No se emite una segunda.')
+            message = (f'Hay una nota de crédito generada sin firmar ({note.document_id}) sobre '
+                       f'{original.document_id}. Reintenta con su misma clave para firmarla. {tail}')
+        elif for_void:
+            message = (f'{original.document_id} tiene la nota de crédito {note.document_id} '
+                       f'({note.get_status_display().lower()}) que lo anula por completo: no se da de baja.')
+        else:
+            message = (f'{original.document_id} ya tiene la nota de crédito {note.document_id} '
+                       f'({note.get_status_display().lower()}), que lo anula por completo: no se emite una '
+                       f'segunda. Sólo si SUNAT la rechaza o se da de baja se puede emitir otra.')
+        super().__init__(message)
+
+    @property
+    def code(self) -> str:
+        return 'credit_note_pending_signature' if self.pending_signature else 'credit_note_exists'
+
+    def note_payload(self) -> dict:
+        """Lo que el cliente necesita para reanudarla. La clave no es secreta: es la suya."""
+        return {'id': self.note.pk, 'identifier': self.note.document_id, 'status': self.note.status,
+                'request_key': self.note.note_request_key, 'note_reason_code': self.note.note_reason_code}
+
+
 def _dead_unsigned_note_q():
     """
     Las notas sin firmar que YA NO pueden firmarse ni reanudarse, y por eso no
@@ -145,10 +184,7 @@ def live_full_credit_note(original: FiscalDocument, *, exclude_pk=None) -> Fisca
 def _refuse_second_full_credit_note(original: FiscalDocument, *, exclude_pk=None) -> None:
     live = live_full_credit_note(original, exclude_pk=exclude_pk)
     if live is not None:
-        raise FiscalError(
-            f'{original.document_id} ya tiene la nota de crédito {live.document_id} '
-            f'({live.get_status_display().lower()}), que lo anula por completo: no se emite una segunda. '
-            f'Sólo si SUNAT la rechaza o se da de baja se puede emitir otra.')
+        raise FullCreditNoteExists(original, live)
 
 
 def _original_is_eligible(original: FiscalDocument) -> None:

@@ -351,13 +351,13 @@ def check_void_eligible(document: FiscalDocument, *, today=None) -> None:
     # Y en sentido inverso de la nota: una NC total VIVA —aún sin aceptar— ya anula el
     # comprobante. Dar de baja su numeración mientras esa nota viaja dejaría dos
     # anulaciones en vuelo, y la nota ya niega una baja viva (`_original_is_eligible`).
-    from .fiscal_note_services import live_full_credit_note
+    from .fiscal_note_services import FullCreditNoteExists, live_full_credit_note
 
     nota = live_full_credit_note(document)
     if nota is not None:
-        raise FiscalError(
-            f'{document.document_id} tiene la nota de crédito {nota.document_id} '
-            f'({nota.get_status_display().lower()}) que lo anula por completo: no se da de baja.')
+        # Si está GENERADA sin firmar, el rechazo la nombra igual que el de la nota:
+        # con su clave, para que se reanude (o la decida el contador).
+        raise FullCreditNoteExists(document, nota, for_void=True)
 
     if FiscalVoidCommunicationDocument.objects.filter(
             document=document, superseded=False).exists():
