@@ -317,7 +317,7 @@ class _CompanyPass:
                 self._skip(f'{document.document_id}: venta sin fecha de pago; no se firma automáticamente (la fecha '
                            f'del comprobante sería la de la firma). Firmarla desde el panel tras revisarla.')
                 return False
-            fresh = FiscalDocument.objects.select_for_update().select_related('order').get(pk=document.pk)
+            fresh = FiscalDocument.objects.select_for_update(of=('self',)).select_related('order').get(pk=document.pk)
             if fresh.status != FiscalDocumentStatus.GENERATED or fresh.signed_xml:
                 return False  # somebody (the panel) signed it meanwhile: theirs stands
             signed = sign_fiscal_document(fresh, key_pem=credentials['key_pem'], cert_pem=credentials['cert_pem'],
