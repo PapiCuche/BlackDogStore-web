@@ -1,5 +1,34 @@
 # Decisiones técnicas
 
+## DEC-FISCAL-2026-12 — Decisiones del propietario sobre la operación fiscal y el Trade-In (2026-12-05/06)
+
+- **Resumen diario:**
+  - Se envía solo, todos los días a las 23:30 (America/Lima), con `fiscal_daily_summary_auto`.
+  - La tarea programada se instala sólo con «GO alta programador resumen diario prod-02».
+  - Mientras no exista, una persona envía el resumen a mano.
+- **Correo de copia fiscal:**
+  - Uno por empresa, configurable en Configuración y nunca escrito en el código.
+  - Black Dog Store usa el correo de la tienda.
+  - Copias automáticas de facturas, boletas, notas y bajas aceptadas, con XML, PDF y CDR.
+- **Entrega al cliente:** cuenta como ENTREGADO sólo con evidencia fiable:
+  - confirmación en Caja;
+  - correo a una dirección que no sea de la empresa;
+  - descarga del cliente desde su cuenta.
+  
+  No cuentan las descargas internas ni las impresiones sin confirmar. La declaración «no otorgado» queda auditada y nunca oculta evidencia.
+- **Anular** requiere la capacidad `sales.fiscal.annul`.
+  - Se concede por empresa; ningún rol la tiene por defecto.
+  - Pueden recibirla MASTER, Administrador o Ventas.
+  - El servidor decide el mecanismo: baja, resumen con condición 3, nota de crédito o bloqueo.
+  - Nunca se revierten cobros ni Kardex automáticamente.
+- **Notas sobre boletas:** viajan en su propio resumen diario, separado del de las boletas, para aislar los rechazos.
+- **Trade-In:**
+  - Precios base por EMPRESA, sin precio por sucursal.
+  - «NO ELEGIBLE» pasa a «NO APTO PARA RECEPCIÓN», con causa y acción.
+  - El máximo de compra es un tope duro; una excepción espera decisión.
+  - Las fotos de estado obligatorias son una opción por empresa, apagada por defecto.
+- **R19:** se despliega master con la protección de licencias de portadas (#489). Las 29 portadas sin licencia se reemplazan después; nada se borra.
+
 ## DEC-INV-AI-SAFETY-01 (BORRADOR en rama feat/inv-safe-text-preview-01)
 
 La IA solo propone candidatos de inventario; nunca recibe autorización para modificar stock, costos, precios, publicación, pagos ni comprobantes. El operador revisa y los servicios actuales de Django validan y escriben. La entrada externa se considera dato no confiable; los IMEI completos y los costos se protegen. Claves API únicamente en despliegue (backend, apagado por defecto); las funcionalidades manuales no dependen de la IA. Roadmap y controles detallados: docs/inventory-ai-safe-rollout.md. SIN cambiar arquitectura crítica o esquema en esta fase.
