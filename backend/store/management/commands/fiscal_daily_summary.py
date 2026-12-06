@@ -561,6 +561,7 @@ class Command(BaseCommand):
     def _uncertain(company, environment):
         return (FiscalDailySummary.objects.filter(company=company, environment=environment,
                                                   status=FiscalSummaryStatus.SUBMISSION_UNKNOWN)
+                .exclude(lines__condition_code='3')     # a boleta's baja is its request's: never blocks a run
                 .defer('cdr_raw', 'cdr_zip').order_by('pk'))
 
     @staticmethod
@@ -572,6 +573,7 @@ class Command(BaseCommand):
         """Claims older than the window that never finalized (the same rule as `claim_state`)."""
         return (FiscalDailySummary.objects.filter(company=company, environment=environment, status__in=_RESUMABLE,
                                                   ticket='', submitting_since__lt=cls._stale_limit())
+                .exclude(lines__condition_code='3')     # a boleta's baja is its request's: never blocks a run
                 .defer('cdr_raw', 'cdr_zip').order_by('pk'))
 
     @classmethod
@@ -579,6 +581,7 @@ class Command(BaseCommand):
         """Claims inside the window: a send somebody else is making right now."""
         return (FiscalDailySummary.objects.filter(company=company, environment=environment, status__in=_RESUMABLE,
                                                   ticket='', submitting_since__gte=cls._stale_limit())
+                .exclude(lines__condition_code='3')     # a boleta's baja is its request's: never blocks a run
                 .defer('cdr_raw', 'cdr_zip').order_by('pk'))
 
     @staticmethod

@@ -224,15 +224,76 @@ def is_void_summary(summary) -> bool:
     return summary.lines.filter(condition_code=CONDITION_VOID).exists()
 
 
+def boleta_void_deadline(document):
+    """
+    The last day of a boleta's baja, or None when it is not provable: its issue date in Lima + 7, once an ACCEPTED
+    summary informed it. RS 097-2012 art. 14.2 counts from the day after the summary's CDR (from 01-01-2027, from the
+    generation), never before the issue: the issue date is the stricter clock, the one SUNAT's validation 2957 uses.
+    """
+    informed = informing_line(document)
+    if informed is None or not informed.summary.is_accepted:
+        return None
+    issued = timezone.localtime(document.issued_at, timezone.get_default_timezone()).date()
+    return issued + timedelta(days=7)
+
+
+class FiscalVoidSummaryBlocked(FiscalError):
+    """A baja summary may not be sent now; `code` says why (the annulment engine's intervention code)."""
+
+    def __init__(self, code: str, detail: str):
+        super().__init__(detail)
+        self.code = code
+
+
+def void_summary_blocked_reason(summary, *, today=None):
+    """
+    `(code, detail)` when a baja summary (condition 3) may not be sent, or None. EVERY condition of the void, read on
+    the boletas as they are now — the caller holds their row locks (review of #514): the request that owns the line
+    is still open and not stopped for review, no delivery evidence, the «no otorgado» attestation, still informed by
+    an accepted summary, within the deadline, and no live note. The same gate whoever sends it.
+    """
+    from .fiscal_delivery import has_customer_evidence
+    from .fiscal_void_services import _live_note_against
+    from .models import FISCAL_ANNULMENT_OPEN_STATES, FiscalAnnulmentRequest
+
+    today = today or timezone.localdate(timezone=timezone.get_default_timezone())
+    for line in summary.lines.filter(condition_code=CONDITION_VOID, superseded=False).select_related('document'):
+        boleta = FiscalDocument.objects.defer('cdr_raw', 'cdr_zip').get(pk=line.document_id)
+        owner = FiscalAnnulmentRequest.objects.filter(summary_line=line).first()
+        if owner is None or owner.status not in FISCAL_ANNULMENT_OPEN_STATES:
+            return 'request_not_open', (f'La baja de {boleta.document_id} no tiene una solicitud de anulación abierta '
+                                        f'que la respalde: no se transmite. Se gestiona desde Anulaciones y ajustes.')
+        if has_customer_evidence(boleta):
+            return 'delivery_evidence', (f'{boleta.document_id} tiene evidencia de entrega al cliente: su baja no se '
+                                         f'transmite. REQUIERE REVISIÓN; corresponde una nota de crédito.')
+        if boleta.not_granted_at is None:
+            return 'attestation_missing', (f'{boleta.document_id} ya no tiene la atestación firmada de que no se '
+                                           f'entregó: su baja no se transmite. REQUIERE REVISIÓN.')
+        limit = boleta_void_deadline(boleta)
+        if limit is None:
+            return 'state_uncertain', (f'{boleta.document_id} no está informada por un resumen aceptado: su baja no '
+                                       f'se transmite. REQUIERE REVISIÓN.')
+        if today > limit:
+            return 'deadline_passed', (f'El plazo para dar de baja {boleta.document_id} venció el {limit.isoformat()}: '
+                                       f'no se transmite. REQUIERE REVISIÓN; corresponde una nota de crédito.')
+        note = _live_note_against(boleta)
+        if note is not None:
+            return 'note_in_flight', (f'{boleta.document_id} tiene la nota {note.document_id} en curso o aceptada: su '
+                                      f'baja no se transmite. REQUIERE REVISIÓN.')
+    return None
+
+
 def create_void_summary(document, *, key_pem: bytes, cert_pem: bytes, credentials_environment: str | None = None,
-                        issue_date: date | None = None) -> FiscalDailySummaryDocument:
+                        issue_date: date | None = None, owner=None) -> FiscalDailySummaryDocument:
     """
     The boleta's baja: a summary of its own with ONE line, condition 3 («anulado»), of the boleta's issue date
     (RS 097-2012 art. 14.2: «un resumen diario correspondiente al día de emisión»), generated AND signed as one act —
     the same builder, signature and correlativo reservation as any summary. Returns the line.
 
     Under the boleta's row lock: the boleta must be INFORMED by a live condition-1 line in an ACCEPTED summary, and
-    have no live void line (the partial unique index backs that). Its own summary, never mixed with the day's
+    have no live void line (the partial unique index backs that). A live void line of THIS request (`owner`) is
+    returned as is; one of any other request — or of none — refuses (review of #514): never two bajas, never one a
+    request does not own. Its own summary, never mixed with the day's
     condition-1 lines: a rejection of one never frees the other. Sending is `submit_daily_summary`, polling
     `poll_daily_summary`; the caller (the annulment engine) re-checks the void's conditions before each.
     """
@@ -249,10 +310,22 @@ def create_void_summary(document, *, key_pem: bytes, cert_pem: bytes, credential
                 f'todavía (primero se informa).')
         existing = void_line(boleta)
         if existing is not None:
-            return existing
+            if owner is not None and existing.annulment_requests.filter(pk=owner.pk).exists():
+                return existing
+            raise FiscalError(
+                f'{boleta.document_id} ya tiene una baja en curso ({existing.summary.identifier}): no se arma otra.')
         reference_date = timezone.localtime(boleta.issued_at, timezone.get_default_timezone()).date()
-        summary = _create_summary(boleta.company, boleta.environment, reference_date, issue_date, [boleta],
-                                  condition_code=CONDITION_VOID)
+        summary = None
+        for _attempt in range(2):
+            try:
+                summary = _create_summary(boleta.company, boleta.environment, reference_date, issue_date, [boleta],
+                                          condition_code=CONDITION_VOID)
+                break
+            except IntegrityError:
+                # Review of #514: another generation took the same summary number at once. Once retried; then said.
+                continue
+        if summary is None:
+            raise FiscalError('Otro resumen tomó el mismo número a la vez: reintente en un momento.')
         sign_daily_summary(summary, key_pem=key_pem, cert_pem=cert_pem,
                            credentials_environment=credentials_environment)
         return summary.lines.get()
@@ -418,8 +491,20 @@ def submit_daily_summary(summary: FiscalDailySummary, provider, *, actor=None
 
     # CLAIM bajo bloqueo.
     limite = timezone.now() - timedelta(minutes=STALE_SUBMISSION_MINUTES)
+    voids = list(summary.lines.filter(condition_code=CONDITION_VOID).order_by('document_id')
+                 .values_list('document_id', flat=True))
     with transaction.atomic():
+        if voids:
+            # FISCAL-ANNUL-01 PR-5, review of #514: a baja summary (condition 3) goes out only through the void's
+            # gate, whoever sends it. Its boletas are locked FIRST, in pk order, then the summary — the order of the
+            # RA and of a delivery being recorded — and the gate is read under those locks, in the same scope as the
+            # claim: a delivery being recorded makes the send wait; one already recorded refuses it.
+            list(FiscalDocument.objects.select_for_update().filter(pk__in=voids).order_by('pk').only('pk'))
         fresh = FiscalDailySummary.objects.select_for_update().get(pk=summary.pk)
+        if voids and not fresh.ticket and not fresh.is_accepted:
+            blocked = void_summary_blocked_reason(fresh)
+            if blocked is not None:
+                raise FiscalVoidSummaryBlocked(*blocked)
         if fresh.is_accepted:
             return fresh
         if fresh.ticket:

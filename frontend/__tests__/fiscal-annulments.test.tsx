@@ -49,7 +49,9 @@ jest.mock('@/app/lib/fiscal', () => {
 });
 
 /* eslint-disable @typescript-eslint/no-require-imports */
-const { ANNULMENT_STATUSES, DecisionChangedError, annulmentStatusLabel } = require('@/app/lib/fiscal-annulments');
+const {
+  ANNULMENT_STATUSES, DecisionChangedError, MECHANISM_LABELS, annulmentArtifactStatusLabel, annulmentStatusLabel,
+} = require('@/app/lib/fiscal-annulments');
 const { AnnulmentStatusBadge } = require('@/app/admin/components/fiscal-annulments/AnnulmentStatusBadge');
 const { AnnulmentRequestDialog } = require('@/app/admin/components/fiscal-annulments/AnnulmentRequestDialog');
 const { AnnulmentDetail } = require('@/app/admin/components/fiscal-annulments/AnnulmentDetail');
@@ -123,7 +125,7 @@ describe('los estados de la solicitud', () => {
   it('cubre los diez estados y nunca dice «anulado» ni «dado de baja» antes de que SUNAT acepte', () => {
     expect(ANNULMENT_STATUSES).toHaveLength(10);
     for (const status of ANNULMENT_STATUSES) {
-      for (const mechanism of ['ra', 'credit_note', 'blocked']) {
+      for (const mechanism of ['ra', 'rc_void', 'credit_note', 'blocked']) {
         // Aunque llegara `is_annulled` por error: sólo `aceptada` lo dice.
         const label = annulmentStatusLabel({ status, mechanism, is_annulled: status !== 'aceptada' });
         expect(label).toBeTruthy();
@@ -143,6 +145,14 @@ describe('los estados de la solicitud', () => {
       .toBe('Resultado incierto: se consulta, no se reenvía');
     expect(annulmentStatusLabel({ status: 'pendiente_respuesta', mechanism: 'ra', is_annulled: false }))
       .toBe('Baja solicitada — esperando a SUNAT');
+  });
+
+  it('la baja por resumen diario tiene su propio nombre y sus propios textos', () => {
+    expect(MECHANISM_LABELS.rc_void).toBe('Baja por resumen diario');
+    expect(annulmentStatusLabel({ status: 'pendiente_respuesta', mechanism: 'rc_void', is_annulled: false }))
+      .toBe('Baja enviada en resumen diario — esperando a SUNAT');
+    expect(annulmentStatusLabel({ status: 'aceptada', mechanism: 'rc_void', is_annulled: true }))
+      .toBe('Dada de baja por resumen diario (SUNAT aceptó)');
   });
 
   it('la marca pinta la misma etiqueta', () => {
@@ -203,6 +213,21 @@ describe('«Solicitar anulación o ajuste»', () => {
     expect(screen.getByText(/PRUEBA/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Emitir comunicación de baja' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Emitir nota de crédito' })).not.toBeInTheDocument();
+  });
+
+  it('una baja por resumen diario: el mecanismo, el plazo y el verbo exacto', async () => {
+    mockPreview.mockResolvedValue(preview({
+      identifier: 'B001-9', confirm_with: 'B001-9', mechanism: 'rc_void', rule: 'M15', note_reason_code: '',
+      detail: '', emits: 'Resumen diario con B001-9 en condición 3 (baja)', void_deadline: '2026-12-12',
+      environment: 'beta',
+    }));
+    render(<AnnulmentRequestDialog document={{ id: 11, identifier: 'B001-9' }} onClose={jest.fn()} onCreated={jest.fn()} />);
+    await fillUntilPreview();
+    const section = await screen.findByRole('region', { name: 'Lo que decidió el servidor' });
+    expect(within(section).getByText('Baja por resumen diario')).toBeInTheDocument();
+    expect(within(section).getByText('Plazo de la baja: hasta el 2026-12-12')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Emitir baja por resumen diario' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /comunicación de baja|nota de crédito/ })).not.toBeInTheDocument();
   });
 
   it('un bloqueo muestra su motivo y no ofrece confirmar', async () => {
@@ -347,6 +372,37 @@ describe('el detalle de una solicitud', () => {
     fireEvent.click(confirm);
     await waitFor(() => expect(mockWithdraw).toHaveBeenCalledWith(5, 'SE ENTREGÓ, CORRESPONDE NOTA'));
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
+  });
+
+  it('una baja por resumen diario muestra el resumen, su estado y su ticket, sin descargas de nota', () => {
+    render(<AnnulmentDetail request={request({
+      document: { ...request().document, identifier: 'B001-9', document_type_label: 'Boleta' },
+      identifier: 'B001-9', mechanism: 'rc_void', mechanism_label: '', status: 'pendiente_respuesta',
+      artifact: { type: 'rc_void', id: 30, identifier: 'RC-20261205-2', status: 'submitted', status_label: '',
+                  ticket: 'T-777', condition_code: '3', has_xml: true, has_cdr: false },
+    })} canAnnul onChanged={jest.fn()} onClose={jest.fn()} />);
+    expect(screen.getByRole('heading', { name: 'Resumen diario (baja)' })).toBeInTheDocument();
+    expect(screen.getByText('Baja por resumen diario')).toBeInTheDocument();
+    expect(screen.getByText('RC-20261205-2')).toBeInTheDocument();
+    expect(screen.getByText('Enviado (ticket recibido)')).toBeInTheDocument();
+    expect(screen.getByText('T-777')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /de RC-20261205-2/ })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Comunicación de baja|Nota de crédito/)).not.toBeInTheDocument();
+  });
+
+  it('los estados del resumen se nombran aunque el servidor no mande la etiqueta', () => {
+    const summary = (status: string) => ({ type: 'rc_void', status, status_label: '' });
+    expect(annulmentArtifactStatusLabel(summary('generated'))).toBe('Generado');
+    expect(annulmentArtifactStatusLabel(summary('signed'))).toBe('Firmado');
+    expect(annulmentArtifactStatusLabel(summary('submitted'))).toBe('Enviado (ticket recibido)');
+    expect(annulmentArtifactStatusLabel(summary('accepted'))).toBe('Aceptado por SUNAT');
+    expect(annulmentArtifactStatusLabel(summary('accepted_observed'))).toBe('Aceptado con observaciones');
+    expect(annulmentArtifactStatusLabel(summary('rejected'))).toBe('Rechazado por SUNAT');
+    expect(annulmentArtifactStatusLabel(summary('submission_error'))).toBe('Error de envío (no transmitido)');
+    expect(annulmentArtifactStatusLabel(summary('submission_unknown'))).toBe('Envío con resultado incierto');
+    // La etiqueta del servidor manda; un estado desconocido se muestra tal cual.
+    expect(annulmentArtifactStatusLabel({ type: 'rc_void', status: 'accepted', status_label: 'Aceptado' })).toBe('Aceptado');
+    expect(annulmentArtifactStatusLabel(summary('otro'))).toBe('otro');
   });
 
   it('un bloqueo muestra su código y su motivo; una intervención, su código', () => {

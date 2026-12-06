@@ -156,18 +156,12 @@ def deadline_for(document: FiscalDocument):
       art. 14.2 counts from the day after the summary's CDR (or the generation, from 01-01-2027), which is never
       before the issue: the issue date is the stricter clock, and the one SUNAT's validation 2957 uses.
     """
-    from datetime import timedelta
-
-    from .fiscal_summary_services import informing_line
-    from .fiscal_void_services import VOID_PLAZO_DAYS, void_deadline
+    from .fiscal_summary_services import boleta_void_deadline
+    from .fiscal_void_services import void_deadline
 
     if document.document_type != FiscalDocumentType.RECEIPT:
         return void_deadline(document)
-    informed = informing_line(document)
-    if informed is None or not informed.summary.is_accepted:
-        return None
-    issued = timezone.localtime(document.issued_at, timezone.get_default_timezone()).date()
-    return issued + timedelta(days=VOID_PLAZO_DAYS)
+    return boleta_void_deadline(document)
 
 
 # --- preview --------------------------------------------------------------------------------------
@@ -454,17 +448,9 @@ def create_request(document: FiscalDocument, *, intent: str, reason: str, reques
 # --- re-checking a void ---------------------------------------------------------------------------
 
 def _customer_evidence(document) -> bool:
-    """
-    Evidence that the paper reached the customer. With PR-4 (`fiscal_delivery`) this also reads the customer events
-    on record (a «no otorgado» attestation never erases them); without it, the grant. Its ABSENCE proves nothing.
-    """
-    # TODO(FISCAL-ANNUL-01): remove this fallback once #506 (`fiscal_delivery`) and #507 are both in master.
-    try:
-        from .fiscal_delivery import has_customer_evidence
-    except ModuleNotFoundError as exc:
-        if exc.name != 'store.fiscal_delivery':
-            raise
-        return document.granted_at is not None      # #506 not merged yet: the grant is the only evidence
+    """Evidence that the paper reached the customer (#506, `fiscal_delivery`). Its ABSENCE proves nothing."""
+    from .fiscal_delivery import has_customer_evidence
+
     return has_customer_evidence(document)
 
 
@@ -608,13 +594,19 @@ def _prepare_summary_void(req, credentials, *, actor, request) -> None:
     with summary_run_lock(req.company):
         with transaction.atomic():
             FiscalDocument.objects.select_for_update().filter(pk=req.document_id).only('pk').first()
+            # Review of #514: the request itself, under the boleta's lock (the order a withdrawal takes too). A
+            # request withdrawn — or prepared by another call — meanwhile gets nothing built.
+            current = FiscalAnnulmentRequest.objects.select_for_update().get(pk=req.pk)
+            if current.status not in (S.REQUESTED, S.VALIDATION_PENDING) or current.summary_line_id:
+                return
             refusal = void_refusal(req)
             if refusal is not None:
                 intervene(req, *refusal, actor=actor, request=request)
                 return
             line = create_void_summary(
                 FiscalDocument.objects.get(pk=req.document_id), key_pem=credentials['key_pem'],
-                cert_pem=credentials['cert_pem'], credentials_environment=credentials.get('environment'))
+                cert_pem=credentials['cert_pem'], credentials_environment=credentials.get('environment'),
+                owner=current)
             FiscalAnnulmentRequest.objects.filter(pk=req.pk).update(summary_line=line)
             _audit(req, 'fiscal_annulment_summary_void_created', actor=actor, request=request,
                    summary=line.summary.identifier)
@@ -638,11 +630,14 @@ def send(req: FiscalAnnulmentRequest, provider, *, actor=None, request=None) -> 
         return req
     try:
         if req.summary_line_id:
-            from .fiscal_summary_services import submit_daily_summary
+            from .fiscal_summary_services import FiscalVoidSummaryBlocked, submit_daily_summary
 
-            if not _locked_void_check(req, actor=actor, request=request):
-                return FiscalAnnulmentRequest.objects.get(pk=req.pk)
-            submit_daily_summary(req.summary_line.summary, provider, actor=actor)
+            # Review of #514: the void's gate runs INSIDE the send's claim, under the boleta and summary locks
+            # (`submit_daily_summary`): one lock scope for the checks and the claim.
+            try:
+                submit_daily_summary(req.summary_line.summary, provider, actor=actor)
+            except FiscalVoidSummaryBlocked as exc:
+                return intervene(req, exc.code, str(exc), actor=actor, request=request)
         elif req.void_communication_id:
             from .fiscal_void_services import submit_void_communication
 

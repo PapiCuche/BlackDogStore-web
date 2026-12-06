@@ -26,8 +26,8 @@ from .fiscal_config import (
 )
 from .fiscal_services import FiscalError
 from .fiscal_summary_services import (
-    FiscalSummaryInProgress, FiscalSummaryInterrupted, generate_and_sign_daily_summaries, poll_daily_summary,
-    submit_daily_summary,
+    FiscalSummaryInProgress, FiscalSummaryInterrupted, FiscalSummaryRunBusy, generate_and_sign_daily_summaries,
+    poll_daily_summary, submit_daily_summary, summary_run_lock,
 )
 from .fiscal_views import (
     CAP_FISCAL_ISSUE, CAP_FISCAL_VIEW, _NO_LEGACY_BRIDGE, issuing_credentials, provider_or_refusal,
@@ -65,13 +65,15 @@ def summary_payload(summary: FiscalDailySummary) -> dict:
     # Una marca de envío puesta: o hay un envío en curso, o uno murió a mitad y pudo
     # salir (revisión de #497). En ninguno de los dos casos se ofrece enviar.
     # Una marca vieja (envío interrumpido) es incierta: se ofrece revisar, nunca enviar.
-    from .fiscal_summary_services import CLAIM_IN_PROGRESS, CLAIM_INTERRUPTED, claim_state
+    from .fiscal_summary_services import CLAIM_IN_PROGRESS, CLAIM_INTERRUPTED, claim_state, is_void_summary
 
     claim = claim_state(summary) if not summary.ticket else ''
     submission_in_progress = claim == CLAIM_IN_PROGRESS
     submission_interrupted = claim == CLAIM_INTERRUPTED
+    # FISCAL-ANNUL-01 PR-5: a boleta's baja (condition 3) is sent by its annulment request, never from here.
+    void_summary = is_void_summary(summary)
     can_submit = summary.status in (
-        FiscalSummaryStatus.SIGNED, FiscalSummaryStatus.SUBMISSION_ERROR) and not claim
+        FiscalSummaryStatus.SIGNED, FiscalSummaryStatus.SUBMISSION_ERROR) and not claim and not void_summary
     can_poll = bool(summary.ticket) and summary.status == FiscalSummaryStatus.SUBMITTED
     can_recover = summary.status == FiscalSummaryStatus.SUBMISSION_UNKNOWN or submission_interrupted
     return {
@@ -85,6 +87,7 @@ def summary_payload(summary: FiscalDailySummary) -> dict:
         'status_label': summary.get_status_display(),
         'ticket': summary.ticket,
         'lines': summary.lines.count(),
+        'is_void_summary': void_summary,
         'response_code': summary.sunat_response_code,
         'response_message': summary.sunat_response_message,
         'is_accepted': summary.is_accepted,
@@ -162,11 +165,16 @@ class AdminFiscalSummaryListView(APIView):
         try:
             environment = resolve_environment(company)
             # Generar y firmar es UN acto: si la firma falla, no queda ningún RC y
-            # las boletas vuelven a estar disponibles (revisión de #176).
-            signed = generate_and_sign_daily_summaries(
-                company, reference_date, environment,
-                key_pem=credentials['key_pem'], cert_pem=credentials['cert_pem'],
-                credentials_environment=credentials.get('environment'))
+            # las boletas vuelven a estar disponibles (revisión de #176). Bajo el candado
+            # del resumen de la empresa, el de los comandos (revisión de #514): un número
+            # de resumen nunca choca con una pasada programada o manual.
+            with summary_run_lock(company):
+                signed = generate_and_sign_daily_summaries(
+                    company, reference_date, environment,
+                    key_pem=credentials['key_pem'], cert_pem=credentials['cert_pem'],
+                    credentials_environment=credentials.get('environment'))
+        except FiscalSummaryRunBusy as exc:
+            return Response({'detail': str(exc), 'code': 'summary_run_busy'}, status=status.HTTP_409_CONFLICT)
         except FiscalConfigError as exc:
             return Response(
                 {'detail': str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
@@ -215,6 +223,20 @@ class AdminFiscalSummarySubmitView(APIView):
         company, summary, error = _summary(request, pk, CAP_FISCAL_ISSUE)
         if error:
             return error
+        from .fiscal_summary_services import is_void_summary
+        from .fiscal_views import audit_refusal
+        from .models import FiscalEnvironment
+        from .tenancy import has_capability
+
+        if (is_void_summary(summary) and summary.environment == FiscalEnvironment.PRODUCTION
+                and not has_capability(request.user, company, 'sales.fiscal.annul')):
+            # Review of #514: a boleta's baja asks the annulment authority too in production (ADR Q8); and whoever
+            # sends it, `submit_daily_summary` applies the void's gate under the boletas' locks.
+            audit_refusal(request, company, action='fiscal_annul_refused', reason='missing_capability',
+                          endpoint=request.path, target_type='fiscal_daily_summary', target_id=summary.pk)
+            return Response({'detail': 'En producción, enviar la baja de una boleta exige el permiso «Anular o '
+                                       'ajustar comprobantes electrónicos».', 'code': 'annul_capability_required'},
+                            status=status.HTTP_403_FORBIDDEN)
         provider, refused = provider_or_refusal(
             request, company, resolver=resolve_provider, issuer_tax_id=_summary_issuer(summary),
             environment=summary.environment, endpoint='fiscal_summary',

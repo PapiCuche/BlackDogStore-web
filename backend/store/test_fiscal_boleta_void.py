@@ -100,6 +100,17 @@ class _Boletas(manual._Base):
         attest_not_granted(boleta, actor=self.issuer, reason='NUNCA SE ENTREGÓ AL ADQUIRENTE')
         return FiscalDocument.objects.get(pk=boleta.pk)
 
+    def owned_void(self, boleta=None, *, key='own'):
+        """A baja summary as the engine makes it: an open request owns its line (review of #514)."""
+        from store import fiscal_annulment_services as engine
+        boleta = boleta or self.attest(self.informed())
+        req, _ = engine.create_request(boleta, intent=rules.INTENT_ANNUL, reason='VENTA NO REALIZADA',
+                                       request_key=key, confirm=boleta.document_id, actor=self.issuer,
+                                       expected=engine.expectation(boleta, rules.INTENT_ANNUL))
+        req = engine.prepare(req, credentials={'key_pem': KEY, 'cert_pem': CERT}, actor=self.issuer)
+        self.assertEqual(req.status, 'lista_para_envio', req.blocker_detail)
+        return req, FiscalDailySummary.objects.get(pk=req.summary_line.summary_id)
+
 
 class ConstraintTest(_Boletas):
     def line(self, summary, document, line_id, code):
@@ -147,7 +158,8 @@ class VoidSummaryServiceTest(_Boletas):
         self.assertEqual(summary.reference_date, self.today - timedelta(days=2))
         self.assertEqual(summary.status, FiscalSummaryStatus.SIGNED)
         self.assertIn('<cbc:ConditionCode>3</cbc:ConditionCode>', summary.signed_xml)
-        self.assertEqual(create_void_summary(boleta, key_pem=KEY, cert_pem=CERT).pk, line.pk, 'idempotente')
+        with self.assertRaises(FiscalError):                          # a live baja is never built twice
+            create_void_summary(boleta, key_pem=KEY, cert_pem=CERT)
 
     def test_a_summary_run_never_sends_a_void_summary(self):
         from store.management.commands.fiscal_daily_summary import is_resumable
@@ -160,27 +172,27 @@ class VoidSummaryServiceTest(_Boletas):
     def test_voided_only_after_acceptance(self):
         from store.accounting.fiscal_states import state
         from store.fiscal_void_services import is_voided
-        boleta = self.informed()
-        line = create_void_summary(boleta, key_pem=KEY, cert_pem=CERT)
+        boleta = self.attest(self.informed())
+        _req, summary = self.owned_void(boleta)
         self.assertEqual(state(boleta)['code'], 'void_in_progress')
         self.assertFalse(is_voided(boleta))
         sunat = _Sunat()
-        submit_daily_summary(line.summary, sunat)
+        submit_daily_summary(summary, sunat)
         self.assertFalse(is_voided(boleta), 'un ticket no es una aceptación')
-        poll_daily_summary(FiscalDailySummary.objects.get(pk=line.summary_id), sunat)
+        poll_daily_summary(FiscalDailySummary.objects.get(pk=summary.pk), sunat)
         self.assertTrue(is_voided(boleta))
         self.assertEqual(state(FiscalDocument.objects.get(pk=boleta.pk))['code'], 'voided')
 
     def test_a_rejected_void_frees_the_boleta(self):
         from store.accounting.fiscal_states import state
-        boleta = self.informed()
-        line = create_void_summary(boleta, key_pem=KEY, cert_pem=CERT)
+        boleta = self.attest(self.informed())
+        _req, summary = self.owned_void(boleta)
         sunat = _Sunat(mode='reject')
-        submit_daily_summary(line.summary, sunat)
-        poll_daily_summary(FiscalDailySummary.objects.get(pk=line.summary_id), sunat)
+        submit_daily_summary(summary, sunat)
+        poll_daily_summary(FiscalDailySummary.objects.get(pk=summary.pk), sunat)
         self.assertEqual(state(FiscalDocument.objects.get(pk=boleta.pk))['code'], 'reported_by_summary')
         again = create_void_summary(boleta, key_pem=KEY, cert_pem=CERT)
-        self.assertNotEqual(again.pk, line.pk)
+        self.assertNotEqual(again.summary_id, summary.pk)
 
     def test_receipt_coverage_counts_it_voided_only_after_acceptance(self):
         from store.receipt_coverage import settled_system_receipts
@@ -357,3 +369,249 @@ class MigrationTest(SimpleTestCase):
         self.assertIn('0209', str(caught.exception))
         model.objects.filter.return_value.count.return_value = 0
         self.assertIsNone(module.refuse_reverse_with_void_lines(apps, None))
+
+
+
+@override_settings(**manual.ON)
+class GenericSendGateTest(_Boletas):
+    """Review of #514 (HIGH): a baja summary goes out only through the void's own gate, whoever sends it."""
+
+    def refused(self, summary):
+        provider = _Sunat()
+        with self.assertRaises(FiscalError) as caught:
+            submit_daily_summary(FiscalDailySummary.objects.get(pk=summary.pk), provider)
+        self.assertEqual(provider.submit_calls, 0, 'no se transmitió nada')
+        self.assertEqual(FiscalDailySummary.objects.get(pk=summary.pk).status, FiscalSummaryStatus.SIGNED)
+        return str(caught.exception)
+
+    def test_delivery_evidence_after_signing_refuses_the_generic_send(self):
+        from store import fiscal_delivery as delivery
+        req, summary = self.owned_void()
+        delivery.record_customer_event(req.document, delivery.DOCUMENT_DELIVERED_TO_CUSTOMER)
+        self.assertIn('entrega', self.refused(summary).lower())
+
+    def test_a_passed_deadline_refuses_it(self):
+        req, summary = self.owned_void()
+        FiscalDocument.objects.filter(pk=req.document_id).update(issued_at=timezone.now() - timedelta(days=9))
+        self.assertIn('plazo', self.refused(summary).lower())
+
+    def test_a_request_stopped_or_withdrawn_refuses_it(self):
+        from store import fiscal_annulment_services as engine
+        req, summary = self.owned_void()
+        engine.intervene(req, 'state_uncertain', 'revisar')
+        self.assertIn('solicitud', self.refused(summary).lower())
+
+    def test_a_void_summary_nobody_owns_is_never_sent(self):
+        line = create_void_summary(self.attest(self.informed()), key_pem=KEY, cert_pem=CERT)
+        self.assertIn('solicitud', self.refused(line.summary).lower())
+
+    def test_the_payload_marks_it_and_offers_no_send(self):
+        from store.fiscal_summary_views import summary_payload
+        _req, summary = self.owned_void()
+        data = summary_payload(summary)
+        self.assertEqual((data['is_void_summary'], data['can_submit']), (True, False))
+        [daily] = FiscalDailySummary.objects.filter(lines__condition_code='1')
+        self.assertFalse(summary_payload(daily)['is_void_summary'])
+
+    def test_production_needs_the_annul_capability_on_the_generic_endpoint(self):
+        _req, summary = self.owned_void()
+        FiscalDailySummary.objects.filter(pk=summary.pk).update(environment=FiscalEnvironment.PRODUCTION)
+        client = APIClient()
+        client.force_authenticate(user=self.issuer)                    # fiscal.issue, not fiscal.annul
+        with mock.patch('store.fiscal_summary_views.resolve_provider', side_effect=AssertionError('no')):
+            res = client.post(f'/api/admin/fiscal-summaries/{summary.pk}/submit/')
+        self.assertEqual(res.status_code, 403, res.content)
+        self.assertEqual(FiscalDailySummary.objects.get(pk=summary.pk).status, FiscalSummaryStatus.SIGNED)
+
+    def test_the_engine_reads_the_gate_as_a_stop_for_review(self):
+        from store import fiscal_annulment_services as engine
+        from store import fiscal_delivery as delivery
+        req, summary = self.owned_void()
+        delivery.record_customer_event(req.document, delivery.DOCUMENT_DELIVERED_TO_CUSTOMER)
+        provider = _Sunat()
+        req = engine.send(req, provider, actor=self.issuer)
+        self.assertEqual((req.status, req.intervention_code), ('requiere_intervencion', 'delivery_evidence'))
+        self.assertEqual(provider.submit_calls, 0)
+
+
+class WithdrawAndPrepareTest(_Boletas):
+    """Review of #514 (MEDIUM): a withdrawn request never gets a baja line, and a line belongs to one request."""
+
+    def test_a_live_void_line_of_another_request_refuses_a_second_one(self):
+        req, summary = self.owned_void()
+        with self.assertRaises(FiscalError):
+            create_void_summary(req.document, key_pem=KEY, cert_pem=CERT)
+        self.assertEqual(create_void_summary(req.document, key_pem=KEY, cert_pem=CERT, owner=req).pk,
+                         req.summary_line_id)
+
+    def test_prepare_after_a_withdrawal_builds_nothing(self):
+        from store import fiscal_annulment_services as engine
+        boleta = self.attest(self.informed())
+        req, _ = engine.create_request(boleta, intent=rules.INTENT_ANNUL, reason='VENTA NO REALIZADA',
+                                       request_key='w', confirm=boleta.document_id, actor=self.issuer,
+                                       expected=engine.expectation(boleta, rules.INTENT_ANNUL))
+        stale = FiscalAnnulmentRequest.objects.get(pk=req.pk)          # read before the withdrawal
+        engine.withdraw(req, reason='YA NO CORRESPONDE', actor=self.issuer)
+        engine._prepare_summary_void(stale, {'key_pem': KEY, 'cert_pem': CERT}, actor=self.issuer, request=None)
+        self.assertFalse(FiscalDailySummaryDocument.objects.filter(condition_code='3').exists())
+
+
+class SummaryNumberTest(_Boletas):
+    """Review of #514 (LOW): a summary number taken by a concurrent generation is retried once, then said."""
+
+    def test_one_collision_is_retried(self):
+        from store import fiscal_summary_services as services
+        boleta = self.attest(self.informed())
+        real = services._create_summary
+        calls = []
+
+        def flaky(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 1:
+                raise IntegrityError('duplicate key value violates unique constraint "fiscal_summary_unique_correlativo"')
+            return real(*args, **kwargs)
+
+        with mock.patch.object(services, '_create_summary', side_effect=flaky):
+            line = services.create_void_summary(boleta, key_pem=KEY, cert_pem=CERT)
+        self.assertEqual((len(calls), line.condition_code), (2, '3'))
+
+    def test_two_collisions_say_retry(self):
+        from store import fiscal_summary_services as services
+        boleta = self.attest(self.informed())
+        with mock.patch.object(services, '_create_summary', side_effect=IntegrityError('duplicate key')):
+            with self.assertRaises(FiscalError) as caught:
+                services.create_void_summary(boleta, key_pem=KEY, cert_pem=CERT)
+        self.assertIn('reintente', str(caught.exception).lower())
+        self.assertFalse(FiscalDailySummaryDocument.objects.filter(condition_code='3').exists())
+
+    def test_the_manual_command_is_not_blocked_by_an_uncertain_void_summary(self):
+        _req, summary = self.owned_void()
+        FiscalDailySummary.objects.filter(pk=summary.pk).update(status=FiscalSummaryStatus.SUBMISSION_UNKNOWN)
+        self.boleta()                                                   # a boleta of the day to inform
+        rc, output = self.apply(_Sunat())
+        self.assertNotIn(summary.identifier, output)
+        self.assertNotEqual(rc, 4, output)
+
+
+@override_settings(**manual.ON)
+class ReviewConcurrencyTest(TransactionTestCase):
+    """A delivery racing the generic send, a withdrawal racing prepare, and the panel's «generar» against a run."""
+
+    def setUp(self):
+        manual._Base.setUp(self)
+        self.today = timezone.localdate()
+
+    boleta = manual._Base.boleta
+    informed = _Boletas.informed
+    attest = _Boletas.attest
+    owned_void = _Boletas.owned_void
+
+    def test_a_delivery_being_recorded_stops_the_generic_send(self):
+        if connection.vendor == 'sqlite':
+            self.skipTest('Row locks: PostgreSQL only.')
+        from store import fiscal_delivery as delivery
+        req, summary = self.owned_void()
+        locked, release, outcome = threading.Event(), threading.Event(), []
+        provider = _Sunat()
+
+        def deliverer():
+            try:
+                with transaction.atomic():
+                    FiscalDocument.objects.select_for_update().filter(pk=req.document_id).only('pk').first()
+                    locked.set()
+                    release.wait(10)
+                    delivery._write(FiscalDocument.objects.get(pk=req.document_id),
+                                    delivery.DOCUMENT_DELIVERED_TO_CUSTOMER, actor=None, request=None, evidence={})
+            finally:
+                connections.close_all()
+
+        def sender():
+            try:
+                submit_daily_summary(FiscalDailySummary.objects.get(pk=summary.pk), provider)
+                outcome.append('sent')
+            except FiscalError as exc:
+                outcome.append(exc)
+            finally:
+                connections.close_all()
+
+        first = threading.Thread(target=deliverer)
+        first.start()
+        self.assertTrue(locked.wait(10))
+        second = threading.Thread(target=sender)
+        second.start()
+        second.join(1)
+        self.assertTrue(second.is_alive(), 'el envío espera el bloqueo de la boleta')
+        release.set()
+        for thread in (first, second):
+            thread.join(20)
+        self.assertEqual(provider.submit_calls, 0)
+        self.assertIsInstance(outcome[0], FiscalError)
+
+    def test_a_withdrawal_racing_prepare_never_leaves_a_line(self):
+        if connection.vendor == 'sqlite':
+            self.skipTest('Row locks: PostgreSQL only.')
+        from store import fiscal_annulment_services as engine
+        boleta = self.attest(self.informed())
+        req, _ = engine.create_request(boleta, intent=rules.INTENT_ANNUL, reason='VENTA NO REALIZADA',
+                                       request_key='race', confirm=boleta.document_id, actor=self.issuer,
+                                       expected=engine.expectation(boleta, rules.INTENT_ANNUL))
+        locked, release = threading.Event(), threading.Event()
+
+        def withdrawer():
+            try:
+                with transaction.atomic():
+                    FiscalDocument.objects.select_for_update().filter(pk=boleta.pk).only('pk').first()
+                    locked.set()
+                    release.wait(10)
+                    engine.withdraw(FiscalAnnulmentRequest.objects.get(pk=req.pk), reason='YA NO', actor=None)
+            finally:
+                connections.close_all()
+
+        first = threading.Thread(target=withdrawer)
+        first.start()
+        self.assertTrue(locked.wait(10))
+        result = {}
+
+        def preparer():
+            try:
+                result['req'] = engine.prepare(FiscalAnnulmentRequest.objects.get(pk=req.pk),
+                                               credentials={'key_pem': KEY, 'cert_pem': CERT}, actor=None)
+            finally:
+                connections.close_all()
+
+        second = threading.Thread(target=preparer)
+        second.start()
+        second.join(1)
+        release.set()
+        for thread in (first, second):
+            thread.join(20)
+        self.assertEqual(FiscalAnnulmentRequest.objects.get(pk=req.pk).status, 'descartada')
+        self.assertFalse(FiscalDailySummaryDocument.objects.filter(condition_code='3', superseded=False).exists())
+
+    def test_the_panel_generation_takes_the_run_lock(self):
+        if connection.vendor == 'sqlite':
+            self.skipTest('Advisory locks: PostgreSQL only.')
+        from store.fiscal_summary_services import summary_run_lock
+        self.boleta(day=self.day)
+        held, release = threading.Event(), threading.Event()
+
+        def scheduled_run():
+            try:
+                with summary_run_lock(self.company):
+                    held.set()
+                    release.wait(10)
+            finally:
+                connections.close_all()
+
+        runner = threading.Thread(target=scheduled_run)
+        runner.start()
+        self.assertTrue(held.wait(10))
+        try:
+            client = APIClient()
+            client.force_authenticate(user=self.issuer)
+            res = client.post('/api/admin/fiscal-summaries/', {'reference_date': self.day.isoformat()}, format='json')
+            self.assertEqual(res.status_code, 409, res.content)
+            self.assertFalse(FiscalDailySummary.objects.exists())
+        finally:
+            release.set()
+            runner.join(10)

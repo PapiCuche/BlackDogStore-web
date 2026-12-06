@@ -19,15 +19,24 @@ import {
   MECHANISM_LABELS,
   REASON_MAX,
   REASON_MIN,
+  annulmentArtifactStatusLabel,
   annulmentStatusLabel,
   checkAnnulment,
   normaliseReason,
   withdrawAnnulment,
+  type AnnulmentArtifact,
   type AnnulmentRequest,
 } from "../../../lib/fiscal-annulments";
 import { internalButtonClass, internalInputClass, internalPrimaryButtonClass } from "../internal-ui";
 import { AnnulmentStatusBadge } from "./AnnulmentStatusBadge";
 import { ATTESTATION_LABEL, NotGrantedAttestation } from "./NotGrantedAttestation";
+
+/** El nombre del documento enlazado. La baja de boleta viaja en un Resumen Diario (RC), condición 3. */
+const ARTIFACT_HEADINGS: Record<AnnulmentArtifact["type"], string> = {
+  ra: "Comunicación de baja",
+  rc_void: "Resumen diario (baja)",
+  credit_note: "Nota de crédito",
+};
 
 const labelClass = "text-[11px] font-semibold uppercase tracking-widest text-muted";
 const fileButtonClass =
@@ -220,7 +229,7 @@ export function AnnulmentDetail({
       {artifact ? (
         <div>
           <h3 className="text-sm font-semibold text-foreground">
-            {artifact.type === "ra" ? "Comunicación de baja" : "Nota de crédito"}
+            {ARTIFACT_HEADINGS[artifact.type]}
           </h3>
           <dl className="mt-2 grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
             <div>
@@ -229,9 +238,9 @@ export function AnnulmentDetail({
             </div>
             <div>
               <dt className={labelClass}>Estado del documento</dt>
-              <dd className="mt-0.5 text-foreground">{artifact.status_label || artifact.status}</dd>
+              <dd className="mt-0.5 text-foreground">{annulmentArtifactStatusLabel(artifact)}</dd>
             </div>
-            {artifact.type === "ra" && artifact.ticket ? (
+            {artifact.type !== "credit_note" && artifact.ticket ? (
               <div>
                 <dt className={labelClass}>Ticket</dt>
                 <dd className="mt-0.5 break-all font-mono text-foreground">{artifact.ticket}</dd>

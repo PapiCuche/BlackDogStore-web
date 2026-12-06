@@ -733,23 +733,6 @@ class VerdictAfterInterventionTest(_AnnulmentApiBase):
         self.assertEqual(req.status, 'requiere_intervencion')
 
 
-class DeliveryImportFallbackTest(SimpleTestCase):
-    """The fallback to `granted_at` only covers the module being absent, nothing else (TODO in the code)."""
-
-    def test_absent_module_falls_back_and_another_import_error_propagates(self):
-        import sys
-        import types
-
-        from store import fiscal_annulment_services as engine
-        document = mock.Mock(granted_at=None)
-        with mock.patch.dict(sys.modules, {'store.fiscal_delivery': None}):
-            self.assertFalse(engine._customer_evidence(document))
-        broken = types.ModuleType('store.fiscal_delivery')           # present, but without the function
-        with mock.patch.dict(sys.modules, {'store.fiscal_delivery': broken}):
-            with self.assertRaises(ImportError):
-                engine._customer_evidence(document)
-
-
 class WithdrawAgainstSendTest(TransactionTestCase):
     """Re-review of #507: a withdraw and a send at once — exactly one wins, never a transmitted RA that was withdrawn."""
 
