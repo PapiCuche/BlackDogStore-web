@@ -20,6 +20,7 @@ IDEMPOTENCIA, en sus dos mitades:
 from __future__ import annotations
 
 import hashlib
+import logging
 import secrets
 import uuid
 from datetime import timedelta
@@ -29,6 +30,8 @@ from django.db.models import F, Q
 from django.utils import timezone
 
 from ..models import Order, PrintAgent, Printer, PrintJob
+
+logger = logging.getLogger(__name__)
 
 #: Cuánto tiene el agente para imprimir y confirmar antes de que el trabajo
 #: vuelva a la cola.
@@ -661,12 +664,16 @@ def is_uncertain(job) -> bool:
     return job.status == PrintJob.Status.FAILED and job.uncertain
 
 
-def _record_ticket_delivery(job) -> None:
-    from ..fiscal_void_services import record_delivery
-    from ..models import FiscalGrantMethod
+def _record_ticket_printed(job) -> None:
+    """DOCUMENT_PRINTED: the agent confirmed the paper came out. A print is NOT a delivery (owner, 2026-12-05):
+    the till says whether it was handed over. Never raises: the job is already closed."""
+    try:
+        from ..fiscal_delivery import DOCUMENT_PRINTED, log_event
 
-    record_delivery(job.fiscal_document, method=FiscalGrantMethod.POS_PRINT, source='print_job',
-                    actor=job.requested_by, evidence={'print_job': job.pk, 'print_job_uid': str(job.uid)})
+        log_event(job.fiscal_document, DOCUMENT_PRINTED, actor=job.requested_by,
+                  print_job=job.pk, print_job_uid=str(job.uid))
+    except Exception:
+        logger.exception('No se pudo registrar la impresión del trabajo %s', job.pk)
 
 
 def complete(agent, job_id, claim_token: str, *, ok: bool, error: str = '', outcome: str = ''):
@@ -701,11 +708,9 @@ def complete(agent, job_id, claim_token: str, *, ok: bool, error: str = '', outc
             job.printed_at = now
             job.last_error = ''
             if job.kind == PrintJob.Kind.FISCAL_TICKET and job.fiscal_document_id:
-                # FISCAL-ANNUL-01 PR-4: el ticket fiscal salió en papel = OTORGADO. Tras
-                # confirmar: si el cierre del trabajo se deshace, no queda un otorgamiento
-                # que no ocurrió. Un fallo al registrarlo no toca el trabajo. Un resultado
-                # incierto (`queued_not_printed`) no otorga: no consta que el papel saliera.
-                transaction.on_commit(lambda: _record_ticket_delivery(job))
+                # FISCAL-ANNUL-01 PR-4: queda el evento de impresión, tras confirmar. No es una
+                # entrega al cliente; un resultado incierto (`queued_not_printed`) no registra nada.
+                transaction.on_commit(lambda: _record_ticket_printed(job))
         else:
             reason = ' '.join(str(error or 'La impresora no respondió.').split())
             if outcome == 'queued_not_printed' and not reason.startswith(UNCERTAIN_PREFIX):

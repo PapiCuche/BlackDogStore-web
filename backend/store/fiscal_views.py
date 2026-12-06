@@ -40,7 +40,6 @@ from .fiscal_services import (
 from .inventory_views import _company_context
 from .models import (
     AdminAuditLog, FISCAL_NOTE_TYPES, FiscalDocument, FiscalDocumentStatus, FiscalDocumentType, FiscalEnvironment,
-    FiscalGrantMethod,
 )
 from .tenancy import visible_orders
 from .throttles import FiscalIssueThrottle, FiscalReadThrottle
@@ -894,6 +893,56 @@ def _artifact_response(content: str, filename: str) -> HttpResponse:
     return response
 
 
+def _internal_download(request, document, fmt: str) -> None:
+    """DOCUMENT_DOWNLOADED_INTERNAL: who took which file, audited; never a delivery. A HEAD records nothing."""
+    if request.method != 'GET':
+        return
+    from .fiscal_delivery import DOCUMENT_DOWNLOADED_INTERNAL, log_event
+
+    log_event(document, DOCUMENT_DOWNLOADED_INTERNAL, actor=request.user, request=request, format=fmt)
+
+
+class AdminOrderFiscalDeliveryView(APIView):
+    """
+    POST /api/admin/orders/{pk}/fiscal-document/delivery/ — the till says whether the receipt was handed over.
+
+    `{"delivered": true}` is DOCUMENT_DELIVERED_TO_CUSTOMER: the grant at the counter (first one wins), audited with
+    the company. `{"delivered": false}` records that the till did NOT hand it over: audited, never a grant and never
+    the signed «no otorgado» attestation a void needs (that is a separate act, with its reason). The document is the
+    sale's live electronic receipt; company and branch come from the order (`_fiscal_order`), so another company's
+    or an invisible branch's sale answers 404. Authority: `sales.pos.use`, the till's own.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+    throttle_classes = [FiscalIssueThrottle]
+
+    def post(self, request, pk):
+        from . import fiscal_delivery as delivery
+        from .order_cancellation import live_fiscal_document
+
+        _company, order, error = _fiscal_order(request, pk, 'sales.pos.use')
+        if error:
+            return error
+        flag = (request.data if isinstance(request.data, dict) else {}).get('delivered')
+        if not isinstance(flag, bool):
+            return Response({'detail': 'Indique si el comprobante se entregó al cliente (delivered: true o false).'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        document = live_fiscal_document(order)
+        if document is None:
+            return Response({'detail': 'Esta venta no tiene un comprobante electrónico vigente.'},
+                            status=status.HTTP_404_NOT_FOUND)
+        if flag:
+            delivery.record_customer_event(
+                document, delivery.DOCUMENT_DELIVERED_TO_CUSTOMER, actor=request.user, request=request,
+                evidence={'source': 'pos_counter', 'branch_id': order.fulfillment_branch_id})
+        else:
+            delivery.log_event(document, delivery.DOCUMENT_NOT_DELIVERED_REPORTED, actor=request.user,
+                               request=request, source='pos_counter', branch_id=order.fulfillment_branch_id)
+        document.refresh_from_db(fields=['granted_at', 'granted_method'])
+        return Response({'document_id': document.pk, 'identifier': document.document_id, 'delivered': flag,
+                         'granted_at': document.granted_at, 'granted_method': document.granted_method})
+
+
 class AdminFiscalDocumentXmlView(APIView):
     """
     GET /api/admin/fiscal-documents/{pk}/xml/ — el XML FIRMADO.
@@ -918,6 +967,7 @@ class AdminFiscalDocumentXmlView(APIView):
             f'{document.issuer_tax_id}-{document.document_type}-'
             f'{document.series}-{document.number}.XML'
         )
+        _internal_download(request, document, 'xml')
         return _artifact_response(document.signed_xml, name)
 
 
@@ -940,6 +990,7 @@ class AdminFiscalDocumentCdrView(APIView):
             f'R-{document.issuer_tax_id}-{document.document_type}-'
             f'{document.series}-{document.number}.XML'
         )
+        _internal_download(request, document, 'cdr')
         if document.cdr_raw is not None:
             # H-02: los bytes EXACTOS de SUNAT, que reproducen `cdr_sha256`. Sin
             # `charset`: la codificación la declara el propio XML.
@@ -1200,15 +1251,9 @@ class AdminFiscalDocumentPdfView(APIView):
             f'{document.issuer_tax_id}-{document.document_type}-'
             f'{document.series}-{document.number}{sufijo}.pdf',
         )
-        # FISCAL-ANNUL-01 PR-4: un papel fiscal descargado es un papel entregado
-        # (propietario, 2026-12-05). El rollo de 80 mm es el ticket del mostrador; el A4
-        # lo toma una persona del panel. Nunca bloquea la descarga.
-        from .fiscal_void_services import record_delivery
-
-        record_delivery(
-            document, actor=request.user, request=request,
-            method=(FiscalGrantMethod.POS_PRINT if wanted == 'ticket80' else FiscalGrantMethod.MANUAL),
-            source=('pdf_ticket80' if wanted == 'ticket80' else 'pdf_a4'))
+        # FISCAL-ANNUL-01 PR-4: una descarga del personal o del contador es INTERNA, nunca una
+        # entrega al cliente (propietario, 2026-12-05). Una petición HEAD no registra nada.
+        _internal_download(request, document, wanted)
 
         response = HttpResponse(content, content_type='application/pdf')
         response['Content-Disposition'] = f'attachment; filename="{name}"'

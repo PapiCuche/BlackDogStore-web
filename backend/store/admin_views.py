@@ -1919,15 +1919,20 @@ class AdminOrderDocumentCopyView(APIView):
 
         audit('sent')
         if sent['kind'] == 'fiscal':
-            # FISCAL-ANNUL-01 PR-4: el comprobante electrónico salió por correo a quien
-            # la persona indicó = OTORGADO. Sólo la huella de la dirección, nunca en claro.
-            from .fiscal_void_services import record_delivery
-            from .models import FiscalGrantMethod
+            # FISCAL-ANNUL-01 PR-4 (propietario, regla 5): sólo el correo PROPIO del cliente es una
+            # entrega por el canal electrónico, y se registra como aceptado por el servicio de correo,
+            # no como recibido. Otra dirección (su contador, un buzón de la empresa, el personal) no.
+            from . import fiscal_delivery as delivery
 
-            record_delivery(
-                copies._fiscal_document(order), method=FiscalGrantMethod.EMAIL,
-                source='order_document_copy', actor=request.user, request=request,
-                evidence={'recipient_digest': copies.recipient_digest(recipient)})
+            fiscal_document = copies._fiscal_document(order)
+            if delivery.is_customer_address(order, recipient):
+                delivery.record_customer_event(
+                    fiscal_document, delivery.DOCUMENT_SENT_TO_CUSTOMER, actor=request.user, request=request,
+                    evidence={'source': 'order_document_copy', 'smtp_accepted': True, 'effective_delivery': False,
+                              'recipient_digest': copies.recipient_digest(recipient)})
+            else:
+                delivery.log_event(fiscal_document, delivery.DOCUMENT_SENT_TO_OTHER_ADDRESS, actor=request.user,
+                                   request=request, recipient_digest=copies.recipient_digest(recipient))
         return Response({
             'detail': f'Copia enviada a {recipient}.',
             'sent_to': recipient,

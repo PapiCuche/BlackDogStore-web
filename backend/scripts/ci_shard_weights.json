@@ -31,6 +31,7 @@
   "store.test_fiscal_annul_guards.ConcurrentCreditNoteAndVoidTest",
   "store.test_fiscal_annul_guards.ConcurrentFullCreditNoteTest",
   "store.test_fiscal_double_submit.SecondSubmitAfterTheAnswerTest",
+  "store.test_fiscal_grant_on_delivery.DeliveryAgainstSendingTest",
   "store.test_fiscal_mail_copy.AfterTheCommitTest",
   "store.test_fiscal_prod02.UnreadableZipRaceTest",
   "store.test_fulfillment_safety.ConcurrentCorrectionTest",
