@@ -3,6 +3,23 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-05 — FISCAL-SUMMARY-AUTO: resumen diario programado (rama, sin fusionar)
+
+**Fiscal**
+- Nuevo comando `fiscal_daily_summary_auto`, pensado para las 23:30 de Lima.
+  - Consulta lo que espera en SUNAT e informa cada fecha dentro del plazo, la más antigua primero.
+  - Opción `--sign-generated`.
+  - Avisa de lo vencido, lo incierto y lo rechazado; no lo envía.
+  - Confirmación por empresa con `FISCAL_SUMMARY_AUTO_ACK`.
+  - Línea final `SUMMARY_AUTO_DONE`.
+- `fiscal_daily_summary` y la pasada programada comparten un candado de PostgreSQL por empresa: si está ocupado, código 75.
+- `sign_fiscal_document(queue_print=False)`: firma sin encolar el ticket automático. El panel sigue igual.
+- `ops_status`: nueva línea «resumen diario».
+
+**Ops**
+- `deploy/crontab.example`: la línea de la pasada y su aviso, comentadas. Requieren «GO alta programador resumen diario prod-02».
+- Runbook §7.
+
 ## 2026-12-05 — SUNAT producción: primera factura aceptada; estabilización fiscal (#494, #496–#502)
 
 **Ops**
