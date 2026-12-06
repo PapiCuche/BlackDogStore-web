@@ -3,6 +3,31 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-05 — SUNAT producción: primera factura aceptada; estabilización fiscal (#494, #496–#502)
+
+**Ops**
+- SUNAT PRODUCCIÓN activa en prod-02, con cada paso bajo su GO: migración G6, interruptores, versión propia y consola.
+- F001-60 aceptada por SUNAT (código 0) y válida en el portal oficial.
+- Trampa: el campo de la Clave SOL web corta en 12 caracteres.
+
+**Fiscal (fusionado, sin desplegar)**
+- #496: textos de producción en Caja y pedido; HTTP 401 en `getStatusCdr` se trata como `auth_failed`.
+- #497: comando `fiscal_daily_summary` (plan, `--apply` con ACK, `--status`).
+  - Un fault en `getStatus` ya no se consulta sin fin.
+  - Un envío interrumpido pasa a incierto y no se reenvía (resumen y baja).
+- #498: los impresos muestran «Valor sin dsctos.», «Dsctos. ítems s/IGV» y «Dscto. global s/IGV», tomados del XML.
+- #499: copia por correo de los comprobantes aceptados (XML, PDF, CDR).
+  - Bandeja con destinatario cifrado; comunicaciones de baja incluidas.
+  - Panel, comando `send_fiscal_copies` y migración `0203`.
+- #502: relojes de la baja (emisión y CDR + 7, en hora de Lima); motivos de nota de crédito 01, 02 y 06.
+  - Una sola nota total viva.
+  - `request_key` obligatoria; conflictos 409; nota sin firmar recuperable.
+
+**Docs**
+- #500: ADR de anulaciones y ajustes.
+- #501: ADR del cotizador Trade-In v2.
+- #494: R18.1 y SUNAT-UNIFY.
+
 ## 2026-12-05 — SUNAT-UNIFY-01: una sola integración SUNAT · #495 fusionado (`e354629f`) · sin desplegar
 
 **Fiscal / panel**
