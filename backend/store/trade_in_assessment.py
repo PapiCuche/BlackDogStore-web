@@ -529,14 +529,17 @@ def compute(*, actor, company, assessment, check, data, today, answers=None, par
         overall = PENDING_VERIFICATION
     else:
         overall = result['eligibility']
-    offered, reason, raised = _offer(data, overall, computed, tariff_version.max_reception_value, check)
-    # The company's rounding step (D1, V5): the DEFAULT offer is rounded DOWN to it — never up, never a manual offer.
+    # The company's rounding step (D1, V5): the DEFAULT offer is rounded DOWN to it — never up. A step larger than the
+    # value would round it to nothing: then the computed value stays the default (review of #511).
     step = tariff.policy_of(company).value_rounding_step
     offered_default = computed
     if step and computed is not None:
-        offered_default = ((computed / step).to_integral_value(rounding=ROUND_FLOOR) * step).quantize(Decimal('0.01'))
-        if data.get('offered_value') in (None, ''):
-            offered = offered_default
+        rounded = ((computed / step).to_integral_value(rounding=ROUND_FLOOR) * step).quantize(Decimal('0.01'))
+        if rounded > 0:
+            offered_default = rounded
+    # A person's offer is measured against that DEFAULT (ADR §4.2 step 13): any other value needs a reason, and one
+    # above it needs an approver — typing the unrounded value is an adjustment like any other.
+    offered, reason, raised = _offer(data, overall, offered_default, tariff_version.max_reception_value, check)
     needs_approval = overall != NOT_ELIGIBLE and (result['needs_approval'] or raised)
     if needs_approval and overall not in (NOT_ELIGIBLE, PENDING_VERIFICATION):
         overall = REQUIRES_APPROVAL
@@ -736,28 +739,31 @@ def _refuse_identifiers(text, field, check) -> None:
                                    last4s=(check.imei_last4, check.imei2_last4))
 
 
-def _offer(data, overall, computed, maximum, check) -> tuple[Decimal | None, str, bool]:
-    """(offered, reason, raised): the computed value unless a person adjusts it, with a reason."""
+def _offer(data, overall, default, maximum, check) -> tuple[Decimal | None, str, bool]:
+    """
+    (offered, reason, raised): the DEFAULT offer (the computed value, rounded down by the company's step) unless a
+    person adjusts it — with a reason whenever it differs from the default, and `raised` when it is above it.
+    """
     raw = data.get('offered_value')
     reason = ' '.join(str(data.get('adjustment_reason') or '').split())
     if len(reason) > 300:
         raise TariffError('El motivo admite hasta 300 caracteres.', field='adjustment_reason')
     _refuse_identifiers(reason, 'adjustment_reason', check)
     if raw in (None, ''):
-        return computed, '', False
-    if overall == NOT_ELIGIBLE or computed is None:
+        return default, '', False
+    if overall == NOT_ELIGIBLE or default is None:
         raise TariffError('Un equipo no apto para recepción no tiene valor que ajustar.', code='not_eligible',
                           field='offered_value')
     offered = tariff.parse_money(raw, 'el valor ofrecido', required=True)
-    if offered == computed:
-        return computed, '', False
+    if offered == default:
+        return default, '', False
     if not reason:
         raise TariffError('Indica por qué se ajusta el valor calculado.', code='reason_required',
                           field='adjustment_reason')
     if offered > maximum:
         raise TariffError('El valor ofrecido no puede superar el máximo autorizado del tarifario.',
                           code='above_maximum', field='offered_value', extra={'maximum': str(maximum)})
-    return offered, reason, offered > computed
+    return offered, reason, offered > default
 
 
 def approve(*, actor, company, assessment, note='', request=None) -> TradeInAssessment:

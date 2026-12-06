@@ -9,6 +9,62 @@ documentación real, sin reemplazar su historial.
   opciones del equipo guardadas con foto verificada. Migración `0206` (aditiva; nodo de unión con 0205 al fusionar).
   La parte de pago sigue referencial. Sigue pendiente: excepción por encima del máximo (decisión del propietario).
 
+## 2026-12-06 — R19 `6cc8080f` DESPLEGADA en prod-02 · esquema 0203 · primera boleta real B001-193 informada
+
+- **Despliegue:** GO del propietario «GO despliegue 6cc8080 prod-02».
+  - Cambio de contenedores a las 01:55 (Lima).
+  - Respaldo previo `backups/db-20261206-015453.sql.gz`.
+  - Migraciones 0202 y 0203 en 14,6 s.
+  - Backend y frontend sanos.
+- **Fiscal intacto:**
+  - F001 → 62 y B001 → 194, sin comprobantes nuevos.
+  - `fiscal_preflight --target production` en GO; `fiscal_submission_unknown` en 0.
+  - Plan del resumen diario y simulación de copias: correctos. Bandeja de copias vacía.
+- **Hallazgo — Caddy no se recreó.** El kit validó el Caddyfile pasando una ruta relativa a `docker run -v`, y Docker la rechaza.
+  - Caddy sigue con el archivo anterior. La tienda funciona; sólo falta la ruta de 16 MiB para la evidencia de la revisión 1033.
+  - `backups/release-r19/caddy_recreate_r19.sh` (ruta absoluta, preflight OK) espera «GO recreado Caddy R19 prod-02».
+- **Primera boleta real (2026-12-05):** B001-193 (S/ 10).
+  - RC-20261205-1, ticket 500000508764559, aceptado con código 0.
+  - El portal de SUNAT la da por «informada».
+  - F001-61 la emitió el personal y fue aceptada.
+- **Pendiente con GO propio:**
+  - «GO alta programador resumen diario prod-02» (23:30 Lima);
+  - «GO alta programador copias fiscales prod-02»;
+  - recreado de Caddy.
+  
+  Mientras no se instale el programador, el resumen diario se envía a mano.
+- **Correo de copia:** `fiscal_copy_email` sin configurar todavía. Se escribe en Configuración; la decisión del propietario es el correo de la tienda.
+- **Vuelta atrás:** sólo de código, a `release-6df349d`. La de esquema siempre se rechaza en producción, porque la credencial SUNAT tiene secretos.
+- **Fusionado después de R19 (sin desplegar):**
+  - #503 Trade-In PR B;
+  - #506 registro de entrega.
+- **En curso:**
+  - #507 motor de anulaciones;
+  - #509 Trade-In asistente;
+  - pantalla de anulaciones;
+  - Trade-In D y E1;
+  - corrección de la galería de la tienda.
+
+## 2026-12-05 — FISCAL-SUMMARY-AUTO: resumen diario programado (rama `feat/fiscal-summary-auto`, sin fusionar)
+
+Estado: **PARCIAL**. El código está en la rama y no se ha desplegado. La línea del crontab está preparada y comentada.
+
+- **Comando `fiscal_daily_summary_auto`:**
+  - Recorre las empresas en SUNAT PRODUCCIÓN; las de BETA sólo con `--include-beta`.
+  - Primero consulta los resúmenes que esperan en SUNAT.
+  - Informa cada fecha dentro del plazo de 7 días, la más antigua primero.
+  - Con `--sign-generated` firma las boletas pagadas que quedaron generadas, sin encolar el ticket de la impresora.
+  - No reenvía lo incierto ni lo interrumpido: bloquea sólo esa fecha.
+  - Lo vencido sólo lo avisa (código 5), y no reenvía boletas de un resumen rechazado.
+- **Confirmación:** exige `FISCAL_SUMMARY_AUTO_ACK=resumen-diario-automatico-<slug>`, una por empresa.
+- **Candado:** un candado de PostgreSQL por empresa, compartido con `fiscal_daily_summary`. Si está ocupado sale con 75.
+- **Bitácora:** sin usuario, con `via: fiscal_daily_summary_auto`.
+- **Avisos:** `ops_status` dice «ATENCIÓN resumen diario» si una boleta de producción lleva más de 25 h sin resumen aceptado, si hay boletas vencidas o si hay resúmenes inciertos o interrumpidos.
+- **Pendiente:**
+  - Fusionar.
+  - Desplegar, con su GO.
+  - **«GO alta programador resumen diario prod-02»** para instalar la línea `30 23 * * *` (prod-02 está en `-05`, verificado el 2026-12-05).
+  - Procedimiento: `docs/runbook-resumen-diario.md` §7.
 ## 2026-12-05 — Parte de pago v2 · etiqueta «NO APTO PARA RECEPCIÓN», D1 del tarifario y desglose (rama `feat/tradein-tariff-ops`, sobre PR C; sin fusionar ni desplegar)
 
 - Decisión del propietario: precios base por empresa (sin precio por sucursal en esta fase). Migración `0204`

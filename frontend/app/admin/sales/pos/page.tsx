@@ -35,6 +35,7 @@
  *   with the sale it already made instead of making a second one.
  */
 
+import { PosDeliveryConfirm } from "./PosDeliveryConfirm";
 import { PosPrintNotice } from "./PosPrintNotice";
 import {
   basketHash, forgetSaleInFlight, isDefinitiveRefusal, keyAfterFailure, newSaleKey, rememberSaleInFlight,
@@ -896,6 +897,14 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
           {/* El ticket lo imprime la tienda: si el local tiene impresora
               propia, la venta ya dejó su trabajo en la cola. */}
           <PosPrintNotice job={done.print_job} onRetry={(id) => void handleRetryPrint(id)} />
+
+          {/*
+            FISCAL-ANNUL-01 · PR-4: imprimir no es entregar. Quien está en el mostrador dice, con un
+            toque, si el comprobante llegó al cliente: esa entrega es la que cierra la baja.
+          */}
+          {isFiscalReceipt && done.document_number ? (
+            <PosDeliveryConfirm orderId={done.order_id} documentNumber={done.document_number} />
+          ) : null}
 
           {/*
             EL COMPROBANTE REAL, no una nota interna disfrazada. Para factura y

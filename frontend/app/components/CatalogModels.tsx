@@ -15,6 +15,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { ImagePending } from "./ImagePending";
 import { ProductImage } from "./ProductImage";
 import { formatMoney } from "../lib/format";
 import { REFERENCE_IMAGE_LABEL } from "../lib/model-configurator";
@@ -111,11 +112,9 @@ export function CatalogModels({ category, line, onLineChange, onLoaded }: Props)
                       className={`object-contain p-6 transition-transform duration-300 ease-out group-hover:scale-105 ${model.sold_out ? "opacity-50" : ""}`}
                     />
                   ) : (
-                    <div className="flex h-full items-center justify-center">
-                      <div className="flex h-20 w-20 items-center justify-center rounded-full border border-bd-border text-2xl font-semibold text-foreground/[0.12]" aria-hidden="true">
-                        {model.name.trim().charAt(0).toUpperCase() || "·"}
-                      </div>
-                    </div>
+                    // CATALOG-COVER-GAP: no cover the shop may show (#489) — the marker of the model page, cart and
+                    // checkout, never a monogram (a one-brand catalogue would show the same letter on every card).
+                    <ImagePending decorative className="text-muted" />
                   )}
                   {model.image_url && model.image_is_demo ? (
                     // COVER-LICENCE-GATE: a demo resource is said, never presented as the product.

@@ -1,4 +1,14 @@
-# NEXT ACTION — 2026-12-05 (noche)
+# NEXT ACTION — 2026-12-06
+
+## PRODUCCIÓN (prod-02) — R19 `6cc8080f` desde 2026-12-06 01:55 (Lima); esquema `0203_fiscal_mail_copy`; sana
+- **Vuelta atrás:** sólo de código, `backups/release-r19/rollback_r19_driver.sh`, hacia `release-6df349d`. Necesita «GO vuelta atrás R19 a 6df349d prod-02».
+- **Siguientes GO, cada uno por separado:**
+  1. «GO recreado Caddy R19 prod-02»: `backups/release-r19/caddy_recreate_r19.sh`, con preflight OK.
+  2. «GO alta programador resumen diario prod-02»: la línea de `deploy/crontab.example`, `30 23 * * *` en hora de Lima, con `FISCAL_SUMMARY_AUTO_ACK=resumen-diario-automatico-black-dog-store`.
+  3. «GO alta programador copias fiscales prod-02».
+- **Configuración:** escribir el correo de copia en Configuración › Copias fiscales por correo. Sin el programador de copias, las copias de boletas quedan pendientes y el monitoreo avisa.
+- **Hasta que exista el programador:** el resumen diario se envía a mano, con `fiscal_daily_summary --apply` o desde la API.
+
 
 ## SUNAT PRODUCCIÓN ACTIVA (2026-12-05) — qué sigue
 - **Estado:**

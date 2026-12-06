@@ -27,6 +27,35 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
 - Panel de negociación interna en «Valorización» y en el detalle de la cotización.
 - Pruebas: `__tests__/trade-in-e1.test.tsx` (9).
 
+## 2026-12-06 — Ops: R19 `6cc8080f` desplegada en prod-02
+
+**Ops**
+- «GO despliegue 6cc8080 prod-02»: cambio de contenedores a las 01:55; migraciones 0202 y 0203; comprobaciones posteriores en verde salvo Caddy.
+  - Caddy no se recreó: el kit validó con una ruta relativa.
+  - Script de corrección listo, espera su GO.
+- R19 incluye:
+  - #496, #497, #498, #499, #502, #505 y #508;
+  - #483 (revisión 1033);
+  - #484, #485 y #489 (catálogo: 29 portadas sin licencia ocultas);
+  - #486, #491 y #495.
+- Primera boleta real B001-193, informada en RC-20261205-1 (aceptado).
+
+## 2026-12-05 — FISCAL-SUMMARY-AUTO: resumen diario programado (rama, sin fusionar)
+
+**Fiscal**
+- Nuevo comando `fiscal_daily_summary_auto`, pensado para las 23:30 de Lima.
+  - Consulta lo que espera en SUNAT e informa cada fecha dentro del plazo, la más antigua primero.
+  - Opción `--sign-generated`.
+  - Avisa de lo vencido, lo incierto y lo rechazado; no lo envía.
+  - Confirmación por empresa con `FISCAL_SUMMARY_AUTO_ACK`.
+  - Línea final `SUMMARY_AUTO_DONE`.
+- `fiscal_daily_summary` y la pasada programada comparten un candado de PostgreSQL por empresa: si está ocupado, código 75.
+- `sign_fiscal_document(queue_print=False)`: firma sin encolar el ticket automático. El panel sigue igual.
+- `ops_status`: nueva línea «resumen diario».
+
+**Ops**
+- `deploy/crontab.example`: la línea de la pasada y su aviso, comentadas. Requieren «GO alta programador resumen diario prod-02».
+- Runbook §7.
 ## 2026-12-05 — Parte de pago v2 · «NO APTO PARA RECEPCIÓN», D1 del tarifario y desglose completo
 
 **Decisiones del propietario (2026-12-05):** los precios base son por EMPRESA (todas las sucursales usan el mismo
@@ -47,6 +76,9 @@ RECEPCIÓN», siempre con la causa concreta y lo que se puede hacer.
   `unassessed_days`. Redondeo del valor ofrecido de la empresa (`value_rounding_step`, siempre hacia abajo, nunca un
   ajuste manual). El máximo por configuración (`max_reception_value`) sigue siendo tope duro.
 - Desglose: cada línea del cálculo dice su % del valor base; los totales, el redondeo.
+- Revisión de #511: un valor ofrecido se mide contra el valor por omisión YA redondeado (escribir el valor sin
+  redondear pide motivo y, si queda por encima, aprobación); un redondeo que dejaría 0 conserva el calculado. En el
+  cambio masivo, el paso de redondeo es en céntimos (0,01 a 10 000, dos decimales) y un resultado ≤ 0 es error de fila.
 - Pruebas: `test_trade_in_no_apto` (9), `test_trade_in_tariff_ops` (18), `test_trade_in_breakdown` (2); suites de
   parte de pago adaptadas a la etiqueta nueva.
 
