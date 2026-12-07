@@ -3,19 +3,21 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
-## 2026-12-07 — Conservación de fotos de parte de pago (PR abierto, SIN FUSIONAR NI DESPLEGAR); migración `0213`
+## 2026-12-07 — Conservación de fotos de parte de pago (PR #524 abierto, SIN FUSIONAR NI DESPLEGAR); migración `0213`
 
 - Política del propietario en `docs/politica-conservacion-fotos-parte-de-pago.md` (propuesta operativa, sin revisión
-  legal): anulada y nunca aprobada, 90 días; con cualquier aprobación (evaluación o cotización), nunca; retención de
-  evidencia (equipo recibido o disputa), nunca mientras dure; `--days` por omisión 90 y nunca menos.
-- `0213_trade_in_evidence_hold`: siete columnas en la evaluación (retención y liberación) y su comprobación; se niega
-  a deshacerse con una retención activa. Con la retención puesta tampoco se retiran fotos (409 `evidence_held`); el
-  motivo no admite correos ni teléfonos y la auditoría no guarda su texto. `hold_trade_in_evidence` (MASTER de la plataforma, simulación por omisión, auditado).
-- La purga toma un candado de PostgreSQL (otra pasada: código 75) y revisa cada foto con la evaluación bloqueada.
-- Pruebas: `test_trade_in_photo_retention` (nuevo), `test_trade_in_photos` (3 ajustadas de 30 a 90 días),
-  `test_migration_reverse_guards` (0213 en la cadena).
-- Pendiente: GO «GO alta programador purga fotos prod-02» para la línea del cron (no instalada); quién pone o libera
-  una retención y si necesita pantalla; la recepción de equipos debe poner la retención cuando exista.
+  legal): anulada y nunca aprobada, 90 días; con cualquier aprobación (evaluación o cotización), nunca; equipo recibido
+  por una venta concluida, nunca; retención de evidencia (equipo recibido, disputa, obligación legal o
+  administrativa), nunca mientras dure; `--days` por omisión 90 y nunca menos.
+- `0213_trade_in_evidence_hold`: ocho columnas en la evaluación (retención, tipo y liberación), todas con valor por
+  omisión en la base o nulas (R20 sigue insertando), y su comprobación; se niega a deshacerse con una retención activa.
+- Permiso nuevo `sales.tradein.evidence_hold`: concesión explícita como `sales.fiscal.annul`; ningún rol predeterminado
+  ni antiguo lo tiene. Pantalla «Retención de evidencia» (`/admin/trade-in/evidence`) y API
+  `/api/admin/trade-in/evidence-holds/`, ambas sólo con ese permiso; comando `hold_trade_in_evidence`.
+- Con la retención puesta no se retiran fotos (409 `evidence_held`); el motivo no admite IMEI, serie, correos ni
+  teléfonos y la auditoría no guarda su texto. La purga toma un candado de PostgreSQL (otra pasada: código 75).
+- Pendiente: la purga programada (cron) va con una release posterior y su propio GO; la recepción de equipos debe poner
+  la retención cuando exista.
 
 ## 2026-12-06 — R20 `8d57a5a0` EN PRODUCCIÓN (prod-02) desde 13:55 Lima; esquema `0212_trade_in_photos`
 
