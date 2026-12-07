@@ -3,6 +3,13 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-07 — Conservación de fotos de parte de pago (sin desplegar)
+
+- Política del propietario: 90 días tras la anulación sin aprobación, exclusión permanente con aprobación, retención
+  de evidencia y plazo mínimo de 90 días en `purge_trade_in_photos` (un plazo legal o contractual mayor prevalece).
+- Migración `0213_trade_in_evidence_hold`; comando `hold_trade_in_evidence`; una sola purga a la vez (código 75).
+- Documento: `docs/politica-conservacion-fotos-parte-de-pago.md`. La línea del cron no está instalada (necesita GO).
+
 ## 2026-12-06 — Release R20 `8d57a5a0` desplegada en prod-02
 
 - Anulaciones y ajustes SUNAT completos (#506, #507, #512, #514, #517), Trade-In v2 (#503, #509, #511, #516, #518),

@@ -3,6 +3,19 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-07 — Conservación de fotos de parte de pago (PR abierto, SIN FUSIONAR NI DESPLEGAR); migración `0213`
+
+- Política del propietario en `docs/politica-conservacion-fotos-parte-de-pago.md` (propuesta operativa, sin revisión
+  legal): anulada y nunca aprobada, 90 días; con cualquier aprobación (evaluación o cotización), nunca; retención de
+  evidencia (equipo recibido o disputa), nunca mientras dure; `--days` por omisión 90 y nunca menos.
+- `0213_trade_in_evidence_hold`: cuatro columnas en la evaluación y su comprobación; se niega a deshacerse con una
+  retención activa. `hold_trade_in_evidence` (MASTER de la plataforma, simulación por omisión, auditado).
+- La purga toma un candado de PostgreSQL (otra pasada: código 75) y revisa cada foto con la evaluación bloqueada.
+- Pruebas: `test_trade_in_photo_retention` (nuevo), `test_trade_in_photos` (3 ajustadas de 30 a 90 días),
+  `test_migration_reverse_guards` (0213 en la cadena).
+- Pendiente: GO «GO alta programador purga fotos prod-02» para la línea del cron (no instalada); quién pone o libera
+  una retención y si necesita pantalla; la recepción de equipos debe poner la retención cuando exista.
+
 ## 2026-12-06 — R20 `8d57a5a0` EN PRODUCCIÓN (prod-02) desde 13:55 Lima; esquema `0212_trade_in_photos`
 
 - **GO:** «GO despliegue 8d57a5a prod-02» (2026-12-06). Lanzado en la ventana de las 13:54; cambio 13:55:34; sana 13:55:53.
