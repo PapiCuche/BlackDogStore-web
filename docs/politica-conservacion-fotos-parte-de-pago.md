@@ -104,8 +104,10 @@ Sólo el **MASTER** de la plataforma o una persona a la que se le concedió **ex
   antiguos. El MASTER lo tiene siempre.
 - **Cómo concederlo:** el MASTER (o quien ya lo tenga) crea o edita un rol en **Roles** con ese permiso y se lo asigna
   a la persona por su nombre en **Personal**. Nadie concede lo que no tiene, así que al principio sólo el MASTER puede.
-- Quien lo tenga puede poner y liberar cualquier retención de su empresa en las sucursales que alcanza; lo de otra
-  empresa o de otra sucursal responde como si no existiera.
+- Quien lo tenga puede poner y liberar cualquier retención de su empresa en las sucursales que alcanza, en la pantalla
+  y en el comando por igual; lo de otra empresa o de otra sucursal responde como si no existiera. El MASTER alcanza
+  todas las sucursales de la empresa, también las desactivadas, para que una retención puesta allí siga pudiendo
+  liberarse.
 
 ### Pantalla «Retención de evidencia»
 
@@ -115,12 +117,16 @@ permiso en el servidor (`/api/admin/trade-in/evidence-holds/`):
 
 - **Lista** de retenciones vigentes, liberadas o todas: evaluación, equipo, sucursal, tipo, motivo, quién y cuándo la
   puso, y quién, cuándo y por qué la liberó; también cuántas fotos siguen guardadas.
-- **Retener:** número de evaluación (EVA-000123), tipo y motivo.
+- **Retener:** número de evaluación (`EVA-000123` o `123`: siempre el número que muestra el panel, nunca un id
+  interno), tipo y motivo.
 - **Liberar:** pide un motivo y lo confirma.
 
 El motivo es obligatorio (hasta 300 caracteres) y describe el caso, no a la persona: **no puede llevar un IMEI, una
-serie, un correo ni un teléfono** (nueve o más dígitos seguidos o separados por espacios, puntos o guiones). Una fecha
-(2026-12-07) o un número de evaluación sí se admiten. El rechazo del servidor se muestra junto al motivo.
+serie, un correo ni un teléfono**. Primero se rechazan los identificadores (con la misma regla que las demás notas de
+parte de pago) y después lo que tiene forma de teléfono: un celular peruano (9 y ocho dígitos más, con o sin 51 o
++51), cualquier número escrito con «+», o un fijo tras un código de área entre paréntesis («(01) 234-5678»). Fechas,
+horas, números de evaluación y referencias de una carta notarial o una hoja de reclamación («2026-001234») sí se
+admiten. El rechazo del servidor se muestra junto al campo.
 
 Cada cambio queda en la auditoría con la empresa de la evaluación (`trade_in_evidence_hold_set` y
 `trade_in_evidence_hold_released`): quién, cuándo, el estado, el tipo, que hubo motivo y su largo, **nunca el
