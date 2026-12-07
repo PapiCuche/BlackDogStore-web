@@ -3,7 +3,7 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
-## 2026-12-07 — Automatizaciones fiscales activas en prod-02 (sin cambiar R20)
+## 2026-12-07 — Programadores fiscales instalados en prod-02 (sin cambiar R20; entrega de copias sin comprobar)
 
 - Correo de copia fiscal configurado por el PATCH auditado de Configuración; sigue editable por empresa.
 - Programadores instalados con sus GO: resumen diario (`30 23 * * *` Lima, aviso horario) y copias fiscales (cada
