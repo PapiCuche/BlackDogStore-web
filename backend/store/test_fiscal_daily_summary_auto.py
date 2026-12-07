@@ -521,3 +521,253 @@ class OpsStatusWarnsTest(_Auto):
         lines = self.lines()
         self.assertTrue(any(line.startswith('ATENCIÓN resumen diario:') and 'incierto' in line
                             for line in lines), lines)
+
+
+class OpsStatusRejectedAndStuckTest(_Auto):
+    """
+    OPS-SUMMARY-REJECT. `ops_status` reads the Resumen Diario from the database, not from the last run's exit code:
+    a production summary SUNAT rejected whose comprobantes were never informed again by an accepted one, and a
+    production summary waiting at SUNAT (SUBMITTED, with its ticket) with no verdict after a whole nightly cycle.
+    Every row here is written straight to the database: `fiscal_daily_summary_auto` never runs.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self._rc = itertools.count(1)
+
+    def summary(self, status, documents=(), *, environment=FiscalEnvironment.PRODUCTION, condition='1',
+                ticket='', age=timedelta(0)):
+        from store.models import FiscalDailySummaryDocument
+
+        n = next(self._rc)
+        summary = FiscalDailySummary.objects.create(
+            company=self.company, identifier=f'RC-20261201-{n}', correlativo=n, reference_date=self.today,
+            issue_date=self.today, environment=environment, status=status, ticket=ticket,
+            sunat_response_code='2283' if status == FiscalSummaryStatus.REJECTED else '',
+            sunat_response_message='MENSAJE-SUNAT-PRIVADO' if status == FiscalSummaryStatus.REJECTED else '')
+        for line, document in enumerate(documents, start=1):
+            # A rejection supersedes every line of the summary (`_apply_summary_cdr`): that is how it is stored.
+            FiscalDailySummaryDocument.objects.create(
+                summary=summary, document=document, line_id=line, condition_code=condition,
+                superseded=status == FiscalSummaryStatus.REJECTED)
+        if age:
+            FiscalDailySummary.objects.filter(pk=summary.pk).update(created_at=timezone.now() - age)
+        return summary
+
+    def production_boleta(self):
+        # Issued today: the «más de un día» finding stays quiet, so only the new findings can speak.
+        return self.boleta(day=self.today, environment=FiscalEnvironment.PRODUCTION)
+
+    lines = OpsStatusWarnsTest.lines
+
+    def attention(self):
+        # The ATENCIÓN prefix is what makes `ops_status` exit 1 and what the healthcheck greps for. (The exit code
+        # itself is not asserted: this installation has other areas, like integrations, that already say ATENCIÓN.)
+        return [line for line in self.lines() if line.startswith('ATENCIÓN resumen diario:')]
+
+    def assert_private(self, lines, *summaries):
+        text = '\n'.join(lines)
+        for summary in summaries:
+            self.assertNotIn(summary.identifier, text)
+            if summary.ticket:
+                self.assertNotIn(summary.ticket, text)
+        self.assertNotIn('MENSAJE-SUNAT-PRIVADO', text)
+        self.assertNotIn('2283', text)
+        self.assertNotIn(manual.CUSTOMER_DNI, text)
+        self.assertNotIn('B001-', text)
+
+    # -- rejected -------------------------------------------------------------------------------------------------
+
+    def test_a_rejected_production_summary_never_informed_again_needs_somebody(self):
+        rejected = self.summary(FiscalSummaryStatus.REJECTED, [self.production_boleta(), self.production_boleta()])
+        lines = self.attention()
+        self.assertEqual(lines, [
+            'ATENCIÓN resumen diario: 1 resumen diario de producción rechazado por SUNAT con 2 comprobantes aún sin '
+            'un resumen aceptado. No se reenvía a ciegas: leer el código de rechazo, corregir la causa con el '
+            'contador y, con GO, informarlos en un resumen nuevo (docs/runbook-resumen-diario.md §7, «Fecha con '
+            'un resumen rechazado»).'], lines)
+        self.assert_private(lines, rejected)
+
+    def test_two_rejected_summaries_are_counted_in_one_line(self):
+        self.summary(FiscalSummaryStatus.REJECTED, [self.production_boleta()])
+        self.summary(FiscalSummaryStatus.REJECTED, [self.production_boleta()])
+        lines = self.attention()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn('2 resúmenes diarios de producción rechazados por SUNAT con 2 comprobantes', lines[0])
+
+    def test_a_rejection_informed_again_by_an_accepted_summary_is_resolved(self):
+        for verdict in (FiscalSummaryStatus.ACCEPTED, FiscalSummaryStatus.ACCEPTED_WITH_OBSERVATION):
+            with self.subTest(verdict=verdict):
+                boleta = self.production_boleta()
+                self.summary(FiscalSummaryStatus.REJECTED, [boleta])
+                self.summary(verdict, [boleta])
+                self.assertEqual(self.lines(), ['OK    resumen diario: boletas informadas a tiempo'])
+
+    def test_informed_again_but_still_waiting_at_sunat_is_not_resolved(self):
+        boleta = self.production_boleta()
+        self.summary(FiscalSummaryStatus.REJECTED, [boleta])
+        self.summary(FiscalSummaryStatus.SUBMITTED, [boleta], ticket='TICKET-PRIVADO-1')
+        lines = self.attention()
+        self.assertTrue(any('rechazado por SUNAT con 1 comprobante aún' in line for line in lines), lines)
+
+    def test_only_the_comprobantes_still_without_an_accepted_summary_are_counted(self):
+        settled, pending = self.production_boleta(), self.production_boleta()
+        self.summary(FiscalSummaryStatus.REJECTED, [settled, pending])
+        self.summary(FiscalSummaryStatus.ACCEPTED, [settled])
+        lines = self.attention()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn('1 resumen diario de producción rechazado por SUNAT con 1 comprobante aún sin', lines[0])
+
+    def test_a_rejected_note_summary_is_news_like_a_boleta(self):
+        """PR-6: a boleta's notes travel in their own summary; a rejected one leaves the notes unknown to SUNAT."""
+        boleta, note = self.production_boleta(), self.production_boleta()
+        FiscalDocument.objects.filter(pk=note.pk).update(document_type='07', series='BC01', original_document=boleta)
+        self.summary(FiscalSummaryStatus.ACCEPTED, [boleta])
+        self.summary(FiscalSummaryStatus.REJECTED, [note])
+        lines = self.attention()
+        self.assertTrue(any('rechazado por SUNAT con 1 comprobante aún' in line for line in lines), lines)
+        self.assertIn('informarlo en un resumen nuevo', lines[0])
+
+    def test_a_withdrawn_baja_is_not_a_rejection(self):
+        """A withdrawn baja supersedes its lines too (`fiscal_annulment_services.withdraw`), but SUNAT never saw it."""
+        boleta = self.production_boleta()
+        self.summary(FiscalSummaryStatus.ACCEPTED, [boleta])
+        withdrawn = self.summary(FiscalSummaryStatus.SIGNED, [boleta], condition='3')
+        withdrawn.lines.update(superseded=True)
+        self.assertEqual(self.lines(), ['OK    resumen diario: boletas informadas a tiempo'])
+
+    # -- a rejected baja: said, not an alarm ----------------------------------------------------------------------
+
+    def rejected_baja(self):
+        from store.models import FiscalAnnulmentRequest
+
+        boleta = self.production_boleta()
+        self.summary(FiscalSummaryStatus.ACCEPTED, [boleta])
+        rejected = self.summary(FiscalSummaryStatus.REJECTED, [boleta], condition='3')
+        self.annulment(boleta, summary_line=rejected.lines.get(), status='rechazada')
+        return boleta, rejected
+
+    def annulment(self, boleta, *, mechanism='rc_void', **fields):
+        from store.models import FiscalAnnulmentRequest
+
+        n = next(self._rc)
+        return FiscalAnnulmentRequest.objects.create(
+            company=self.company, document=boleta, environment=FiscalEnvironment.PRODUCTION, intent='anular',
+            reason_text='Venta anulada', request_key=f'clave-{n}', mechanism=mechanism, decision_rule='R1',
+            requested_by_name='EMISOR', **fields)
+
+    def test_a_rejected_baja_is_a_note_not_an_alarm(self):
+        """
+        The boleta stays informed and valid at SUNAT (ADR anulaciones §6.4); the annulment flow may rightly settle it
+        with a credit note. An alarm here would ring every hour for ever, and `--apply` would have nothing to send.
+        """
+        _boleta, rejected = self.rejected_baja()
+        lines = self.lines()
+        self.assertEqual(lines, [
+            'NOTA  resumen diario: 1 baja de boleta por resumen diario rechazada por SUNAT, sin otra baja aceptada ni '
+            'una solicitud nueva: la boleta sigue informada y válida. Decidir en Facturación › Anulaciones y ajustes '
+            'SUNAT (docs/adr-fiscal-anulaciones-ajustes.md §6.4); no se reenvía a ciegas.'], lines)
+        self.assert_private(lines, rejected)
+
+    def test_a_rejected_baja_is_settled_by_an_accepted_baja(self):
+        boleta, _rejected = self.rejected_baja()
+        self.summary(FiscalSummaryStatus.ACCEPTED, [boleta], condition='3')
+        self.assertEqual(self.lines(), ['OK    resumen diario: boletas informadas a tiempo'])
+
+    def test_a_rejected_baja_is_settled_by_a_newer_annulment_request(self):
+        """A credit note instead, say: what happens next is the annulment flow's."""
+        boleta, _rejected = self.rejected_baja()
+        self.annulment(boleta, mechanism='credit_note')
+        self.assertEqual(self.lines(), ['OK    resumen diario: boletas informadas a tiempo'])
+
+    def test_a_rejected_beta_summary_is_not_news(self):
+        beta = self.boleta(day=self.today)
+        self.summary(FiscalSummaryStatus.REJECTED, [beta], environment=FiscalEnvironment.BETA)
+        self.assertEqual(self.lines(), ['OK    resumen diario: boletas informadas a tiempo'])
+
+    # -- waiting at SUNAT -----------------------------------------------------------------------------------------
+
+    def submitted(self, *, environment=FiscalEnvironment.PRODUCTION, age, sent_ago=None):
+        boleta = self.boleta(day=self.today, environment=environment)
+        summary = self.summary(FiscalSummaryStatus.SUBMITTED, [boleta], environment=environment,
+                               ticket=f'TICKET-PRIVADO-{next(self._rc)}', age=age)
+        if sent_ago is not None:
+            self.audit(summary, sent_ago)
+        return summary
+
+    def audit(self, summary, ago, *, status=FiscalSummaryStatus.SUBMITTED, target_type='fiscal_daily_summary'):
+        """What the panel, the manual and the scheduled sends write after `submit_daily_summary`."""
+        sent = AdminAuditLog.log(actor=None, action='fiscal_summary_submitted', target_type=target_type,
+                                 target_id=summary.pk, company=self.company,
+                                 metadata={'status': status, 'ticket': summary.ticket})
+        AdminAuditLog.objects.filter(pk=sent.pk).update(created_at=timezone.now() - ago)
+
+    def test_a_production_summary_waiting_at_sunat_past_a_nightly_cycle_needs_somebody(self):
+        stuck = self.submitted(age=timedelta(hours=26))
+        lines = self.attention()
+        self.assertEqual(lines, [
+            'ATENCIÓN resumen diario: 1 resumen diario de producción enviado a SUNAT (con ticket) sigue sin '
+            'veredicto después de 25 horas. ¿Corre `fiscal_daily_summary_auto` (su línea del crontab requiere GO)? '
+            'Consultarlo con `fiscal_daily_summary --company <slug> --status <id> --actor <usuario>`; no se reenvía: '
+            'ya tiene ticket (docs/runbook-resumen-diario.md §4 y §6).'], lines)
+        self.assert_private(lines, stuck)
+
+    def test_several_waiting_are_counted_in_one_line(self):
+        self.submitted(age=timedelta(hours=26))
+        self.submitted(age=timedelta(hours=40))
+        lines = self.attention()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn('2 resúmenes diarios de producción enviados a SUNAT (con ticket) siguen sin veredicto', lines[0])
+        self.assertIn('Consultarlos con', lines[0])
+
+    def test_one_sent_a_moment_ago_is_only_waiting(self):
+        self.submitted(age=timedelta(hours=2))
+        self.assertEqual(self.lines(), ['OK    resumen diario: boletas informadas a tiempo'])
+
+    def test_the_clock_starts_when_it_was_sent_not_when_it_was_generated(self):
+        """A summary signed one night and sent the next (after a send that did not go out) has had no poll yet."""
+        self.submitted(age=timedelta(hours=30), sent_ago=timedelta(hours=2))
+        self.assertEqual(self.lines(), ['OK    resumen diario: boletas informadas a tiempo'])
+        self.submitted(age=timedelta(hours=60), sent_ago=timedelta(hours=26))
+        self.assertTrue(any('sigue sin veredicto' in line for line in self.attention()), self.lines())
+
+    def test_an_echo_of_a_summary_that_already_had_its_ticket_does_not_restart_the_clock(self):
+        """`submit_daily_summary` returns a summary with a ticket untouched, and its callers audit it again."""
+        stuck = self.submitted(age=timedelta(hours=60), sent_ago=timedelta(hours=26))
+        self.audit(stuck, timedelta(hours=1))
+        self.assertTrue(any('sigue sin veredicto' in line for line in self.attention()), self.lines())
+
+    def test_a_send_that_did_not_go_out_does_not_start_the_clock(self):
+        """A SUBMISSION_ERROR audit two nights ago, the ticket an hour ago: still only waiting."""
+        summary = self.submitted(age=timedelta(hours=60), sent_ago=timedelta(hours=1))
+        self.audit(summary, timedelta(hours=48), status=FiscalSummaryStatus.SUBMISSION_ERROR)
+        self.assertEqual(self.lines(), ['OK    resumen diario: boletas informadas a tiempo'])
+
+    def test_only_the_summarys_own_audit_counts(self):
+        summary = self.submitted(age=timedelta(hours=60))
+        self.audit(summary, timedelta(hours=1), target_type='fiscal_annulment_request')  # same id, another row
+        self.assertTrue(any('sigue sin veredicto' in line for line in self.attention()), self.lines())
+
+    def test_a_baja_sent_by_the_annulment_flow_counts_from_its_request(self):
+        """The annulment engine's send writes no `fiscal_summary_submitted`: its request's event says when."""
+        self.baja_awaiting(sent_ago=timedelta(hours=1))
+        self.assertEqual(self.lines(), ['OK    resumen diario: boletas informadas a tiempo'])
+        self.baja_awaiting(sent_ago=timedelta(hours=26))
+        self.assertTrue(any('1 resumen diario de producción enviado a SUNAT (con ticket) sigue sin veredicto' in line
+                            for line in self.attention()), self.lines())
+
+    def baja_awaiting(self, *, sent_ago):
+        from store.models import FiscalAnnulmentEvent
+
+        boleta = self.production_boleta()
+        self.summary(FiscalSummaryStatus.ACCEPTED, [boleta])
+        baja = self.summary(FiscalSummaryStatus.SUBMITTED, [boleta], condition='3',
+                            ticket=f'TICKET-PRIVADO-B{next(self._rc)}', age=timedelta(hours=60))
+        request = self.annulment(boleta, summary_line=baja.lines.get(), status='pendiente_respuesta')
+        with mock.patch('django.utils.timezone.now', return_value=timezone.now() - sent_ago):
+            FiscalAnnulmentEvent.objects.create(request=request, sequence=1, from_status='enviada',
+                                                to_status='pendiente_respuesta')  # an event is never updated
+
+    def test_a_beta_summary_waiting_at_sunat_is_not_news(self):
+        self.submitted(environment=FiscalEnvironment.BETA, age=timedelta(hours=72))
+        self.assertEqual(self.lines(), ['OK    resumen diario: boletas informadas a tiempo'])
