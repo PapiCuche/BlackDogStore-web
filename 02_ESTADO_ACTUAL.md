@@ -16,7 +16,18 @@ documentación real, sin reemplazar su historial.
   B001→194); `sales.fiscal.annul` sin ningún rol (sólo el MASTER); bandeja de copias vacía; reimpresión de 3
   comprobantes, 13 notas y 18 recibos correcta (transacción deshecha).
 - **SUNAT:** F001-60 y F001-61 aceptadas con CDR; B001-193 en RC-20261205-1 aceptado. Ningún documento nuevo.
-- **Programadores:** ninguno instalado (resumen diario, copias, purga de fotos: 0 líneas). Resumen diario manual.
+- **Programadores (verificado 2026-12-07 01:37):** ninguno instalado (resumen diario, copias, purga de fotos: 0 líneas
+  en el crontab). Servidor en America/Lima (-05), NTP sincronizado, cron activo. Alta preparada con
+  `backups/cron-fiscal/cron_fiscal.sh` (líneas literales de `deploy/crontab.example` de R20, sha256 fijado, copia del
+  crontab, bloque con marcas y baja exacta): `--preflight summary` y `--preflight copies` OK, sin escribir. Resumen
+  diario manual hasta su GO; responsable provisional: MASTER de guardia (titular y suplente por designar).
+- **Copias fiscales:** el correo de la empresa sigue vacío en producción (0 filas en la bandeja). Copian 01, 03
+  (informada por resumen aceptado), 07 y 08 con XML firmado, PDF A4 y CDR (el de su resumen en las boletas); una
+  falla de correo nunca toca el estado fiscal ni reenvía a SUNAT. Al configurar el correo no se envía el historial.
+- **Series:** faltan `BC01` (07) y `BD01` (08) de producción; las crea un MASTER en Configuración › Series fiscales.
+- **Purga de fotos de parte de pago:** 0 evaluaciones y 0 fotos en producción; la simulación da 0. Sólo borra el
+  archivo (la fila y su hash quedan) de evaluaciones anuladas hace más de 30 días; nunca una evaluación cotizada.
+  Falta una política de conservación aprobada antes de pedir su GO.
 - **Vuelta atrás de código:** a R19 `release-6cc8080`, con bloqueo de anulaciones en Caddy y compuerta fiscal
   (RUNBOOK del kit R20). El esquema no vuelve atrás en producción.
 
