@@ -1,6 +1,8 @@
 # NEXT ACTION — 2026-12-07
 
 ## PRODUCCIÓN (prod-02) — R20 `8d57a5a0` desde 2026-12-06 13:55 (Lima); esquema `0212_trade_in_photos`; sana
+- El despliegue dejó `VERDICT_FAIL caddy`: falso positivo (307 transitorio del dominio público tras el recreado;
+  después todo 200 y R20POST `fails=0`). Detalle en `02_ESTADO_ACTUAL.md`.
 - **Vuelta atrás:** sólo de código, `backups/release-r20/rollback_r20_driver.sh`, hacia `release-6cc8080`. Necesita
   «GO vuelta atrás R20 a 6cc8080 prod-02». Pone Caddy con el bloqueo de anulaciones y se niega (código 6) si hay bajas
   o notas de boleta pendientes; ver el RUNBOOK del kit.
@@ -17,9 +19,9 @@
   3. Purga de fotos de parte de pago: primero una política de conservación aprobada; después su GO.
 - **Próximo kit:** sustituir el sondeo público de Caddy tras el recreado por `kit-lessons/caddy_up_probe.sh` (local
   con `--resolve`, luego público; el 307 del borde ya no es «CADDY_DOWN», un Caddy que no sirve sigue siéndolo).
-- **Hasta el programador:** cada día con boletas, plan de `fiscal_daily_summary` (sólo lectura) y envío con su GO.
+- **Hasta que se autorice el programador del resumen:** cada día con boletas, plan de `fiscal_daily_summary` (sólo lectura) y envío con su GO.
 
-## PRODUCCIÓN (prod-02) — R19 `6cc8080f` desde 2026-12-06 01:55 (Lima); esquema `0203_fiscal_mail_copy`; sana
+## (histórico) PRODUCCIÓN (prod-02) — R19 `6cc8080f` desde 2026-12-06 01:55 (Lima); esquema `0203_fiscal_mail_copy`; sana
 - **Vuelta atrás:** sólo de código, `backups/release-r19/rollback_r19_driver.sh`, hacia `release-6df349d`. Necesita «GO vuelta atrás R19 a 6df349d prod-02».
 - **Siguientes GO, cada uno por separado:**
   1. «GO recreado Caddy R19 prod-02»: `backups/release-r19/caddy_recreate_r19.sh`, con preflight OK.
