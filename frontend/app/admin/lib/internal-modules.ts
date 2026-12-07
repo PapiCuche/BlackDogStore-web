@@ -299,6 +299,17 @@ export const INTERNAL_MODULES: InternalModule[] = [
     requiredCapabilities: ["sales.tradein.tariff.view"],
     status: "implemented",
   },
+  // TRADE-IN PHOTO RETENTION (owner, 2026-12-07) — the evidence holds: list, place and release, all three behind
+  // `sales.tradein.evidence_hold` (an explicit grant no preset holds). No read-only view and no legacy bridge.
+  {
+    id: "sales.tradein.evidence",
+    group: "sales",
+    label: "Retención de evidencia",
+    description: "Retener o liberar la evidencia de una evaluación: equipo recibido, disputa u obligación legal.",
+    href: "/admin/trade-in/evidence",
+    requiredCapabilities: ["sales.tradein.evidence_hold"],
+    status: "implemented",
+  },
   {
     id: "sales.tradein.settings",
     group: "sales",
@@ -1109,6 +1120,7 @@ const SIDEBAR_DESTINATIONS: Partial<Record<ModuleGroupId, Destination[]>> = {
         m("sales.tradein.tariff", "Tarifario"),
         m("sales.tradein.rules", "Reglas"),
         m("sales.tradein.settings", "Configuración"),
+        m("sales.tradein.evidence", "Retención de evidencia"),
       ],
     },
     {
