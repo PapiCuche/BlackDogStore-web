@@ -172,7 +172,12 @@ del servidor (`AGENTS.md` §10):
 
 **Vigilancia.** El aviso horario escribe en `backups/healthcheck.log` «ATENCIÓN resumen diario» si no hubo pasada en
 25 horas o si la última no terminó en 0/3. `ops_status` avisa «ATENCIÓN resumen diario» si hay boletas de producción
-con más de un día sin resumen aceptado, boletas vencidas, o resúmenes inciertos o interrumpidos.
+con más de un día sin resumen aceptado, boletas vencidas, resúmenes inciertos o interrumpidos, resúmenes
+**rechazados** cuyos comprobantes aún no están en un resumen aceptado (la baja rechazada, sólo por otra baja
+aceptada; qué hacer: «Fecha con un resumen rechazado», arriba), o resúmenes `Enviado` con ticket que siguen sin
+veredicto 25 horas después de enviarse (consultarlos con `--status <id>`, §4; no se reenvían). Lo lee de la base de
+datos: avisa aunque la pasada programada no se haya instalado o no haya corrido. Sólo cuenta; nunca dice qué
+resumen, qué boleta ni qué respondió SUNAT.
 
 **Apagar.** `touch backups/FISCAL_SUMMARY_OFF` (la pasada y su aviso dejan de correr; borrar el archivo para
 volver). Para retirarla del todo, quitar las dos líneas del crontab.
