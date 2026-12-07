@@ -159,3 +159,63 @@ describe('pantalla', () => {
     await screen.findByText(/EVA-000011: evidencia liberada/);
   });
 });
+
+describe('revisión independiente', () => {
+  it('dice cuántas hay cuando la lista se corta', async () => {
+    route(() => reply(200, { count: 250, kinds: KINDS, results: [hold()] }));
+    render(<EvidenceHoldsScreen />);
+    expect(await screen.findByText('Se muestran 1 de 250.')).toBeInTheDocument();
+  });
+
+  it('una respuesta tardía de otro filtro no pisa la lista elegida', async () => {
+    let lateActive: ((r: Response) => void) | null = null;
+    let actives = 0;
+    send.mockImplementation((url: string, init?: RequestInit) => {
+      const method = (init?.method ?? 'GET').toUpperCase();
+      const p = path(url);
+      if (method === 'POST') return Promise.resolve(reply(201, hold({ id: 12, number: 'EVA-000012' })));
+      if (p.startsWith('evidence-holds/?state=released')) {
+        return Promise.resolve(reply(200, { count: 1, kinds: KINDS, results: [hold({ id: 30, number: 'EVA-000030', held: false })] }));
+      }
+      actives += 1;
+      if (actives === 1) return Promise.resolve(reply(200, { count: 0, kinds: KINDS, results: [] }));
+      return new Promise<Response>((resolve) => { lateActive = resolve; });
+    });
+    render(<EvidenceHoldsScreen />);
+    await screen.findByText(/No hay retenciones/);
+    fireEvent.change(screen.getByLabelText('Evaluación'), { target: { value: 'EVA-000012' } });
+    fireEvent.change(screen.getByLabelText('Tipo'), { target: { value: 'dispute' } });
+    fireEvent.change(screen.getByLabelText('Motivo'), { target: { value: 'Reclamo' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retener evidencia' })); });
+    fireEvent.change(screen.getByLabelText('Mostrar'), { target: { value: 'released' } });
+    await screen.findByRole('row', { name: /EVA-000030/ });
+    await act(async () => { lateActive!(reply(200, { count: 1, kinds: KINDS, results: [hold({ id: 99, number: 'EVA-000099' })] })); });
+    expect(screen.queryByRole('row', { name: /EVA-000099/ })).toBeNull();
+    expect(screen.getByRole('row', { name: /EVA-000030/ })).toBeInTheDocument();
+  });
+
+  it('el foco va al motivo de la liberación y vuelve al botón al cancelar', async () => {
+    route(() => reply(200, { count: 1, kinds: KINDS, results: [hold()] }));
+    render(<EvidenceHoldsScreen />);
+    const row = await screen.findByRole('row', { name: /EVA-000011/ });
+    fireEvent.click(within(row).getByRole('button', { name: 'Liberar EVA-000011' }));
+    expect(screen.getByLabelText('Motivo de la liberación')).toHaveFocus();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Liberar EVA-000011' })).toHaveFocus());
+  });
+
+  it('una evaluación que no existe se marca en su campo y el error lo describe', async () => {
+    route((method) => (method === 'GET' ? reply(200, { count: 0, kinds: KINDS, results: [] })
+      : reply(404, { detail: 'No encontrado.', field: 'assessment', code: 'not_found' })));
+    render(<EvidenceHoldsScreen />);
+    await screen.findByText(/No hay retenciones/);
+    fireEvent.change(screen.getByLabelText('Evaluación'), { target: { value: 'EVA-999999' } });
+    fireEvent.change(screen.getByLabelText('Tipo'), { target: { value: 'dispute' } });
+    fireEvent.change(screen.getByLabelText('Motivo'), { target: { value: 'Reclamo' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retener evidencia' })); });
+    const input = await screen.findByLabelText('Evaluación');
+    await waitFor(() => expect(input).toHaveAttribute('aria-invalid', 'true'));
+    const described = (input.getAttribute('aria-describedby') ?? '').split(' ').map((id) => document.getElementById(id)?.textContent ?? '');
+    expect(described.join(' ')).toMatch(/No encontrado/);
+  });
+});

@@ -8,7 +8,7 @@
  * `sales.tradein.evidence_hold` (su página la guarda con esa capacidad, como cada endpoint). El servidor decide y dice
  * por qué rechaza un motivo (IMEI, serie, correo o teléfono); aquí sólo se muestra junto al campo.
  */
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { errorField, errorMessage } from "../../../lib/trade-in-api";
 import {
   HOLD_STATES,
@@ -56,6 +56,9 @@ function PlaceForm({ kinds, onPlaced }: { kinds: HoldKind[]; onPlaced: (hold: Ev
   }
 
   const invalid = (field: string) => (error?.field === field ? true : undefined);
+  const errorId = `${ids}-e`;
+  const describedBy = (field: string, ...others: string[]) =>
+    [...others, error?.field === field ? errorId : ""].filter(Boolean).join(" ") || undefined;
   return (
     <form onSubmit={submit} className="space-y-3 rounded-xl border border-bd-border bg-surface p-4" aria-labelledby={`${ids}-t`}>
       <h2 id={`${ids}-t`} className="text-sm font-semibold">Retener la evidencia de una evaluación</h2>
@@ -63,12 +66,13 @@ function PlaceForm({ kinds, onPlaced }: { kinds: HoldKind[]; onPlaced: (hold: Ev
         <div>
           <label htmlFor={`${ids}-a`} className={labelClass}>Evaluación</label>
           <input id={`${ids}-a`} value={assessment} onChange={(e) => setAssessment(e.target.value)} placeholder="EVA-000123"
-            aria-invalid={invalid("assessment")} className={fieldClass} autoComplete="off" />
+            aria-invalid={invalid("assessment")} aria-describedby={describedBy("assessment")} className={fieldClass}
+            autoComplete="off" />
         </div>
         <div>
           <label htmlFor={`${ids}-k`} className={labelClass}>Tipo</label>
           <select id={`${ids}-k`} value={kind} onChange={(e) => setKind(e.target.value)} aria-invalid={invalid("kind")}
-            className={fieldClass}>
+            aria-describedby={describedBy("kind")} className={fieldClass}>
             <option value="">Elige…</option>
             {kinds.map((k) => <option key={k.value} value={k.value}>{k.label}</option>)}
           </select>
@@ -76,16 +80,19 @@ function PlaceForm({ kinds, onPlaced }: { kinds: HoldKind[]; onPlaced: (hold: Ev
         <div className="sm:col-span-3">
           <label htmlFor={`${ids}-r`} className={labelClass}>Motivo</label>
           <textarea id={`${ids}-r`} value={reason} onChange={(e) => setReason(e.target.value)} maxLength={300} rows={2}
-            aria-invalid={invalid("reason")} aria-describedby={`${ids}-h`} className={fieldClass} />
+            aria-invalid={invalid("reason")} aria-describedby={describedBy("reason", `${ids}-h`)} className={fieldClass} />
           <p id={`${ids}-h`} className="mt-1 text-xs text-muted">
             Describe el caso, no a la persona: sin IMEI, serie, correos ni teléfonos.
           </p>
         </div>
       </div>
-      <ErrorNotice message={error?.message ?? null} />
-      <button type="submit" disabled={!ready} className={internalPrimaryButtonClass}>
+      <div id={errorId}><ErrorNotice message={error?.message ?? null} /></div>
+      <button type="submit" disabled={!ready} aria-describedby={ready ? undefined : `${ids}-need`} className={internalPrimaryButtonClass}>
         {busy ? "Reteniendo…" : "Retener evidencia"}
       </button>
+      {!ready && !busy ? (
+        <p id={`${ids}-need`} className="text-xs text-muted">Completa la evaluación, el tipo y el motivo.</p>
+      ) : null}
     </form>
   );
 }
@@ -114,8 +121,9 @@ function ReleaseForm({ hold, onDone, onCancel }: {
     <div className="space-y-2">
       <label htmlFor={`${ids}-r`} className={labelClass}>Motivo de la liberación</label>
       <textarea id={`${ids}-r`} value={reason} onChange={(e) => setReason(e.target.value)} maxLength={300} rows={2}
-        aria-invalid={error ? true : undefined} className={fieldClass} />
-      <ErrorNotice message={error} />
+        aria-invalid={error ? true : undefined} aria-describedby={error ? `${ids}-e` : undefined} className={fieldClass}
+        autoFocus />
+      <div id={`${ids}-e`}><ErrorNotice message={error} /></div>
       <div className="flex flex-wrap gap-2">
         <button type="button" onClick={confirm} disabled={busy || reason.trim() === ""} className={internalPrimaryButtonClass}>
           Confirmar liberación
@@ -133,21 +141,34 @@ export function EvidenceHoldsScreen() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [releasing, setReleasing] = useState<number | null>(null);
+  const [count, setCount] = useState(0);
+  // Only the latest request may write the list: a late answer for another filter (or an older reload) is dropped.
+  const latest = useRef(0);
+  const returnFocus = useRef<number | null>(null);
 
   const load = useCallback((next: HoldState) => {
-    let cancelled = false;
+    const ticket = ++latest.current;
     fetchEvidenceHolds(next)
       .then((data) => {
-        if (cancelled) return;
+        if (ticket !== latest.current) return;
         setRows(data.results);
+        setCount(data.count);
         setKinds(data.kinds);
         setError(null);
       })
-      .catch((err: unknown) => { if (!cancelled) setError(errorMessage(err, "No se pudieron cargar las retenciones.")); });
-    return () => { cancelled = true; };
+      .catch((err: unknown) => {
+        if (ticket === latest.current) setError(errorMessage(err, "No se pudieron cargar las retenciones."));
+      });
   }, []);
 
-  useEffect(() => load(state), [load, state]);
+  useEffect(() => { load(state); }, [load, state]);
+
+  useEffect(() => {
+    if (releasing !== null || returnFocus.current === null) return;
+    const id = returnFocus.current;
+    returnFocus.current = null;
+    document.querySelector<HTMLButtonElement>(`[data-release-for="${id}"]`)?.focus();
+  }, [releasing]);
 
   const placed = (hold: EvidenceHold) => {
     setNotice(`${hold.number}: evidencia retenida.`);
@@ -173,6 +194,9 @@ export function EvidenceHoldsScreen() {
       <ErrorNotice message={error} />
       {rows === null && !error ? <p className="text-sm text-muted">Cargando…</p> : null}
       {rows && rows.length === 0 ? <p className="text-sm text-muted">No hay retenciones con ese estado.</p> : null}
+      {rows && rows.length && count > rows.length ? (
+        <p className="text-sm text-muted">{`Se muestran ${rows.length} de ${count}.`}</p>
+      ) : null}
       {rows && rows.length ? (
         <div className="overflow-x-auto rounded-xl border border-bd-border bg-surface">
           <table className="w-full min-w-[760px] text-left text-sm">
@@ -213,12 +237,13 @@ export function EvidenceHoldsScreen() {
                   <td className="px-4 py-3">
                     {row.held && releasing !== row.id ? (
                       <button type="button" onClick={() => { setNotice(null); setReleasing(row.id); }}
-                        aria-label={`Liberar ${row.number}`} className={internalButtonClass}>
+                        data-release-for={row.id} aria-label={`Liberar ${row.number}`} className={internalButtonClass}>
                         Liberar
                       </button>
                     ) : null}
                     {row.held && releasing === row.id ? (
-                      <ReleaseForm hold={row} onDone={released} onCancel={() => setReleasing(null)} />
+                      <ReleaseForm hold={row} onDone={released}
+                        onCancel={() => { returnFocus.current = row.id; setReleasing(null); }} />
                     ) : null}
                   </td>
                 </tr>
