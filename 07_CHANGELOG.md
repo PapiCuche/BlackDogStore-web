@@ -3,6 +3,14 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-06 — Release R20 `8d57a5a0` desplegada en prod-02
+
+- Anulaciones y ajustes SUNAT completos (#506, #507, #512, #514, #517), Trade-In v2 (#503, #509, #511, #516, #518),
+  galería (#513) e imágenes de evidencia (#515). Migraciones 0205, 0209, 0210, 0211 y 0212.
+- Caddy recreado con el Caddyfile de R19+ (límite propio para la evidencia de revisión 1033).
+- Kit de despliegue: la vuelta atrás a R19 bloquea las anulaciones en Caddy y se niega con bajas o notas de boleta
+  pendientes.
+
 ## 2026-12-06 — Anulaciones completas y Trade-In v2 (sin desplegar)
 
 - **Fiscal:** #506, #507, #512, #514, #515 y #517. Detalle en `02_ESTADO_ACTUAL.md`.

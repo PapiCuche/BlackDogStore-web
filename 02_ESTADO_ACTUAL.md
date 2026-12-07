@@ -3,6 +3,23 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-06 — R20 `8d57a5a0` EN PRODUCCIÓN (prod-02) desde 13:55 Lima; esquema `0212_trade_in_photos`
+
+- **GO:** «GO despliegue 8d57a5a prod-02» (2026-12-06). Lanzado en la ventana de las 13:54; cambio 13:55:34; sana 13:55:53.
+- **Migraciones aplicadas:** 0205, 0209, 0210, 0211 y 0212, en 34 s. Respaldo previo `backups/db-20261206-135444.sql.gz`.
+- **Imágenes:** backend `sha256:ab959f449c83…`, frontend `sha256:37d5a7ee9fac…` (`rc-8d57a5a`).
+- **Caddy:** recreado con `deploy/Caddyfile` (ruta absoluta); `@limit_fiscal_review` ×2 en uso y bloqueo de vuelta
+  atrás ×0. El despliegue marcó `VERDICT_FAIL caddy` porque durante los ~30 s siguientes al recreado `/api/categories/`
+  respondió 307 por el dominio público; las rutas del propio despliegue (0 inesperadas), el healthcheck y R20POST
+  (2026-12-07 01:05) dan 200. Sin errores en el registro de Caddy.
+- **R20POST:** `R20POST_DONE fails=0`. `fiscal_preflight --target production` = GO; G5 = 0; series sin mover (F001→62,
+  B001→194); `sales.fiscal.annul` sin ningún rol (sólo el MASTER); bandeja de copias vacía; reimpresión de 3
+  comprobantes, 13 notas y 18 recibos correcta (transacción deshecha).
+- **SUNAT:** F001-60 y F001-61 aceptadas con CDR; B001-193 en RC-20261205-1 aceptado. Ningún documento nuevo.
+- **Programadores:** ninguno instalado (resumen diario, copias, purga de fotos: 0 líneas). Resumen diario manual.
+- **Vuelta atrás de código:** a R19 `release-6cc8080`, con bloqueo de anulaciones en Caddy y compuerta fiscal
+  (RUNBOOK del kit R20). El esquema no vuelve atrás en producción.
+
 ## 2026-12-06 — Fusionado después de R19 (SIN DESPLEGAR): anulaciones completas, Trade-In v2 B–F, correcciones
 
 En producción sigue R19 `6cc8080f`. Lo siguiente está en master y espera una release con su GO.

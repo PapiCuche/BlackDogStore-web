@@ -1,15 +1,19 @@
-# NEXT ACTION — 2026-12-06
+# NEXT ACTION — 2026-12-07
 
-## Siguiente release (R20) — candidata desde master
-Contenido: anulaciones (#506, #507, #512, #514, #517), Trade-In v2 (#503, #509, #511, #516, #518), #513 y #515. Migraciones 0205, 0209, 0210, 0211 y 0212.
-
-Pasos:
-1. Kit R20 a partir de `release-r19`, corrigiendo `caddy_validate` para que use la ruta absoluta.
-2. Ensayo en una copia aislada.
-3. Pedir «GO despliegue <sha> prod-02».
-
-Antes de desplegar, avisar al equipo: Administrador y Ventas pierden las notas de crédito y bajas en producción hasta que el MASTER les conceda `sales.fiscal.annul`.
-
+## PRODUCCIÓN (prod-02) — R20 `8d57a5a0` desde 2026-12-06 13:55 (Lima); esquema `0212_trade_in_photos`; sana
+- **Vuelta atrás:** sólo de código, `backups/release-r20/rollback_r20_driver.sh`, hacia `release-6cc8080`. Necesita
+  «GO vuelta atrás R20 a 6cc8080 prod-02». Pone Caddy con el bloqueo de anulaciones y se niega (código 6) si hay bajas
+  o notas de boleta pendientes; ver el RUNBOOK del kit.
+- **Acciones del propietario, en el panel (no consumen correlativos):**
+  1. Escribir `blackdogstoreperu@gmail.com` en Configuración › Copias fiscales por correo.
+  2. Conceder `sales.fiscal.annul` sólo a los administradores y vendedores autorizados, por nombre.
+  3. Crear la serie de nota de crédito de boleta (`BC01`, y `BD01` si habrá notas de débito) antes de emitir una.
+  4. Designar a la persona responsable del resumen diario manual (provisional: el MASTER de guardia).
+- **GO pendientes, cada uno por separado:**
+  1. «GO alta programador resumen diario prod-02» (`30 23 * * *` Lima, con `FISCAL_SUMMARY_AUTO_ACK`).
+  2. «GO alta programador copias fiscales prod-02». El envío automático no se declara activo hasta una entrega real.
+  3. «GO alta purga fotos parte de pago prod-02» (propuesta).
+- **Hasta el programador:** cada día con boletas, plan de `fiscal_daily_summary` (sólo lectura) y envío con su GO.
 
 ## PRODUCCIÓN (prod-02) — R19 `6cc8080f` desde 2026-12-06 01:55 (Lima); esquema `0203_fiscal_mail_copy`; sana
 - **Vuelta atrás:** sólo de código, `backups/release-r19/rollback_r19_driver.sh`, hacia `release-6df349d`. Necesita «GO vuelta atrás R19 a 6df349d prod-02».
