@@ -17,8 +17,10 @@ TRADE-IN V2 · slice F — private condition photos of an assessment (docs/adr-t
   * RETENTION (docs/politica-conservacion-fotos-parte-de-pago.md): `purge_trade_in_photos` (dry run by default, one
     run at a time) purges the photos of assessments cancelled at least `RETENTION_DAYS` (90) ago that were NEVER
     approved — neither the assessment nor any of its quotes —, and retries the withdrawn photos whose delete failed.
-    An approved one is kept forever; an EVIDENCE HOLD (a device received, a case in dispute) keeps every photo of its
-    assessment until a platform MASTER releases it (`hold_evidence` / `release_evidence`, audited).
+    An approved one is kept forever, and so is one whose device was received through a completed sale; an EVIDENCE
+    HOLD (a device received, a dispute, a legal obligation, an administrative hold) keeps every photo of its assessment
+    until it is released (`hold_evidence` / `release_evidence`, audited; `sales.tradein.evidence_hold`, an explicit
+    grant).
 
 Nothing here buys, pays or receives a device.
 """
@@ -41,12 +43,13 @@ from . import trade_in_assessment as assessments
 from . import trade_in_tariff as tariff
 from .models import (
     AdminAuditLog,
+    SalesQuote,
     TradeInAssessment,
     TradeInAssessmentAnswer,
     TradeInAssessmentPhoto,
     TradeInQuote,
 )
-from .tenancy import is_platform_admin
+from .tenancy import has_capability
 
 logger = logging.getLogger(__name__)
 
@@ -177,8 +180,8 @@ def remove(*, actor, company, assessment, photo, reason, request=None) -> TradeI
         locked = assessments._editable(company, assessment)
         if locked.evidence_hold:
             # The hold keeps the evidence (a device received, a case in dispute): a withdrawal would delete it now.
-            raise tariff.TariffStateError('La evidencia de esta evaluación está retenida (equipo recibido o caso en '
-                                          'disputa): sus fotos no se retiran hasta que se libere.',
+            raise tariff.TariffStateError('La evidencia de esta evaluación está retenida (equipo recibido, disputa u '
+                                          'obligación legal): sus fotos no se retiran hasta que se libere.',
                                           code='evidence_held')
         photo = TradeInAssessmentPhoto.objects.select_for_update().filter(
             pk=photo.pk, assessment=locked, deleted_at__isnull=True).first()
@@ -241,12 +244,22 @@ class PurgeBusy(Exception):
 
 
 #: What a hold writes (and nothing else): the model accepts exactly these on any status.
-HOLD_WRITES = frozenset({'evidence_hold', 'evidence_hold_reason', 'evidence_hold_by', 'evidence_hold_at',
-                         'evidence_hold_release_reason', 'evidence_hold_released_by', 'evidence_hold_released_at'})
+HOLD_WRITES = frozenset({'evidence_hold', 'evidence_hold_kind', 'evidence_hold_reason', 'evidence_hold_by',
+                         'evidence_hold_at', 'evidence_hold_release_reason', 'evidence_hold_released_by',
+                         'evidence_hold_released_at'})
 
 
 class EvidenceHoldError(Exception):
-    """The hold (or its release) is refused. Nothing was written."""
+    """The hold (or its release) is refused. Nothing was written. `status`, `code` and `field` for the API."""
+
+    def __init__(self, message: str, *, code: str = 'invalid', field: str | None = None, status: int = 400):
+        super().__init__(message)
+        self.code, self.field, self.status = code, field, status
+
+
+#: Owner, 2026-12-07: placing and releasing a hold is an explicit grant (the platform master resolves it).
+CAP_EVIDENCE_HOLD = 'sales.tradein.evidence_hold'
+EVIDENCE_KINDS = dict(TradeInAssessment.EVIDENCE_HOLD_KIND_CHOICES)
 
 
 @contextmanager
@@ -288,6 +301,18 @@ def ever_approved_assessment_ids():
         | Q(pk__in=quoted)).values('pk')
 
 
+def device_received_assessment_ids():
+    """
+    The assessments whose device was received (owner's decision 4), by the links the schema has today: a trade-towards
+    assessment whose sales quote became a sale (`converted`, or with its order). There is no reception model yet
+    (TRADE-IN-01B is blocked) and no stock unit or order points at an assessment: until there is, a device received
+    any other way is held by hand with the «reception» kind, and the reception slice must hold it (or be read here).
+    """
+    return TradeInAssessment.objects.filter(
+        Q(target_sales_quote__status=SalesQuote.STATUS_CONVERTED)
+        | Q(target_sales_quote__converted_order__isnull=False)).values('pk')
+
+
 def _due(days: int, now):
     """The photos a purge would take now: still in the storage, of an assessment never approved and not held, and
     either cancelled at least `days` ago or already withdrawn (a delete that failed)."""
@@ -296,7 +321,8 @@ def _due(days: int, now):
     return (TradeInAssessmentPhoto.objects
             .filter(cancelled | Q(deleted_at__isnull=False), purged_at__isnull=True)
             .exclude(assessment__evidence_hold=True)
-            .exclude(assessment_id__in=ever_approved_assessment_ids()))
+            .exclude(assessment_id__in=ever_approved_assessment_ids())
+            .exclude(assessment_id__in=device_received_assessment_ids()))
 
 
 def _check_days(days) -> int:
@@ -353,20 +379,31 @@ _PHONE = re.compile(r'\+?\d(?:[ .\-]?\d){8,}')
 def _hold_reason(reason, assessment) -> str:
     reason = ' '.join(str(reason or '').split())
     if not reason or len(reason) > 300:
-        raise EvidenceHoldError('Indica el motivo (hasta 300 caracteres).')
+        raise EvidenceHoldError('Indica el motivo (hasta 300 caracteres).', code='reason_required', field='reason')
     if _EMAIL.search(reason) or _PHONE.search(reason):
-        raise EvidenceHoldError('El motivo no lleva correos ni teléfonos: describe el caso, no a la persona.')
+        raise EvidenceHoldError('El motivo no lleva correos ni teléfonos: describe el caso, no a la persona.',
+                                code='contact_in_reason', field='reason')
     try:
         assessments._refuse_identifiers(reason, 'reason', assessment.device_check)
     except TariffError as exc:
-        raise EvidenceHoldError(str(exc)) from None
+        raise EvidenceHoldError(str(exc), code=exc.code, field='reason') from None
     return reason
 
 
-def _hold_actor(actor):
-    # Until a UI and its capability exist (an open decision of the owner), only an active platform MASTER.
-    if not is_platform_admin(actor) or not actor.is_active:
-        raise EvidenceHoldError('Sólo un MASTER activo de la plataforma retiene o libera la evidencia.')
+def _hold_kind(kind) -> str:
+    kind = str(kind or '').strip()
+    if kind not in EVIDENCE_KINDS:
+        raise EvidenceHoldError('Elige por qué se retiene: equipo recibido, disputa, obligación legal o contractual, '
+                                'o retención administrativa.', code='kind_required', field='kind')
+    return kind
+
+
+def _hold_actor(actor, assessment):
+    # Owner, 2026-12-07: an active holder of the explicit grant in the assessment's company (the master resolves it).
+    if (actor is None or not getattr(actor, 'is_authenticated', False) or not actor.is_active
+            or not has_capability(actor, assessment.company, CAP_EVIDENCE_HOLD)):
+        raise EvidenceHoldError('Retener o liberar la evidencia necesita el permiso «Retener evidencia de parte de '
+                                'pago».', code='forbidden', status=403)
 
 
 def _hold_audit(*, actor, assessment, action, reason, request=None, **metadata):
@@ -378,59 +415,72 @@ def _hold_audit(*, actor, assessment, action, reason, request=None, **metadata):
                       request=request, company=assessment.company)
 
 
-def check_hold(*, actor, assessment, reason, release: bool = False) -> str:
+def _not_held(assessment):
+    return EvidenceHoldError(f'{assessment.label} no tiene la evidencia retenida.', code='not_held', status=409)
+
+
+def _already_held(assessment):
+    return EvidenceHoldError(f'{assessment.label} ya tiene la evidencia retenida.', code='already_held', status=409)
+
+
+def check_hold(*, actor, assessment, reason, kind=None, release: bool = False) -> str:
     """What `hold_evidence` / `release_evidence` would refuse, without writing (the command's dry run). Returns the
     cleaned reason."""
-    _hold_actor(actor)
+    _hold_actor(actor, assessment)
     reason = _hold_reason(reason, assessment)
+    if not release:
+        _hold_kind(kind)
     if release and not assessment.evidence_hold:
-        raise EvidenceHoldError(f'{assessment.label} no tiene la evidencia retenida.')
+        raise _not_held(assessment)
     if not release and assessment.evidence_hold:
-        raise EvidenceHoldError(f'{assessment.label} ya tiene la evidencia retenida.')
+        raise _already_held(assessment)
     return reason
 
 
-def hold_evidence(*, actor, assessment, reason, request=None) -> TradeInAssessment:
+def hold_evidence(*, actor, assessment, kind, reason, request=None) -> TradeInAssessment:
     """
-    Keep every photo of this assessment out of the purge and out of a withdrawal (rule 3: a device received, a case in
-    dispute), whatever its status. Refused when it is already held (the first reason stays). A new hold clears the
-    previous release. Audited with its company (without the reason's text).
+    Keep every photo of this assessment out of the purge and out of a withdrawal (a device received, a dispute, a legal
+    or contractual obligation, an administrative hold), whatever its status and whatever the retention term. Refused
+    when it is already held (the first reason stays). A new hold clears the previous release. Audited with its
+    company (its kind; never the reason's text).
     """
-    _hold_actor(actor)
+    _hold_actor(actor, assessment)
+    kind = _hold_kind(kind)
     reason = _hold_reason(reason, assessment)
     with transaction.atomic():
         locked = TradeInAssessment.objects.select_for_update(of=('self',)).select_related('company').get(
             pk=assessment.pk)
         if locked.evidence_hold:
-            raise EvidenceHoldError(f'{locked.label} ya tiene la evidencia retenida.')
-        locked.evidence_hold, locked.evidence_hold_reason = True, reason
+            raise _already_held(locked)
+        locked.evidence_hold, locked.evidence_hold_kind, locked.evidence_hold_reason = True, kind, reason
         locked.evidence_hold_by, locked.evidence_hold_at = actor, timezone.now()
         locked.evidence_hold_release_reason = ''
         locked.evidence_hold_released_by, locked.evidence_hold_released_at = None, None
         locked.save(update_fields=sorted(HOLD_WRITES))
         _hold_audit(actor=actor, assessment=locked, action='trade_in_evidence_hold_set', reason=reason,
-                    request=request)
+                    request=request, kind=kind)
     return locked
 
 
 def release_evidence(*, actor, assessment, reason, request=None) -> TradeInAssessment:
     """
     Release the hold: the photos follow the retention rules again (an approved assessment stays out forever). The last
-    hold stays readable (who, when, why) next to who released it, when and why. Audited without the reason's text.
+    hold stays readable (kind, who, when, why) next to who released it, when and why. Audited without the reason's
+    text.
     """
-    _hold_actor(actor)
+    _hold_actor(actor, assessment)
     reason = _hold_reason(reason, assessment)
     with transaction.atomic():
         locked = TradeInAssessment.objects.select_for_update(of=('self',)).select_related('company').get(
             pk=assessment.pk)
         if not locked.evidence_hold:
-            raise EvidenceHoldError(f'{locked.label} no tiene la evidencia retenida.')
+            raise _not_held(locked)
         locked.evidence_hold = False
         locked.evidence_hold_release_reason = reason
         locked.evidence_hold_released_by, locked.evidence_hold_released_at = actor, timezone.now()
         locked.save(update_fields=['evidence_hold', 'evidence_hold_release_reason', 'evidence_hold_released_by',
                                    'evidence_hold_released_at'])
         _hold_audit(actor=actor, assessment=locked, action='trade_in_evidence_hold_released', reason=reason,
-                    request=request, held_by=locked.evidence_hold_by_id,
+                    request=request, kind=locked.evidence_hold_kind, held_by=locked.evidence_hold_by_id,
                     held_at=locked.evidence_hold_at.isoformat() if locked.evidence_hold_at else None)
     return locked

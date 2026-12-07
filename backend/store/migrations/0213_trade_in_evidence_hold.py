@@ -1,9 +1,17 @@
 """
 TRADE-IN PHOTO RETENTION (docs/politica-conservacion-fotos-parte-de-pago.md): the EVIDENCE HOLD of an assessment —
 a device received or a case in dispute keeps every photo of it out of the purge until a platform MASTER releases it
-(`hold_trade_in_evidence`, audited). Additive: seven columns — the hold and its release, who, when and why — (with
-`db_default` where the previous release inserts rows) and one check (a hold says why and since when; every existing
-row is unheld).
+(`hold_trade_in_evidence` or the «Retención de evidencia» screen, audited). Additive: eight columns — the hold, its
+kind and its release, who, when and why — (with `db_default` where the previous release inserts rows) and one check (a
+hold says its kind, why and since when; every existing row is unheld).
+
+THE CAPABILITY `sales.tradein.evidence_hold` (owner, 2026-12-07) is an EXPLICIT grant
+(`capabilities.EXPLICIT_GRANT_CODES`), like `sales.fiscal.annul` (0205): no preset holds it — not `Administrador`,
+never `Ventas` or the technicians —, so at first only the platform master; whoever holds it may hand it on, by name.
+FRESH-INSTALL REPAIR, the one 0205 does: 0061 builds the seeded `Administrador` from the LIVE catalogue, so on a fresh
+install it already holds the code when this node runs. No role of a real database can hold it before this node (the
+code did not exist), so `strip` only undoes that live read, and only on a database nobody works in yet (no
+`Membership`). Its reverse is a no-op.
 
 Numbered 0213, right after the photos (0212): one straight chain 0205 → 0209 → 0210 → 0211 → 0212 → 0213. Ends with
 this node's hold guard, 0212's photos guard, then the chain's reverse guards in master's 0209 order (0209's void
@@ -16,6 +24,31 @@ the trade-in tickets second to last and the quote tickets last — so a reverse 
 import django.db.models.deletion
 from django.conf import settings
 from django.db import migrations, models
+
+CODE = 'sales.tradein.evidence_hold'
+#: The preset 0061 rebuilds from the live catalogue (FROZEN, as in 0061).
+ADMIN_SLUG = 'administrador'
+
+
+def strip(apps, schema_editor):
+    """A fresh install's seeded Administrador loses the code 0061 gave it by reading the live catalogue."""
+    CompanyRole = apps.get_model('store', 'CompanyRole')
+    Membership = apps.get_model('store', 'Membership')
+
+    if Membership.objects.exists():
+        # Somebody works in this database: whoever holds the code was given it on purpose.
+        return
+    stripped = 0
+    for role in CompanyRole.objects.filter(slug=ADMIN_SLUG).iterator():
+        held = frozenset(role.capabilities or [])
+        if CODE not in held:
+            continue
+        role.capabilities = sorted(held - {CODE})
+        role.save(update_fields=['capabilities', 'updated_at'])
+        stripped += 1
+    if stripped:
+        print(f'\n  TRADE-IN PHOTO RETENTION — {stripped} rol(es) de instalación nueva sin «Retener evidencia de parte '
+              f'de pago»')
 
 
 def refuse_reverse_with_evidence_holds(apps, schema_editor):
@@ -145,6 +178,11 @@ class Migration(migrations.Migration):
         ),
         migrations.AddField(
             model_name='tradeinassessment',
+            name='evidence_hold_kind',
+            field=models.CharField(blank=True, choices=[('reception', 'Equipo recibido'), ('dispute', 'Caso en disputa'), ('legal', 'Obligación legal o contractual'), ('administrative', 'Retención administrativa')], db_default='', default='', max_length=16),
+        ),
+        migrations.AddField(
+            model_name='tradeinassessment',
             name='evidence_hold_at',
             field=models.DateTimeField(blank=True, null=True),
         ),
@@ -175,8 +213,9 @@ class Migration(migrations.Migration):
         ),
         migrations.AddConstraint(
             model_name='tradeinassessment',
-            constraint=models.CheckConstraint(condition=models.Q(('evidence_hold', False), models.Q(models.Q(('evidence_hold_reason', ''), _negated=True), ('evidence_hold_at__isnull', False)), _connector='OR'), name='trade_in_assessment_hold_has_reason'),
+            constraint=models.CheckConstraint(condition=models.Q(('evidence_hold', False), models.Q(models.Q(('evidence_hold_reason', ''), _negated=True), ('evidence_hold_at__isnull', False), ('evidence_hold_kind__in', ['reception', 'dispute', 'legal', 'administrative'])), _connector='OR'), name='trade_in_assessment_hold_has_reason'),
         ),
+        migrations.RunPython(strip, migrations.RunPython.noop),
         migrations.RunPython(migrations.RunPython.noop, refuse_reverse_with_evidence_holds),
         migrations.RunPython(migrations.RunPython.noop, refuse_reverse_with_photos),
         # The fiscal chain (0209, 0205, 0203, 0202, 0200, 0201), in 0209's order: on reverse they run before

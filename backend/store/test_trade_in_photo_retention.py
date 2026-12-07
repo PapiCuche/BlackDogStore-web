@@ -73,8 +73,9 @@ class RetentionBase(photo_tests.PhotoBase):
         call_command('purge_trade_in_photos', *args, stdout=out, stderr=io.StringIO())
         return out.getvalue()
 
-    def hold(self, assessment_id, reason='Reclamo del cliente por la pantalla'):
+    def hold(self, assessment_id, reason='Reclamo del cliente por la pantalla', kind='dispute'):
         return photos.hold_evidence(actor=self.master, assessment=TradeInAssessment.objects.get(pk=assessment_id),
+                                    kind=kind,
                                     reason=reason)
 
     def release(self, assessment_id, reason='Reclamo cerrado'):
@@ -291,7 +292,10 @@ class EvidenceHoldTest(RetentionBase):
         assessment = TradeInAssessment.objects.get(pk=assessment_id)
         for actor in (self.boss, self.admin, None):
             with self.subTest(actor=getattr(actor, 'username', None)), self.assertRaises(photos.EvidenceHoldError):
-                photos.hold_evidence(actor=actor, assessment=assessment, reason='Reclamo')
+                photos.hold_evidence(actor=actor, assessment=assessment, kind='dispute', reason='Reclamo')
+        for kind in ('', 'otra', None):
+            with self.subTest(kind=kind), self.assertRaises(photos.EvidenceHoldError):
+                self.hold(assessment_id, kind=kind)
         for reason in ('', '   ', 'x' * 301, 'IMEI 356938035643809', 'Escribir a persona@ejemplo.invalid',
                        'Llamar al 999 888 777', 'Llamar al +51 999-888-777', 'Tel. 987654321'):
             with self.subTest(reason=reason[:20]), self.assertRaises(photos.EvidenceHoldError):
@@ -316,13 +320,17 @@ class EvidenceHoldCommandTest(RetentionBase):
     def test_dry_run_by_default_then_applied_and_audited_with_its_company(self):
         assessment_id, _photo = self.cancelled_with_photo(400)
         common = ('--assessment', str(assessment_id), '--actor', str(self.master.pk))
-        out = self.command(*common, '--reason', 'Reclamo del cliente por la pantalla')
+        with self.assertRaises(CommandError):                                            # a hold says its kind
+            self.command(*common, '--reason', 'Reclamo del cliente por la pantalla', '--apply')
+        common_hold = (*common, '--kind', 'dispute')
+        out = self.command(*common_hold, '--reason', 'Reclamo del cliente por la pantalla')
         self.assertIn('simulación', out)
         self.assertFalse(TradeInAssessment.objects.get(pk=assessment_id).evidence_hold)
         self.assertFalse(AdminAuditLog.objects.filter(action__startswith='trade_in_evidence_hold').exists())
-        self.command(*common, '--reason', 'Reclamo del cliente por la pantalla', '--apply')
+        self.command(*common_hold, '--reason', 'Reclamo del cliente por la pantalla', '--apply')
         held = TradeInAssessment.objects.get(pk=assessment_id)
-        self.assertEqual((held.evidence_hold, held.evidence_hold_reason), (True, 'Reclamo del cliente por la pantalla'))
+        self.assertEqual((held.evidence_hold, held.evidence_hold_kind, held.evidence_hold_reason),
+                         (True, 'dispute', 'Reclamo del cliente por la pantalla'))
         row = AdminAuditLog.objects.get(action='trade_in_evidence_hold_set')
         self.assertEqual((row.company_id, row.target_type, row.target_id, row.actor_id),
                          (self.company.pk, 'trade_in_assessment', str(assessment_id), self.master.pk))
@@ -338,17 +346,26 @@ class EvidenceHoldCommandTest(RetentionBase):
 
     def test_it_refuses_an_assessment_that_does_not_exist(self):
         with self.assertRaises(CommandError) as caught:
-            self.command('--assessment', '999999', '--actor', str(self.master.pk), '--reason', 'Reclamo', '--apply')
+            self.command('--assessment', '999999', '--actor', str(self.master.pk), '--kind', 'dispute',
+                         '--reason', 'Reclamo', '--apply')
         self.assertIn('999999', str(caught.exception))
         self.assertFalse(AdminAuditLog.objects.filter(action__startswith='trade_in_evidence_hold').exists())
 
-    def test_it_refuses_anyone_but_an_active_platform_master(self):
+    def test_only_an_active_holder_of_the_capability_or_the_master(self):
+        from store import finance_test_support as fx
+
         assessment_id, _photo = self.cancelled_with_photo(400)
         inactive = get_user_model().objects.create_superuser('tir_master_off', None, 'Pass123!', is_active=False)
-        for actor in (str(self.boss.pk), str(inactive.pk), '999999', 'tir_master'):
+        foreign = fx.member(self.other, 'tir_guarda_otro', ['sales.tradein.evidence_hold'])
+        for actor in (str(self.boss.pk), str(inactive.pk), str(foreign.pk), '999999', 'tir_master'):
             with self.subTest(actor=actor), self.assertRaises(CommandError):
-                self.command('--assessment', str(assessment_id), '--actor', actor, '--reason', 'Reclamo', '--apply')
+                self.command('--assessment', str(assessment_id), '--actor', actor, '--kind', 'dispute',
+                             '--reason', 'Reclamo', '--apply')
         self.assertFalse(TradeInAssessment.objects.get(pk=assessment_id).evidence_hold)
+        keeper = fx.member(self.company, 'tir_guarda', ['sales.tradein.evidence_hold'])
+        self.command('--assessment', str(assessment_id), '--actor', str(keeper.pk), '--kind', 'legal',
+                     '--reason', 'Plazo contractual', '--apply')
+        self.assertEqual(TradeInAssessment.objects.get(pk=assessment_id).evidence_hold_by_id, keeper.pk)
 
     def test_a_refused_hold_is_a_command_error(self):
         assessment_id, _photo = self.cancelled_with_photo(400)
@@ -385,7 +402,8 @@ class ChangedDuringTheRunTest(RetentionBase):
 
     def test_a_hold_set_during_the_run_keeps_the_next_photo(self):
         self.run_changing_the_second(lambda assessment_id: TradeInAssessment.objects.filter(pk=assessment_id).update(
-            evidence_hold=True, evidence_hold_reason='Reclamo', evidence_hold_at=timezone.now()))
+            evidence_hold=True, evidence_hold_kind='dispute', evidence_hold_reason='Reclamo',
+            evidence_hold_at=timezone.now()))
 
     def test_a_quote_approval_landing_during_the_run_keeps_the_next_photo(self):
         first = self.cancelled_with_photo(400)

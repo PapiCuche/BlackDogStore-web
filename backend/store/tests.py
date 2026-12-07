@@ -56108,6 +56108,9 @@ class H412bFrontendLegacyRoleParityTest(TestCase):
         'trade-in/assessments/new/page.tsx': ('sales.tradein.value', frozenset()),
         'trade-in/quotes/page.tsx': ('sales.tradein.view', frozenset()),
         'trade-in/quotes/[id]/page.tsx': ('sales.tradein.view', frozenset()),
+        # TRADE-IN PHOTO RETENTION (owner, 2026-12-07) — «Retención de evidencia» (`trade_in_evidence_views`): list,
+        # place and release with `sales.tradein.evidence_hold` alone, an explicit grant, no legacy bridge.
+        'trade-in/evidence/page.tsx': ('sales.tradein.evidence_hold', frozenset()),
     }
 
     _GUARD = _h412b_re.compile(

@@ -6916,7 +6916,18 @@ class TradeInAssessment(models.Model):
     #: here). A release keeps the last hold readable and says who released it, when and why; a new hold clears the
     #: release. It describes the evidence, never the valuation, so it is the one thing a quoted or cancelled assessment
     #: still accepts. `db_default` for the previous release (it ignores the columns).
+    EVIDENCE_RECEPTION = 'reception'
+    EVIDENCE_DISPUTE = 'dispute'
+    EVIDENCE_LEGAL = 'legal'
+    EVIDENCE_ADMINISTRATIVE = 'administrative'
+    EVIDENCE_HOLD_KIND_CHOICES = [
+        (EVIDENCE_RECEPTION, 'Equipo recibido'), (EVIDENCE_DISPUTE, 'Caso en disputa'),
+        (EVIDENCE_LEGAL, 'Obligación legal o contractual'), (EVIDENCE_ADMINISTRATIVE, 'Retención administrativa'),
+    ]
     evidence_hold = models.BooleanField(default=False, db_default=False)
+    #: Why the evidence is held (owner, 2026-12-07); every kind keeps the photos out of the purge alike.
+    evidence_hold_kind = models.CharField(max_length=16, choices=EVIDENCE_HOLD_KIND_CHOICES, blank=True, default='',
+                                          db_default='')
     evidence_hold_reason = models.CharField(max_length=300, blank=True, default='', db_default='')
     evidence_hold_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
@@ -6926,18 +6937,19 @@ class TradeInAssessment(models.Model):
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
     evidence_hold_released_at = models.DateTimeField(null=True, blank=True)
 
-    HOLD_FIELDS = frozenset({'evidence_hold', 'evidence_hold_reason', 'evidence_hold_by', 'evidence_hold_by_id',
-                             'evidence_hold_at', 'evidence_hold_release_reason', 'evidence_hold_released_by',
-                             'evidence_hold_released_by_id', 'evidence_hold_released_at'})
+    HOLD_FIELDS = frozenset({'evidence_hold', 'evidence_hold_kind', 'evidence_hold_reason', 'evidence_hold_by',
+                             'evidence_hold_by_id', 'evidence_hold_at', 'evidence_hold_release_reason',
+                             'evidence_hold_released_by', 'evidence_hold_released_by_id', 'evidence_hold_released_at'})
 
     class Meta:
         ordering = ['-created_at', '-pk']
         constraints = [
             models.UniqueConstraint(fields=['company', 'number'], name='trade_in_assessment_number_unique'),
-            # A hold always says why and since when.
+            # A hold always says what kind it is, why and since when.
             models.CheckConstraint(
                 condition=models.Q(evidence_hold=False)
-                | (~models.Q(evidence_hold_reason='') & models.Q(evidence_hold_at__isnull=False)),
+                | (~models.Q(evidence_hold_reason='') & models.Q(evidence_hold_at__isnull=False)
+                   & models.Q(evidence_hold_kind__in=['reception', 'dispute', 'legal', 'administrative'])),
                 name='trade_in_assessment_hold_has_reason'),
             # One live assessment per device check: a second one would value the same device twice.
             models.UniqueConstraint(fields=['device_check'], condition=~models.Q(status='cancelled'),
