@@ -8,8 +8,9 @@ documentación real, sin reemplazar su historial.
 - Política del propietario en `docs/politica-conservacion-fotos-parte-de-pago.md` (propuesta operativa, sin revisión
   legal): anulada y nunca aprobada, 90 días; con cualquier aprobación (evaluación o cotización), nunca; retención de
   evidencia (equipo recibido o disputa), nunca mientras dure; `--days` por omisión 90 y nunca menos.
-- `0213_trade_in_evidence_hold`: cuatro columnas en la evaluación y su comprobación; se niega a deshacerse con una
-  retención activa. `hold_trade_in_evidence` (MASTER de la plataforma, simulación por omisión, auditado).
+- `0213_trade_in_evidence_hold`: siete columnas en la evaluación (retención y liberación) y su comprobación; se niega
+  a deshacerse con una retención activa. Con la retención puesta tampoco se retiran fotos (409 `evidence_held`); el
+  motivo no admite correos ni teléfonos y la auditoría no guarda su texto. `hold_trade_in_evidence` (MASTER de la plataforma, simulación por omisión, auditado).
 - La purga toma un candado de PostgreSQL (otra pasada: código 75) y revisa cada foto con la evaluación bloqueada.
 - Pruebas: `test_trade_in_photo_retention` (nuevo), `test_trade_in_photos` (3 ajustadas de 30 a 90 días),
   `test_migration_reverse_guards` (0213 en la cadena).

@@ -32,7 +32,8 @@ bloqueadas hasta la decisión D6.
    Así, la foto congelada en una cotización aprobada nunca apunta a un archivo purgado.
 3. **Equipo recibido o caso en disputa:** se conserva la evidencia mediante una **retención de evidencia** sobre la
    evaluación (§4). Mientras está puesta, **ninguna** foto de esa evaluación se purga, tampoco las fotos ya retiradas
-   cuyo borrado falló. Al liberarla, las fotos vuelven a seguir las reglas 1 y 2.
+   cuyo borrado falló, y el personal **no puede retirar** fotos de ella (el retiro borraría el archivo en el acto:
+   responde 409 `evidence_held`). Al liberarla, las fotos vuelven a seguir las reglas 1 y 2.
 4. **Un plazo legal o contractual más largo prevalece** sobre el interno. La purga usa 90 días por omisión y **rechaza
    cualquier valor menor** (`--days 30` termina con error y no hace nada). Un valor mayor se admite
    (`--days 365`).
@@ -80,8 +81,9 @@ La salida es una línea `TRADE_IN_PHOTOS_PURGE <n> foto(s) …`. Códigos de sal
 ## 4. Retención de evidencia (equipo recibido o disputa)
 
 Campos nuevos en la evaluación (migración `0213_trade_in_evidence_hold`): `evidence_hold`, `evidence_hold_reason`,
-`evidence_hold_by` y `evidence_hold_at`. La base de datos exige que una retención tenga motivo y fecha. Es lo único que
-se puede escribir en una evaluación cotizada o anulada: no cambia la valorización.
+`evidence_hold_by`, `evidence_hold_at` y, para la liberación, `evidence_hold_release_reason`,
+`evidence_hold_released_by` y `evidence_hold_released_at`. La base de datos exige que una retención tenga motivo y
+fecha. Es lo único que se puede escribir en una evaluación cotizada o anulada: no cambia la valorización.
 
 Hasta que exista una pantalla, la pone o la libera un **MASTER activo de la plataforma** con un comando:
 
@@ -96,12 +98,17 @@ python manage.py hold_trade_in_evidence --assessment <id> --actor <id del MASTER
 python manage.py hold_trade_in_evidence --assessment <id> --actor <id del MASTER> --reason "Reclamo cerrado" --release --apply
 ```
 
-- El motivo es obligatorio (hasta 300 caracteres) y **no puede llevar un IMEI ni una serie**: se rechaza.
+- El motivo es obligatorio (hasta 300 caracteres) y describe el caso, no a la persona: **no puede llevar un IMEI,
+  una serie, un correo ni un teléfono** (nueve o más dígitos seguidos o separados por espacios, puntos o guiones). Una
+  fecha (2026-12-07) o un número de evaluación (EVA-000123) sí se admiten.
 - Una evaluación que no existe, un usuario que no es MASTER activo, una retención ya puesta o una liberación sin
   retención se rechazan sin escribir nada.
 - Cada cambio queda en la auditoría con la empresa de la evaluación: `trade_in_evidence_hold_set` y
-  `trade_in_evidence_hold_released`, con el motivo. Al liberar, los cuatro campos se vacían; quién la puso y desde
-  cuándo quedan en la auditoría.
+  `trade_in_evidence_hold_released`, con quién, cuándo, el estado y que hubo motivo (y su largo), **nunca el texto**:
+  el texto vive sólo en la evaluación, como en las demás auditorías de parte de pago.
+- Al liberar, la última retención sigue legible (quién, cuándo y por qué) junto a quién la liberó, cuándo y por qué.
+  Una retención nueva reemplaza la anterior y vacía la liberación; el historial completo de quién y cuándo está en la
+  auditoría.
 
 **Recepción del equipo (pendiente).** Hoy no existe la recepción de equipos de parte de pago (su diseño está
 bloqueado). Cuando se implemente, **la recepción debe poner la retención** al recibir un equipo, o la purga debe
