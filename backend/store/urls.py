@@ -97,6 +97,7 @@ from . import trade_in_rules_views as tir
 from . import trade_in_eligibility_views as tie
 from . import trade_in_assessment_views as tia
 from . import trade_in_quote_views as tiq
+from . import trade_in_evidence_views as tiev
 from .pos_views import (
     AdminPosSaleByKeyView,
     AdminPosSaleNotChargedView,
@@ -818,6 +819,11 @@ urlpatterns = [
          name='admin-trade-in-tariff-choices'),
     path('admin/trade-in/assessments/context/', tia.AdminTradeInAssessmentContextView.as_view(),
          name='admin-trade-in-assessment-context'),
+    # TRADE-IN PHOTO RETENTION (owner, 2026-12-07): evidence holds, `sales.tradein.evidence_hold` only.
+    path('admin/trade-in/evidence-holds/', tiev.AdminTradeInEvidenceHoldListView.as_view(),
+         name='admin-trade-in-evidence-holds'),
+    path('admin/trade-in/evidence-holds/<int:pk>/release/', tiev.AdminTradeInEvidenceHoldReleaseView.as_view(),
+         name='admin-trade-in-evidence-hold-release'),
     path('admin/trade-in/assessments/', tia.AdminTradeInAssessmentListView.as_view(),
          name='admin-trade-in-assessments'),
     path('admin/trade-in/assessments/<int:pk>/', tia.AdminTradeInAssessmentDetailView.as_view(),

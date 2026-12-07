@@ -6910,11 +6910,47 @@ class TradeInAssessment(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
     cancelled_at = models.DateTimeField(null=True, blank=True)
     cancel_reason = models.CharField(max_length=300, blank=True, default='')
+    # --- evidence hold (0213, docs/politica-conservacion-fotos-parte-de-pago.md) -------------------------------
+    #: A device received or a case in dispute: while set, no photo of this assessment is ever purged or withdrawn.
+    #: Written only by `trade_in_photos.hold_evidence` / `release_evidence` (audited, without the texts: they live
+    #: here). A release keeps the last hold readable and says who released it, when and why; a new hold clears the
+    #: release. It describes the evidence, never the valuation, so it is the one thing a quoted or cancelled assessment
+    #: still accepts. `db_default` for the previous release (it ignores the columns).
+    EVIDENCE_RECEPTION = 'reception'
+    EVIDENCE_DISPUTE = 'dispute'
+    EVIDENCE_LEGAL = 'legal'
+    EVIDENCE_ADMINISTRATIVE = 'administrative'
+    EVIDENCE_HOLD_KIND_CHOICES = [
+        (EVIDENCE_RECEPTION, 'Equipo recibido'), (EVIDENCE_DISPUTE, 'Caso en disputa'),
+        (EVIDENCE_LEGAL, 'Obligación legal o contractual'), (EVIDENCE_ADMINISTRATIVE, 'Retención administrativa'),
+    ]
+    evidence_hold = models.BooleanField(default=False, db_default=False)
+    #: Why the evidence is held (owner, 2026-12-07); every kind keeps the photos out of the purge alike.
+    evidence_hold_kind = models.CharField(max_length=16, choices=EVIDENCE_HOLD_KIND_CHOICES, blank=True, default='',
+                                          db_default='')
+    evidence_hold_reason = models.CharField(max_length=300, blank=True, default='', db_default='')
+    evidence_hold_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    evidence_hold_at = models.DateTimeField(null=True, blank=True)
+    evidence_hold_release_reason = models.CharField(max_length=300, blank=True, default='', db_default='')
+    evidence_hold_released_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    evidence_hold_released_at = models.DateTimeField(null=True, blank=True)
+
+    HOLD_FIELDS = frozenset({'evidence_hold', 'evidence_hold_kind', 'evidence_hold_reason', 'evidence_hold_by',
+                             'evidence_hold_by_id', 'evidence_hold_at', 'evidence_hold_release_reason',
+                             'evidence_hold_released_by', 'evidence_hold_released_by_id', 'evidence_hold_released_at'})
 
     class Meta:
         ordering = ['-created_at', '-pk']
         constraints = [
             models.UniqueConstraint(fields=['company', 'number'], name='trade_in_assessment_number_unique'),
+            # A hold always says what kind it is, why and since when.
+            models.CheckConstraint(
+                condition=models.Q(evidence_hold=False)
+                | (~models.Q(evidence_hold_reason='') & models.Q(evidence_hold_at__isnull=False)
+                   & models.Q(evidence_hold_kind__in=['reception', 'dispute', 'legal', 'administrative'])),
+                name='trade_in_assessment_hold_has_reason'),
             # One live assessment per device check: a second one would value the same device twice.
             models.UniqueConstraint(fields=['device_check'], condition=~models.Q(status='cancelled'),
                                     name='trade_in_assessment_one_live_per_check'),
@@ -6953,9 +6989,12 @@ class TradeInAssessment(models.Model):
             related = getattr(self, name, None) if getattr(self, f'{name}_id') else None
             if related is not None and related.company_id != self.company_id:
                 raise ValidationError({name: ['No pertenece a esta empresa.']})
+        fields = set(kwargs.get('update_fields') or [])
+        if self.pk is not None and fields and fields <= self.HOLD_FIELDS:
+            # Only the evidence hold is written: it never touches the valuation, whatever the status.
+            return super().save(*args, **kwargs)
         if self.pk is not None:
             stored = TradeInAssessment.objects.filter(pk=self.pk).values_list('status', flat=True).first()
-            fields = set(kwargs.get('update_fields') or [])
             quoted_cancel = (stored == self.STATUS_QUOTED and self.status == self.STATUS_CANCELLED
                              and fields and fields <= {'status', 'cancelled_at', 'cancel_reason', 'updated_at'})
             if stored in (self.STATUS_QUOTED, self.STATUS_CANCELLED) and not quoted_cancel:

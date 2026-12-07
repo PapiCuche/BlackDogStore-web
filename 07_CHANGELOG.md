@@ -3,6 +3,15 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-07 — Conservación de fotos de parte de pago (sin desplegar)
+
+- Política del propietario: 90 días tras la anulación sin aprobación, exclusión permanente con aprobación, retención
+  de evidencia y plazo mínimo de 90 días en `purge_trade_in_photos` (un plazo legal o contractual mayor prevalece).
+- Migración `0213_trade_in_evidence_hold`; comando `hold_trade_in_evidence`; una sola purga a la vez (código 75).
+- Permiso explícito `sales.tradein.evidence_hold` y pantalla «Retención de evidencia»; la venta concluida y las
+  retenciones (recepción, disputa, obligación legal, administrativa) bloquean la purga.
+- Documento: `docs/politica-conservacion-fotos-parte-de-pago.md`. La purga programada va en una release posterior.
+
 ## 2026-12-07 — Programadores fiscales instalados en prod-02 (sin cambiar R20; entrega de copias sin comprobar)
 
 - Correo de copia fiscal configurado por el PATCH auditado de Configuración; sigue editable por empresa.

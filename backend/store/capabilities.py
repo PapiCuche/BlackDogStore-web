@@ -312,6 +312,15 @@ CAPABILITY_LIST: tuple[Capability, ...] = (
     _cap('sales.tradein.approve_own', 'sales', 'Aprobar valorizaciones propias',
          'Aprobar, indicando un motivo, una valorización o cotización de recepción en la que participaste. Para '
          'equipos pequeños: queda marcado en la auditoría.', STATUS_ACTIVE),
+    # TRADE-IN PHOTO RETENTION (docs/politica-conservacion-fotos-parte-de-pago.md; owner, 2026-12-07). Holding the
+    # evidence of an assessment keeps its photos out of every purge (a device received, a dispute, a legal obligation,
+    # an administrative hold); releasing it lets the retention term run again. An EXPLICIT grant like
+    # `sales.fiscal.annul` (below): no preset holds it — never Ventas or the technicians, not even Administrador —, so
+    # at first only the platform master; whoever holds it may hand it on, to a person by name.
+    _cap('sales.tradein.evidence_hold', 'sales', 'Retener evidencia de parte de pago',
+         'Poner y liberar la retención de evidencia de una evaluación (equipo recibido, disputa, obligación legal o '
+         'retención administrativa): mientras dura, sus fotos no se purgan ni se retiran. Exige motivo y queda en '
+         'la auditoría.', STATUS_ACTIVE),
 
     # --- accounting (ACCOUNTING-02, `docs/adr-accounting.md` §6) ---
     # Read-only. `view` opens the three views with the buyer's document masked;
@@ -537,6 +546,9 @@ FISCAL_CREDENTIAL_CODES: frozenset[str] = frozenset({'sales.fiscal.credentials.v
 #: FISCAL-ANNUL-01: annulling or adjusting an issued document. Explicit grant.
 FISCAL_ANNUL_CODES: frozenset[str] = frozenset({'sales.fiscal.annul'})
 
+#: TRADE-IN PHOTO RETENTION (owner, 2026-12-07): holding and releasing the evidence of an assessment. Explicit grant.
+TRADE_IN_EVIDENCE_CODES: frozenset[str] = frozenset({'sales.tradein.evidence_hold'})
+
 #: Assignable, but never handed out by a preset: somebody grants them on purpose
 #: from Roles (FINANCE-OBLIGATIONS-01, owner's P3, provisional). Neither the
 #: `Administrador` preset nor the pre-RBAC legacy admin/superadmin matrix
@@ -556,6 +568,8 @@ EXPLICIT_GRANT_CODES: frozenset[str] = frozenset({
     *FISCAL_CREDENTIAL_CODES,
     # FISCAL-ANNUL-01 (owner, 2026-12-05): never granted automatically, not even to Ventas.
     *FISCAL_ANNUL_CODES,
+    # TRADE-IN PHOTO RETENTION (owner, 2026-12-07): never Ventas or the technicians, not the default Administrador.
+    *TRADE_IN_EVIDENCE_CODES,
 })
 #: Explicit grants that ONLY the platform master hands out (G6 P1, owner 2026-11-30): the master
 #: chooses the company's fiscal officer, one person at a time. Whoever holds them, even with

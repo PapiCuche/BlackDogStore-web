@@ -118,7 +118,8 @@ describe('Parte de pago (TRADE-IN VALUATION PRO · fase 6): una entrada con cual
     ]);
     expect(tabsAt(FULL, '/admin/trade-in/rules')?.tabs.map((t) => [t.label, t.active])).toEqual([
       ['Cotizaciones de recepción', false], ['Evaluar un equipo', false], ['Tarifario', false], ['Reglas', true],
-      ['Configuración', false],
+      // TRADE-IN PHOTO RETENTION: whoever holds everything also holds the explicit `sales.tradein.evidence_hold`.
+      ['Configuración', false], ['Retención de evidencia', false],
     ]);
   });
 
