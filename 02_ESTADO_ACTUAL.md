@@ -3,7 +3,41 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
-## 2026-12-07 — Conservación de fotos de parte de pago (PR #524 abierto, SIN FUSIONAR NI DESPLEGAR); migración `0213`
+## 2026-12-07 noche — Candidata R21 `28921a70` preparada (SIN DESPLEGAR); falta «GO despliegue 28921a7 prod-02»
+
+- **Contenido:** master `28921a70b58209838818467629d884acee098f03` = R20 + documentación + #525 (avisos de resúmenes
+  diarios rechazados o sin veredicto en `ops_status`) + #524 (retención de evidencia y conservación de fotos de parte de
+  pago, migración `0213_trade_in_evidence_hold`). Sin cambios en `deploy/`, compose, archivos de compilación ni Caddyfile.
+- **Pruebas:** CI de #524 y #525 en verde; en el árbol de R21, 166 pruebas de backend focales OK (PostgreSQL).
+- **Kit** (`backups/release-r21` en prod-02, copia en el Mac): fijado al SHA; imágenes `rc-28921a7` compiladas en
+  prod-02 (backend `sha256:c7d429dca5de…`, frontend `sha256:2b47cfaf84b0…`) sin tocar `latest` ni `release-8d57a5a`;
+  arnés local `HARNESS_DONE fails=0`; ensayo en copias aisladas `R21_REHEARSAL_DONE fails=0` (adelante, R20 sobre 0213,
+  intento cortado y reintento, retención, reversa, otra vez adelante). Revisión independiente del kit sin bloqueantes;
+  sus observaciones (candado del resumen diario en la vuelta atrás, guardas de resúmenes rechazados, patrón de la
+  purga, texto del RUNBOOK) quedaron corregidas.
+- **Preflights de sólo lectura (2026-12-07 18:19 Lima):** `PREFLIGHT OK` (plan `[store.0213_trade_in_evidence_hold]`,
+  `CADDY_PLAN keep`, `fiscal_preflight --target production` = GO, 0 envíos inciertos, resúmenes de producción
+  aceptado 1 / inciertos 0 / rechazados sin resolver 0 / atascados 0, crontab con un bloque de cada programador
+  fiscal); `ROLLBACK PREFLIGHT OK` (compuerta de retenciones `0-0`); vuelta atrás de esquema: nada que hacer.
+- **Integridad de los comprobantes de producción (sólo lectura):** F001-60 y F001-61 aceptadas con XML firmado y CDR
+  cuyos hashes coinciden; B001-193 con XML íntegro e informada por el resumen aceptado, también íntegro.
+- **CI de master en `28921a70`:** 7/7 en verde.
+- **Vuelta atrás:** de código a `release-8d57a5a` (R20 funciona sobre 0213); se niega con retenciones activas salvo su
+  GO propio. De esquema, sólo con «GO vuelta atrás esquema 0212 prod-02».
+- **Fuera de R21:** la purga programada de fotos (su GO: «GO alta purga fotos parte de pago prod-02») y las alertas por
+  correo («GO alta alertas por correo prod-02», sólo después de desplegar y verificar R21).
+
+## 2026-12-07 tarde — Operaciones con GO en prod-02 (R20 sin cambios)
+
+- **Copia de F001-60:** reenviada con «GO reenvío copia F001-60 al correo de empresa prod-02»: SMTP aceptó el envío
+  (XML firmado, PDF A4 y CDR adjuntos; una sola entrega registrada). Estado fiscal sin cambios. **Recepción en el buzón
+  sin confirmar** (falta acceso autorizado al correo).
+- **Series de notas de boleta:** `BC01` (07) y `BD01` (08) de producción creadas con «GO alta series BC01 y BD01
+  prod-02», siguiente número 1, auditadas. Ningún comprobante emitido.
+- **Permiso de anulación:** `sales.fiscal.annul` sigue sólo en el MASTER. Los candidatos se presentaron al propietario
+  por un canal privado; no se concedió nada.
+
+## 2026-12-07 — Conservación de fotos de parte de pago (#524, FUSIONADO en `28921a70`; candidata R21); migración `0213`
 
 - Política del propietario en `docs/politica-conservacion-fotos-parte-de-pago.md` (propuesta operativa, sin revisión
   legal): anulada y nunca aprobada, 90 días; con cualquier aprobación (evaluación o cotización), nunca; equipo recibido

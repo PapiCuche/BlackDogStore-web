@@ -1,5 +1,18 @@
 # NEXT ACTION — 2026-12-07
 
+## SIGUIENTE: desplegar R21 `28921a70` con «GO despliegue 28921a7 prod-02»
+- Kit listo en `backups/release-r21` (prod-02): fijado, imágenes `rc-28921a7` compiladas, ensayo en copias aisladas
+  `fails=0`, preflights de despliegue y de vuelta atrás. Procedimiento: `backups/release-r21/RUNBOOK-r21-prod02.md`
+  §6 (lanzador desacoplado, ventana :54–:58 o :09–:13 Lima; nunca 23:20–23:50). Después, `r21post_driver.sh`.
+- Ninguna autorización anterior vale para R21. Si el SHA o el kit cambian, se vuelve a ensayar y se pide un GO nuevo.
+- **Después de R21, cada uno con su GO:** «GO alta alertas por correo prod-02» (con prueba de entrega al correo de la
+  empresa); «GO alta purga fotos parte de pago prod-02» (antes, simulación en producción).
+- **Pendientes sin GO de producción:** confirmar en el buzón la copia de F001-60 (XML, PDF, CDR; sin duplicados) y
+  F001-61 en la consulta de validez de SUNAT, ambos con acceso autorizado al navegador; el propietario decide por
+  nombre a quién conceder `sales.fiscal.annul` (candidatos entregados por canal privado).
+- **Primera pasada automática del resumen diario:** 2026-12-07 23:30 Lima; se comprueba en su registro antes de dar
+  por terminada la revisión manual.
+
 ## PRODUCCIÓN (prod-02) — R20 `8d57a5a0` desde 2026-12-06 13:55 (Lima); esquema `0212_trade_in_photos`; sana
 - El despliegue dejó `VERDICT_FAIL caddy`: falso positivo (307 transitorio del dominio público tras el recreado;
   después todo 200 y R20POST `fails=0`). Detalle en `02_ESTADO_ACTUAL.md`.
@@ -18,10 +31,10 @@
     summary|copies`. Interruptores sin GO: `backups/FISCAL_SUMMARY_OFF`, `backups/SEND_FISCAL_COPIES_OFF`.
 - **Acciones del propietario, en el panel (no consumen correlativos):**
   1. Conceder `sales.fiscal.annul` sólo a los administradores y vendedores autorizados, por nombre.
-  2. Crear la serie de nota de crédito de boleta (`BC01`, y `BD01` si habrá notas de débito) antes de emitir una.
+  2. ~~Crear `BC01` y `BD01`~~: creadas el 2026-12-07 con su GO.
   3. Nombrar titular y suplente del resumen diario (provisional: el MASTER de guardia).
 - **GO pendientes, cada uno por separado:**
-  1. «GO reenvío copia F001-60 al correo de empresa prod-02»: la prueba real de entrega
+  1. (HECHO 2026-12-07: SMTP PASS, recepción sin confirmar) «GO reenvío copia F001-60 al correo de empresa prod-02»: la prueba real de entrega
      (`backups/cron-fiscal/resend_copy.py`, el mismo POST de la pantalla; en seco OK con XML, PDF y CDR). Hasta esa
      evidencia, la entrega de copias no se declara operativa.
   2. «GO alta alertas por correo prod-02»: `backups/cron-fiscal/alert_mail.sh` envía las líneas ATENCIÓN del
