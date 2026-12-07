@@ -5,7 +5,7 @@
   «GO vuelta atrás R20 a 6cc8080 prod-02». Pone Caddy con el bloqueo de anulaciones y se niega (código 6) si hay bajas
   o notas de boleta pendientes; ver el RUNBOOK del kit.
 - **Acciones del propietario, en el panel (no consumen correlativos):**
-  1. Escribir `blackdogstoreperu@gmail.com` en Configuración › Copias fiscales por correo.
+  1. Escribir el correo de copia que indicó el propietario en Configuración › Copias fiscales por correo.
   2. Conceder `sales.fiscal.annul` sólo a los administradores y vendedores autorizados, por nombre.
   3. Crear la serie de nota de crédito de boleta (`BC01`, y `BD01` si habrá notas de débito) antes de emitir una.
   4. Designar a la persona responsable del resumen diario manual (provisional: el MASTER de guardia).
