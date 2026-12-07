@@ -19,7 +19,8 @@ from datetime import timedelta
 from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.db import connection
-from django.db.models import Q
+from django.db.models import CharField, Exists, F, OuterRef, Q, Subquery
+from django.db.models.functions import Cast, Coalesce
 from django.db.migrations.executor import MigrationExecutor
 from django.utils import timezone
 
@@ -55,6 +56,11 @@ FISCAL_COPY_WAIT = timedelta(minutes=30)
 #: production boleta issued just after one run is informed by the next, so more than a day and an hour without an
 #: accepted summary means the run did not happen, or SUNAT did not accept it.
 DAILY_SUMMARY_WAIT = timedelta(hours=25)
+#: OPS-SUMMARY-REJECT. A production summary at SUNAT (SUBMITTED, with its ticket) is asked about right after it is
+#: sent (`--poll 6 --interval 10`: about a minute) and then only by the next 23:30 pass, which polls every SUBMITTED
+#: summary first. Nothing else polls on a timer. So the same day and an hour as above: past it, at least one nightly
+#: poll should have found the verdict, and it did not (still 98, a fault, or the pass did not run).
+SUMMARY_TICKET_WAIT = DAILY_SUMMARY_WAIT
 
 
 def _provider_label(provider_id: str) -> str:
@@ -394,12 +400,12 @@ class Command(BaseCommand):
     def _daily_summary(now) -> list:
         """
         FISCAL-SUMMARY-AUTO. Production boletas only reach SUNAT inside a Resumen Diario. Counts only: never a
-        document, a customer or a ticket.
+        document, a customer, a ticket or SUNAT's message. Beta summaries are never news here.
         """
         from store.fiscal_preflight import RECEIPT_DEADLINE_DAYS, SUMMARY_REACHED_SUNAT
         from store.fiscal_summary_services import STALE_SUBMISSION_MINUTES
         from store.models import (
-            FiscalDailySummary, FiscalDailySummaryDocument, FiscalDocument, FiscalDocumentStatus,
+            AdminAuditLog, FiscalDailySummary, FiscalDailySummaryDocument, FiscalDocument, FiscalDocumentStatus,
             FiscalDocumentType, FiscalEnvironment, FiscalSummaryStatus,
         )
 
@@ -436,4 +442,46 @@ class Command(BaseCommand):
             findings.append(
                 f'{_plural(uncertain, "resumen diario", "resúmenes diarios")} de producción con envío incierto o '
                 'interrumpido: conciliar antes, no se reenvía a ciegas (docs/runbook-resumen-diario.md §6).')
+        # OPS-SUMMARY-REJECT. Read from the database, not from the last run's exit code: it holds even if
+        # `fiscal_daily_summary_auto` never ran. A rejection marks EVERY line of its summary `superseded`
+        # (`_apply_summary_cdr`), freeing its comprobantes for a new summary; it is settled only when each of them
+        # has a live line, for the same purpose (inform 1/2, or baja 3), in an ACCEPTED summary. A boleta's earlier
+        # accepted report does not settle its rejected baja.
+        settled = FiscalDailySummaryDocument.objects.filter(
+            document_id=OuterRef('document_id'), superseded=False, summary__environment=production,
+            summary__status__in=(FiscalSummaryStatus.ACCEPTED, FiscalSummaryStatus.ACCEPTED_WITH_OBSERVATION))
+        unsettled = FiscalDailySummaryDocument.objects.filter(
+            summary__environment=production, summary__status=FiscalSummaryStatus.REJECTED,
+        ).filter(
+            Q(~Exists(settled.filter(condition_code__in=('1', '2'))), condition_code__in=('1', '2'))
+            | Q(~Exists(settled.filter(condition_code='3')), condition_code='3')
+        )
+        rejected = unsettled.values('summary_id').distinct().count()
+        if rejected:
+            documents = unsettled.values('document_id').distinct().count()
+            findings.append(
+                f'{_plural(rejected, "resumen diario", "resúmenes diarios")} de producción '
+                f'{"rechazado" if rejected == 1 else "rechazados"} por SUNAT con '
+                f'{_plural(documents, "comprobante", "comprobantes")} aún sin un resumen aceptado. No se reenvía a '
+                'ciegas: leer el código de rechazo, corregir la causa con el contador y, con GO, informarlos en un '
+                'resumen nuevo (docs/runbook-resumen-diario.md §7, «Fecha con un resumen rechazado»).')
+        # Waiting at SUNAT past a nightly poll. The clock starts when it was SENT: the last `fiscal_summary_submitted`
+        # audit (panel, manual and scheduled sends all write it), else its creation, which is never later.
+        sent_at = AdminAuditLog.objects.filter(
+            action='fiscal_summary_submitted', target_type='fiscal_daily_summary',
+            target_id=Cast(OuterRef('pk'), CharField()),
+        ).order_by('-created_at').values('created_at')[:1]
+        stuck = FiscalDailySummary.objects.filter(
+            environment=production, status=FiscalSummaryStatus.SUBMITTED,
+        ).exclude(ticket='').annotate(
+            sent_at=Coalesce(Subquery(sent_at), F('created_at')),
+        ).filter(sent_at__lt=now - SUMMARY_TICKET_WAIT).count()
+        if stuck:
+            findings.append(
+                f'{_plural(stuck, "resumen diario", "resúmenes diarios")} de producción '
+                f'{"enviado" if stuck == 1 else "enviados"} a SUNAT (con ticket) '
+                f'{"sigue" if stuck == 1 else "siguen"} sin veredicto después de '
+                f'{int(SUMMARY_TICKET_WAIT.total_seconds() // 3600)} horas. ¿Corre `fiscal_daily_summary_auto` (su '
+                'línea del crontab requiere GO)? Consultarlo con `fiscal_daily_summary --company <slug> --status '
+                '<id>`; no se reenvía: ya tiene ticket (docs/runbook-resumen-diario.md §4 y §6).')
         return findings
