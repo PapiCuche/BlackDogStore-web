@@ -10,6 +10,13 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
 - Migración `0213_trade_in_evidence_hold`; comando `hold_trade_in_evidence`; una sola purga a la vez (código 75).
 - Documento: `docs/politica-conservacion-fotos-parte-de-pago.md`. La línea del cron no está instalada (necesita GO).
 
+## 2026-12-07 — Programadores fiscales instalados en prod-02 (sin cambiar R20; entrega de copias sin comprobar)
+
+- Correo de copia fiscal configurado por el PATCH auditado de Configuración; sigue editable por empresa.
+- Programadores instalados con sus GO: resumen diario (`30 23 * * *` Lima, aviso horario) y copias fiscales (cada
+  5 minutos, aviso cada 15). Primera pasada de copias `rc=0`; la del resumen, esta noche.
+- Preparados, sin instalar: alertas por correo (`alert_mail.sh`) y reenvío de prueba de F001-60, cada uno con su GO.
+
 ## 2026-12-06 — Release R20 `8d57a5a0` desplegada en prod-02
 
 - Anulaciones y ajustes SUNAT completos (#506, #507, #512, #514, #517), Trade-In v2 (#503, #509, #511, #516, #518),
