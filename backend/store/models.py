@@ -6911,18 +6911,24 @@ class TradeInAssessment(models.Model):
     cancelled_at = models.DateTimeField(null=True, blank=True)
     cancel_reason = models.CharField(max_length=300, blank=True, default='')
     # --- evidence hold (0213, docs/politica-conservacion-fotos-parte-de-pago.md) -------------------------------
-    #: A device received or a case in dispute: while set, no photo of this assessment is ever purged. Written only by
-    #: `trade_in_photos.hold_evidence` / `release_evidence` (audited); a release clears the four fields. It describes
-    #: the evidence, never the valuation, so it is the one thing a quoted or cancelled assessment still accepts.
-    #: `db_default` for the previous release (it ignores the columns).
+    #: A device received or a case in dispute: while set, no photo of this assessment is ever purged or withdrawn.
+    #: Written only by `trade_in_photos.hold_evidence` / `release_evidence` (audited, without the texts: they live
+    #: here). A release keeps the last hold readable and says who released it, when and why; a new hold clears the
+    #: release. It describes the evidence, never the valuation, so it is the one thing a quoted or cancelled assessment
+    #: still accepts. `db_default` for the previous release (it ignores the columns).
     evidence_hold = models.BooleanField(default=False, db_default=False)
     evidence_hold_reason = models.CharField(max_length=300, blank=True, default='', db_default='')
     evidence_hold_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
     evidence_hold_at = models.DateTimeField(null=True, blank=True)
+    evidence_hold_release_reason = models.CharField(max_length=300, blank=True, default='', db_default='')
+    evidence_hold_released_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    evidence_hold_released_at = models.DateTimeField(null=True, blank=True)
 
     HOLD_FIELDS = frozenset({'evidence_hold', 'evidence_hold_reason', 'evidence_hold_by', 'evidence_hold_by_id',
-                             'evidence_hold_at'})
+                             'evidence_hold_at', 'evidence_hold_release_reason', 'evidence_hold_released_by',
+                             'evidence_hold_released_by_id', 'evidence_hold_released_at'})
 
     class Meta:
         ordering = ['-created_at', '-pk']

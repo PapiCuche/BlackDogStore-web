@@ -1,8 +1,9 @@
 """
 TRADE-IN PHOTO RETENTION (docs/politica-conservacion-fotos-parte-de-pago.md): the EVIDENCE HOLD of an assessment —
 a device received or a case in dispute keeps every photo of it out of the purge until a platform MASTER releases it
-(`hold_trade_in_evidence`, audited). Additive: four columns (with `db_default` where the previous release inserts
-rows) and one check (a hold says why and since when; every existing row is unheld).
+(`hold_trade_in_evidence`, audited). Additive: seven columns — the hold and its release, who, when and why — (with
+`db_default` where the previous release inserts rows) and one check (a hold says why and since when; every existing
+row is unheld).
 
 Numbered 0213, right after the photos (0212): one straight chain 0205 → 0209 → 0210 → 0211 → 0212 → 0213. Ends with
 this node's hold guard, 0212's photos guard, then the chain's reverse guards in master's 0209 order (0209's void
@@ -156,6 +157,21 @@ class Migration(migrations.Migration):
             model_name='tradeinassessment',
             name='evidence_hold_reason',
             field=models.CharField(blank=True, db_default='', default='', max_length=300),
+        ),
+        migrations.AddField(
+            model_name='tradeinassessment',
+            name='evidence_hold_release_reason',
+            field=models.CharField(blank=True, db_default='', default='', max_length=300),
+        ),
+        migrations.AddField(
+            model_name='tradeinassessment',
+            name='evidence_hold_released_at',
+            field=models.DateTimeField(blank=True, null=True),
+        ),
+        migrations.AddField(
+            model_name='tradeinassessment',
+            name='evidence_hold_released_by',
+            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL),
         ),
         migrations.AddConstraint(
             model_name='tradeinassessment',

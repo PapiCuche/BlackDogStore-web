@@ -14,14 +14,15 @@ What these tests hold:
   * the rest is as before: dry run by default, rows and hashes stay, one audit per photo, idempotent.
 """
 import io
+import json
 from datetime import timedelta
-from unittest import mock
+from unittest import mock, skipUnless
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.db import connections
+from django.db import connection, connections
 from django.utils import timezone
 
 from store import evidence_storage
@@ -249,11 +250,41 @@ class EvidenceHoldTest(RetentionBase):
         with self.assertRaises(ValidationError):                                         # still frozen
             held.save(update_fields=['cancel_reason', 'evidence_hold_reason'])
         released = self.release(assessment.pk)
-        self.assertEqual((released.evidence_hold, released.evidence_hold_reason, released.evidence_hold_by_id,
-                          released.evidence_hold_at), (False, '', None, None))
+        # The last hold stays readable (who, when, why) next to its release; the flag is what the purge reads.
+        self.assertEqual((released.evidence_hold, released.evidence_hold_reason, released.evidence_hold_by_id),
+                         (False, 'Reclamo del cliente por la pantalla', self.master.pk))
+        self.assertEqual((released.evidence_hold_release_reason, released.evidence_hold_released_by_id),
+                         ('Reclamo cerrado', self.master.pk))
+        self.assertIsNotNone(released.evidence_hold_released_at)
+        again = self.hold(assessment.pk, reason='Segundo reclamo')
+        self.assertEqual((again.evidence_hold, again.evidence_hold_reason, again.evidence_hold_release_reason,
+                          again.evidence_hold_released_by_id, again.evidence_hold_released_at),
+                         (True, 'Segundo reclamo', '', None, None))
         self.assertEqual(TradeInAssessment.objects.get(pk=assessment.pk).status, 'quoted')
         cancelled_id, _ = self.cancelled_with_photo(1)
         self.assertTrue(self.hold(cancelled_id).evidence_hold)                          # a cancelled one
+
+    def test_a_photo_of_a_held_assessment_cannot_be_withdrawn(self):
+        created = self.opened()
+        photo = self.upload(created['id'], 'front')
+        self.hold(created['id'])
+        url = f'{URL}assessments/{created["id"]}/photos/{photo["id"]}/'
+        with self.captureOnCommitCallbacks(execute=True):
+            res = self.api(self.valuer).delete(url, {'reason': 'Foto movida'}, format='json')
+        self.assertEqual((res.status_code, res.json()['code']), (409, 'evidence_held'), res.content)
+        self.assertIn('retenida', res.json()['detail'])
+        row = TradeInAssessmentPhoto.objects.get(pk=photo['id'])
+        self.assertEqual((row.deleted_at, row.purged_at), (None, None))
+        self.assertTrue(self.stored(photo['id']))
+        self.release(created['id'])
+        with self.captureOnCommitCallbacks(execute=True):
+            res = self.api(self.valuer).delete(url, {'reason': 'Foto movida'}, format='json')
+        self.assertEqual(res.status_code, 200, res.content)
+        self.assertTrue(self.purged(photo['id']))
+
+    def test_a_reason_may_carry_a_date_or_a_label(self):
+        assessment_id, _photo = self.cancelled_with_photo(400)
+        self.assertTrue(self.hold(assessment_id, reason='Reclamo del 2026-12-07 sobre EVA-000123').evidence_hold)
 
     def test_who_may_hold_and_what_a_reason_is(self):
         assessment_id, _photo = self.cancelled_with_photo(400)
@@ -261,7 +292,8 @@ class EvidenceHoldTest(RetentionBase):
         for actor in (self.boss, self.admin, None):
             with self.subTest(actor=getattr(actor, 'username', None)), self.assertRaises(photos.EvidenceHoldError):
                 photos.hold_evidence(actor=actor, assessment=assessment, reason='Reclamo')
-        for reason in ('', '   ', 'x' * 301, 'IMEI 356938035643809'):
+        for reason in ('', '   ', 'x' * 301, 'IMEI 356938035643809', 'Escribir a persona@ejemplo.invalid',
+                       'Llamar al 999 888 777', 'Llamar al +51 999-888-777', 'Tel. 987654321'):
             with self.subTest(reason=reason[:20]), self.assertRaises(photos.EvidenceHoldError):
                 self.hold(assessment_id, reason=reason)
         with self.assertRaises(photos.EvidenceHoldError):
@@ -294,11 +326,15 @@ class EvidenceHoldCommandTest(RetentionBase):
         row = AdminAuditLog.objects.get(action='trade_in_evidence_hold_set')
         self.assertEqual((row.company_id, row.target_type, row.target_id, row.actor_id),
                          (self.company.pk, 'trade_in_assessment', str(assessment_id), self.master.pk))
-        self.assertEqual(row.metadata['reason'], 'Reclamo del cliente por la pantalla')
+        self.assertTrue(row.metadata['has_reason'])
+        self.assertNotIn('Reclamo', json.dumps(row.metadata))                           # the text lives on the row
         self.command(*common, '--release', '--reason', 'Reclamo cerrado', '--apply')
         self.assertFalse(TradeInAssessment.objects.get(pk=assessment_id).evidence_hold)
         row = AdminAuditLog.objects.get(action='trade_in_evidence_hold_released')
-        self.assertEqual((row.company_id, row.metadata['reason']), (self.company.pk, 'Reclamo cerrado'))
+        self.assertEqual((row.company_id, row.metadata['has_reason']), (self.company.pk, True))
+        self.assertNotIn('Reclamo', json.dumps(row.metadata))
+        self.assertEqual(TradeInAssessment.objects.get(pk=assessment_id).evidence_hold_release_reason,
+                         'Reclamo cerrado')
 
     def test_it_refuses_an_assessment_that_does_not_exist(self):
         with self.assertRaises(CommandError) as caught:
@@ -321,6 +357,51 @@ class EvidenceHoldCommandTest(RetentionBase):
                          '--reason', 'Nada que soltar', '--apply')
 
 
+class ChangedDuringTheRunTest(RetentionBase):
+    """Each photo is checked again, under its assessment's row lock, right before its object goes: what changed since
+    the run listed its candidates (a hold, an approval) wins."""
+
+    def run_changing_the_second(self, change, second=None):
+        _first_assessment, first = self.cancelled_with_photo(400)
+        second_assessment, second = second or self.cancelled_with_photo(400)
+        self.assertLess(first, second)                                                   # the run goes by photo id
+        real = photos.storage.delete_quietly
+        calls = []
+
+        def delete_then_change(key):
+            calls.append(key)
+            if len(calls) == 1:
+                change(second_assessment)
+            return real(key)
+
+        with mock.patch.object(photos.storage, 'delete_quietly', side_effect=delete_then_change):
+            out = self.purge('--apply')
+        self.assertIn('TRADE_IN_PHOTOS_PURGE 1 ', out)
+        self.assertEqual(calls, [self.key(first)])
+        self.assertFalse(self.stored(first))
+        self.assertTrue(self.stored(second))
+        self.assertFalse(self.purged(second))
+        self.assertEqual(AdminAuditLog.objects.filter(action='trade_in_photo_purged').count(), 1)
+
+    def test_a_hold_set_during_the_run_keeps_the_next_photo(self):
+        self.run_changing_the_second(lambda assessment_id: TradeInAssessment.objects.filter(pk=assessment_id).update(
+            evidence_hold=True, evidence_hold_reason='Reclamo', evidence_hold_at=timezone.now()))
+
+    def test_a_quote_approval_landing_during_the_run_keeps_the_next_photo(self):
+        first = self.cancelled_with_photo(400)
+        assessment, photo = self.calculated_with_photo(NEEDS_APPROVAL)
+        quote = quotes.generate(actor=self.valuer, company=self.company, assessment=assessment)
+        quotes.cancel(actor=self.valuer, company=self.company, quote=quote, reason='El cliente no volvió')
+        self.backdate(assessment.pk, 400)
+        # The first candidate is made before the second so the run reaches it first.
+        self.cancelled_with_photo = lambda days: first
+        self.run_changing_the_second(
+            lambda assessment_id: TradeInQuote.objects.filter(assessment_id=assessment_id).update(
+                approved_at=timezone.now(), approved_by=self.approver, approval_kind='approver'),
+            second=(assessment.pk, photo))
+
+
+@skipUnless(connection.vendor == 'postgresql', 'The purge lock is a PostgreSQL advisory lock.')
 class OnePurgeAtATimeTest(RetentionBase):
     def hold_the_lock(self):
         other = connections.create_connection('default')
