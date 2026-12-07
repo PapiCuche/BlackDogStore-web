@@ -6,20 +6,31 @@
 - **Vuelta atrás:** sólo de código, `backups/release-r20/rollback_r20_driver.sh`, hacia `release-6cc8080`. Necesita
   «GO vuelta atrás R20 a 6cc8080 prod-02». Pone Caddy con el bloqueo de anulaciones y se niega (código 6) si hay bajas
   o notas de boleta pendientes; ver el RUNBOOK del kit.
+- **Automatizaciones fiscales ACTIVAS desde 2026-12-07 (con sus GO del propietario):**
+  - Correo de copia configurado en Configuración (por el mismo PATCH auditado de la pantalla; sigue editable).
+  - Programador del resumen diario instalado: `30 23 * * *` Lima, con su aviso horario (minuto 50). La primera pasada
+    automática es la de esta noche: hasta comprobarla, el MASTER de guardia sigue revisando el resumen a mano cada día.
+    Hasta esa primera pasada, el aviso horario escribe «ATENCIÓN resumen diario: ninguna pasada… en 25 horas» en
+    `backups/healthcheck.log`: es esperado.
+  - Programador de copias fiscales instalado: cada 5 minutos, con su aviso cada 15. No hay copias del historial
+    (sólo de lo que SUNAT acepte desde que se configuró el correo).
+  - Baja de cada uno, con su GO: `CRON_FISCAL_ACK=go-baja-programador-… sh backups/cron-fiscal/cron_fiscal.sh remove
+    summary|copies`. Interruptores sin GO: `backups/FISCAL_SUMMARY_OFF`, `backups/SEND_FISCAL_COPIES_OFF`.
 - **Acciones del propietario, en el panel (no consumen correlativos):**
-  1. Escribir el correo de copia que indicó el propietario en Configuración › Copias fiscales por correo.
-  2. Conceder `sales.fiscal.annul` sólo a los administradores y vendedores autorizados, por nombre.
-  3. Crear la serie de nota de crédito de boleta (`BC01`, y `BD01` si habrá notas de débito) antes de emitir una.
-  4. Designar a la persona responsable del resumen diario manual (provisional: el MASTER de guardia).
-- **GO pendientes, cada uno por separado** (alta con `backups/cron-fiscal/cron_fiscal.sh`, preflights OK el 2026-12-07):
-  1. «GO alta programador resumen diario prod-02» (`30 23 * * *` Lima, con `FISCAL_SUMMARY_AUTO_ACK`, y su aviso horario).
-  2. «GO alta programador copias fiscales prod-02». El envío automático no se declara activo hasta una entrega real:
-     con el correo configurado, «GO reenvío copia F001-60 al correo de empresa prod-02» (reenvío manual de un
-     comprobante ya aceptado; no toca SUNAT ni correlativos).
-  3. Purga de fotos de parte de pago: primero una política de conservación aprobada; después su GO.
+  1. Conceder `sales.fiscal.annul` sólo a los administradores y vendedores autorizados, por nombre.
+  2. Crear la serie de nota de crédito de boleta (`BC01`, y `BD01` si habrá notas de débito) antes de emitir una.
+  3. Nombrar titular y suplente del resumen diario (provisional: el MASTER de guardia).
+- **GO pendientes, cada uno por separado:**
+  1. «GO reenvío copia F001-60 al correo de empresa prod-02»: la prueba real de entrega
+     (`backups/cron-fiscal/resend_copy.py`, el mismo POST de la pantalla; en seco OK con XML, PDF y CDR). Hasta esa
+     evidencia, la entrega de copias no se declara operativa.
+  2. «GO alta alertas por correo prod-02»: `backups/cron-fiscal/alert_mail.sh` envía las líneas ATENCIÓN del
+     healthcheck al correo de avisos de la empresa por el SMTP de la aplicación (el servidor no tiene MTA: `MAILTO`
+     no serviría). En seco OK; sin repetir la misma línea antes de 6 horas; una falla del aviso no toca nada más.
+  3. Purga de fotos de parte de pago: política del propietario (90 días, excluidas las cotizaciones aprobadas y los
+     casos retenidos) en preparación como PR; después, su GO de alta.
 - **Próximo kit:** sustituir el sondeo público de Caddy tras el recreado por `kit-lessons/caddy_up_probe.sh` (local
   con `--resolve`, luego público; el 307 del borde ya no es «CADDY_DOWN», un Caddy que no sirve sigue siéndolo).
-- **Hasta que se autorice el programador del resumen:** cada día con boletas, plan de `fiscal_daily_summary` (sólo lectura) y envío con su GO.
 
 ## (histórico) PRODUCCIÓN (prod-02) — R19 `6cc8080f` desde 2026-12-06 01:55 (Lima); esquema `0203_fiscal_mail_copy`; sana
 - **Vuelta atrás:** sólo de código, `backups/release-r19/rollback_r19_driver.sh`, hacia `release-6df349d`. Necesita «GO vuelta atrás R19 a 6df349d prod-02».
