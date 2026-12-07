@@ -40,16 +40,18 @@ from django.utils import timezone
 from . import evidence_images
 from . import evidence_storage as storage
 from . import trade_in_assessment as assessments
+from . import trade_in_eligibility as eligibility
 from . import trade_in_tariff as tariff
 from .models import (
     AdminAuditLog,
+    Branch,
     SalesQuote,
     TradeInAssessment,
     TradeInAssessmentAnswer,
     TradeInAssessmentPhoto,
     TradeInQuote,
 )
-from .tenancy import has_capability
+from .tenancy import has_capability, is_platform_admin, visible_branches
 
 logger = logging.getLogger(__name__)
 
@@ -369,24 +371,38 @@ def purge(*, days: int = RETENTION_DAYS, apply: bool = False, now=None) -> int:
         return purged
 
 
-#: Contact data a hold reason never carries (it describes the case, not the person): an e-mail address, or a phone
-#: number — nine or more digits, optionally with a leading «+» and single spaces, dots or dashes between them. A date
-#: (2026-12-07) or a label (EVA-000123) has fewer and passes.
+#: Contact data a hold reason never carries (it describes the case, not the person): an e-mail address, or something
+#: shaped like a phone — a Peruvian mobile (9 and eight more digits, optionally after 51 or +51), any number written
+#: with a leading «+», or a landline after an area code in brackets («(01) 234-5678»). Single spaces, dots or dashes
+#: may separate the digits. Read after dates and times are removed, so dates, times and the reference numbers a legal
+#: or dispute hold cites («Carta notarial 2026-001234») pass. Identifiers (IMEI, serial) are refused before, as such.
 _EMAIL = re.compile(r'[^\s@]+@[^\s@]+\.[^\s@]+')
-_PHONE = re.compile(r'\+?\d(?:[ .\-]?\d){8,}')
+_SEP = r'[ .\-]?'
+_PHONE = re.compile(
+    rf'(?<![0-9])(?:\+?51{_SEP})?9[0-9]{{2}}{_SEP}[0-9]{{3}}{_SEP}[0-9]{{3}}(?![0-9])'
+    rf'|\+[0-9]{{1,3}}{_SEP}[0-9](?:{_SEP}[0-9]){{6,}}'
+    rf'|\(\s*0?[0-9]{{1,2}}\s*\)\s*[0-9]{{3}}{_SEP}[0-9]{{3,4}}(?![0-9])')
+
+
+def _looks_like_contact(text: str) -> bool:
+    if _EMAIL.search(text):
+        return True
+    without_dates = eligibility._DATES_AND_TIMES.sub(eligibility._real_date_or_time, text)
+    return bool(_PHONE.search(without_dates))
 
 
 def _hold_reason(reason, assessment) -> str:
     reason = ' '.join(str(reason or '').split())
     if not reason or len(reason) > 300:
         raise EvidenceHoldError('Indica el motivo (hasta 300 caracteres).', code='reason_required', field='reason')
-    if _EMAIL.search(reason) or _PHONE.search(reason):
-        raise EvidenceHoldError('El motivo no lleva correos ni teléfonos: describe el caso, no a la persona.',
-                                code='contact_in_reason', field='reason')
     try:
+        # First, so an identifier is said as one (never as a phone).
         assessments._refuse_identifiers(reason, 'reason', assessment.device_check)
     except TariffError as exc:
         raise EvidenceHoldError(str(exc), code=exc.code, field='reason') from None
+    if _looks_like_contact(reason):
+        raise EvidenceHoldError('El motivo no lleva correos ni teléfonos: describe el caso, no a la persona.',
+                                code='contact_in_reason', field='reason')
     return reason
 
 
@@ -398,12 +414,23 @@ def _hold_kind(kind) -> str:
     return kind
 
 
+def hold_branches(actor, company):
+    """The branches whose assessments `actor` may hold: the ones they reach; the platform master, every branch of the
+    company, deactivated ones included (a hold placed there must stay releasable)."""
+    if is_platform_admin(actor):
+        return Branch.objects.filter(company=company)
+    return visible_branches(actor, company)
+
+
 def _hold_actor(actor, assessment):
-    # Owner, 2026-12-07: an active holder of the explicit grant in the assessment's company (the master resolves it).
+    # Owner, 2026-12-07: an active holder of the explicit grant in the assessment's company (the master resolves it),
+    # in a branch they reach — the same rule as the screen's API, for the command too.
     if (actor is None or not getattr(actor, 'is_authenticated', False) or not actor.is_active
             or not has_capability(actor, assessment.company, CAP_EVIDENCE_HOLD)):
         raise EvidenceHoldError('Retener o liberar la evidencia necesita el permiso «Retener evidencia de parte de '
                                 'pago».', code='forbidden', status=403)
+    if not hold_branches(actor, assessment.company).filter(pk=assessment.branch_id).exists():
+        raise EvidenceHoldError('No encontrado.', code='not_found', field='assessment', status=404)
 
 
 def _hold_audit(*, actor, assessment, action, reason, request=None, **metadata):
@@ -427,9 +454,9 @@ def check_hold(*, actor, assessment, reason, kind=None, release: bool = False) -
     """What `hold_evidence` / `release_evidence` would refuse, without writing (the command's dry run). Returns the
     cleaned reason."""
     _hold_actor(actor, assessment)
-    reason = _hold_reason(reason, assessment)
     if not release:
         _hold_kind(kind)
+    reason = _hold_reason(reason, assessment)
     if release and not assessment.evidence_hold:
         raise _not_held(assessment)
     if not release and assessment.evidence_hold:

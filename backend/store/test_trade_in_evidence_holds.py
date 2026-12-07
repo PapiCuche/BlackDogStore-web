@@ -138,9 +138,9 @@ class HoldAccessTest(HoldApiBase):
         self.post(f'assessments/{created["id"]}/cancel/', {'reason': 'El cliente se fue'}, expect=200)
         for user in (self.keeper_near, self.foreign_keeper):
             with self.subTest(user=user.username):
-                self.place(user, {'assessment': created['id'], 'kind': 'dispute', 'reason': 'Reclamo'}, expect=404)
-                self.place(user, {'assessment': self.label(created['id']), 'kind': 'dispute', 'reason': 'Reclamo'},
-                           expect=404)
+                res = self.place(user, {'assessment': self.label(created['id']), 'kind': 'dispute',
+                                         'reason': 'Reclamo'}, expect=404)
+                self.assertEqual(res['field'], 'assessment')
         self.hold(created['id'])
         self.assertEqual(self.holds(self.keeper_near)['results'], [])
         self.assertEqual(self.holds(self.foreign_keeper)['results'], [])
@@ -186,15 +186,29 @@ class HoldFlowTest(HoldApiBase):
     def test_every_refusal_is_said(self):
         assessment_id, _photo = self.cancelled_with_photo(400)
         number = self.label(assessment_id)
-        for reason in ('IMEI 356938035643809', 'Escribir a persona@ejemplo.invalid', 'Llamar al 999 888 777', ''):
-            with self.subTest(reason=reason[:20]):
+        check = TradeInAssessment.objects.get(pk=assessment_id).device_check
+        refusals = {
+            # Identifiers: said as identifiers (the identifier rule runs first), never as a phone.
+            'IMEI 356938035643809': 'identifier_in_text', 'Serie 356938/035643/809': 'identifier_in_text',
+            'Equipo C02XG0FDH7JY': 'identifier_in_text',
+            f'IMEI que termina en {check.imei_last4} y empieza 35693803564': 'identifier_in_text',
+            # Contact data.
+            'Escribir a persona@ejemplo.invalid': 'contact_in_reason', 'Llamar al 999 888 777': 'contact_in_reason',
+            'Llamar al +51 999-888-777': 'contact_in_reason', 'Fijo (01) 234-5678': 'contact_in_reason',
+            '': 'reason_required',
+        }
+        for reason, code in refusals.items():
+            with self.subTest(reason=reason[:24]):
                 res = self.place(self.keeper, {'assessment': number, 'kind': 'dispute', 'reason': reason}, expect=400)
-                self.assertEqual(res['field'], 'reason')
+                self.assertEqual((res['field'], res['code']), ('reason', code))
                 self.assertTrue(res['detail'])
         res = self.place(self.keeper, {'assessment': number, 'kind': 'otra', 'reason': 'Reclamo'}, expect=400)
         self.assertEqual(res['field'], 'kind')
-        self.place(self.keeper, {'assessment': 'EVA-999999', 'kind': 'dispute', 'reason': 'Reclamo'}, expect=404)
-        self.place(self.keeper, {'assessment': '', 'kind': 'dispute', 'reason': 'Reclamo'}, expect=404)
+        for missing in ('EVA-999999', '', '999999'):
+            with self.subTest(missing=missing):
+                res = self.place(self.keeper, {'assessment': missing, 'kind': 'dispute', 'reason': 'Reclamo'},
+                                 expect=404)
+                self.assertEqual(res['field'], 'assessment')
         self.assertEqual(self.lift(self.keeper, assessment_id, {'reason': 'Nada'}, expect=409)['code'], 'not_held')
         self.place(self.keeper, {'assessment': number, 'kind': 'dispute', 'reason': 'Reclamo'})
         self.assertEqual(self.place(self.keeper, {'assessment': number, 'kind': 'legal', 'reason': 'Otro'},
@@ -202,6 +216,63 @@ class HoldFlowTest(HoldApiBase):
         res = self.lift(self.keeper, assessment_id, {'reason': 'Escribir a persona@ejemplo.invalid'}, expect=400)
         self.assertEqual(res['field'], 'reason')
         self.assertFalse(AdminAuditLog.objects.filter(action='trade_in_evidence_hold_released').exists())
+
+
+class HoldReasonAndLookupTest(HoldApiBase):
+    def test_dates_times_and_legal_references_are_everyday_reasons(self):
+        for reason in ('Reclamo 2026-12-07 10:30', 'Visita 07.12.2026 15:40', 'Carta notarial 2026-001234',
+                       'Hoja de reclamación 2026-000045', 'Reclamo del 2026-12-07 sobre EVA-000123'):
+            with self.subTest(reason=reason):
+                assessment_id, _photo = self.cancelled_with_photo(400)
+                body = self.place(self.keeper, {'assessment': self.label(assessment_id), 'kind': 'legal',
+                                                'reason': reason})
+                self.assertEqual(body['reason'], reason)
+
+    def test_bare_digits_are_the_number_the_screen_shows_never_the_database_id(self):
+        first, _photo = self.cancelled_with_photo(400)
+        second, _photo = self.cancelled_with_photo(400)
+        number = TradeInAssessment.objects.get(pk=second).number
+        # A number that is the OTHER assessment's id must not reach it.
+        TradeInAssessment.objects.filter(pk=first).update(number=900000 + first)
+        body = self.place(self.keeper, {'assessment': str(number), 'kind': 'dispute', 'reason': 'Reclamo'})
+        self.assertEqual(body['id'], second)
+        self.assertFalse(TradeInAssessment.objects.get(pk=first).evidence_hold)
+        body = self.place(self.keeper, {'assessment': f'eva-{900000 + first}', 'kind': 'dispute', 'reason': 'Reclamo'})
+        self.assertEqual(body['id'], first)
+
+    def test_the_list_says_how_many_there_are_and_each_rows_stored_photos(self):
+        assessment_id, _photo = self.cancelled_with_photo(400)
+        self.hold(assessment_id)
+        body = self.holds(self.keeper)
+        self.assertEqual((body['count'], body['results'][0]['photos_stored']), (1, 1))
+
+
+class ServiceBranchScopeTest(HoldApiBase):
+    """The service refuses a holder out of the assessment's branch too (the command calls it with no view in front)."""
+
+    def test_a_holder_limited_to_another_branch_cannot_hold_or_release_through_the_service(self):
+        far = self.opened(check=self.clear_check(branch=self.far))
+        self.post(f'assessments/{far["id"]}/cancel/', {'reason': 'El cliente se fue'}, expect=200)
+        assessment = TradeInAssessment.objects.get(pk=far['id'])
+        with self.assertRaises(photos.EvidenceHoldError) as caught:
+            photos.hold_evidence(actor=self.keeper_near, assessment=assessment, kind='dispute', reason='Reclamo')
+        self.assertEqual(caught.exception.status, 404)
+        self.hold(far['id'])
+        with self.assertRaises(photos.EvidenceHoldError):
+            photos.release_evidence(actor=self.keeper_near, assessment=TradeInAssessment.objects.get(pk=far['id']),
+                                    reason='Cerrado')
+        self.assertTrue(TradeInAssessment.objects.get(pk=far['id']).evidence_hold)
+        self.assertTrue(photos.release_evidence(actor=self.keeper, reason='Cerrado',
+                                                assessment=TradeInAssessment.objects.get(pk=far['id'])).pk)
+
+    def test_the_master_reaches_a_hold_in_a_deactivated_branch(self):
+        far = self.opened(check=self.clear_check(branch=self.far))
+        self.post(f'assessments/{far["id"]}/cancel/', {'reason': 'El cliente se fue'}, expect=200)
+        self.hold(far['id'])
+        type(self.far).objects.filter(pk=self.far.pk).update(is_active=False)
+        query = f'?company={self.company.pk}'
+        self.assertEqual([row['id'] for row in self.holds(self.master, query=query)['results']], [far['id']])
+        self.assertFalse(self.lift(self.master, far['id'], {'reason': 'Cerrado'}, query=query)['held'])
 
 
 class PurgeIsBlockedTest(HoldApiBase):
