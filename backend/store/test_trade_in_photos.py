@@ -263,7 +263,7 @@ class RemoveAndPurgeTest(PhotoBase):
         old = self.opened()
         old_photo = self.upload(old['id'], 'front')
         self.post(f'assessments/{old["id"]}/cancel/', {'reason': 'El cliente se fue'}, expect=200)
-        TradeInAssessment.objects.filter(pk=old['id']).update(cancelled_at=timezone.now() - timedelta(days=40))
+        TradeInAssessment.objects.filter(pk=old['id']).update(cancelled_at=timezone.now() - timedelta(days=100))
         recent = self.opened()
         recent_photo = self.upload(recent['id'], 'front')
         self.post(f'assessments/{recent["id"]}/cancel/', {'reason': 'Error'}, expect=200)
@@ -272,17 +272,17 @@ class RemoveAndPurgeTest(PhotoBase):
         keys = {p['id']: TradeInAssessmentPhoto.objects.get(pk=p['id']).storage_key
                 for p in (old_photo, recent_photo, live_photo)}
         out = io.StringIO()
-        call_command('purge_trade_in_photos', '--days', '30', stdout=out)
+        call_command('purge_trade_in_photos', '--days', '90', stdout=out)
         self.assertIn('1', out.getvalue())
         self.assertTrue(evidence_storage.get_storage().exists(keys[old_photo['id']]))       # dry run
-        call_command('purge_trade_in_photos', '--days', '30', '--apply', stdout=io.StringIO())
+        call_command('purge_trade_in_photos', '--days', '90', '--apply', stdout=io.StringIO())
         storage = evidence_storage.get_storage()
         self.assertFalse(storage.exists(keys[old_photo['id']]))
         self.assertTrue(storage.exists(keys[recent_photo['id']]))
         self.assertTrue(storage.exists(keys[live_photo['id']]))
         purged = TradeInAssessmentPhoto.objects.get(pk=old_photo['id'])
         self.assertIsNotNone(purged.purged_at)
-        call_command('purge_trade_in_photos', '--days', '30', '--apply', stdout=io.StringIO())   # idempotent
+        call_command('purge_trade_in_photos', '--days', '90', '--apply', stdout=io.StringIO())   # idempotent
 
 
 class FailedDeleteIsRetriedTest(PhotoBase):
@@ -309,7 +309,7 @@ class FailedDeleteIsRetriedTest(PhotoBase):
         self.assertIsNotNone(row.deleted_at)
         self.assertIsNone(row.purged_at)
         self.assertTrue(evidence_storage.get_storage().exists(key))
-        call_command('purge_trade_in_photos', '--days', '30', '--apply', stdout=io.StringIO())
+        call_command('purge_trade_in_photos', '--days', '90', '--apply', stdout=io.StringIO())
         self.assertIsNotNone(TradeInAssessmentPhoto.objects.get(pk=photo['id']).purged_at)
         self.assertFalse(evidence_storage.get_storage().exists(key))
 
@@ -327,15 +327,15 @@ class FailedDeleteIsRetriedTest(PhotoBase):
         old = self.opened()
         photo = self.upload(old['id'], 'front')
         self.post(f'assessments/{old["id"]}/cancel/', {'reason': 'El cliente se fue'}, expect=200)
-        TradeInAssessment.objects.filter(pk=old['id']).update(cancelled_at=timezone.now() - timedelta(days=40))
+        TradeInAssessment.objects.filter(pk=old['id']).update(cancelled_at=timezone.now() - timedelta(days=100))
         key = TradeInAssessmentPhoto.objects.get(pk=photo['id']).storage_key
         out = io.StringIO()
         with self.broken_storage():
-            call_command('purge_trade_in_photos', '--days', '30', '--apply', stdout=out)
+            call_command('purge_trade_in_photos', '--days', '90', '--apply', stdout=out)
         self.assertIn('TRADE_IN_PHOTOS_PURGE 0', out.getvalue())
         self.assertIsNone(TradeInAssessmentPhoto.objects.get(pk=photo['id']).purged_at)
         self.assertFalse(AdminAuditLog.objects.filter(action='trade_in_photo_purged').exists())
-        call_command('purge_trade_in_photos', '--days', '30', '--apply', stdout=io.StringIO())
+        call_command('purge_trade_in_photos', '--days', '90', '--apply', stdout=io.StringIO())
         self.assertIsNotNone(TradeInAssessmentPhoto.objects.get(pk=photo['id']).purged_at)
         self.assertFalse(evidence_storage.get_storage().exists(key))
         self.assertEqual(AdminAuditLog.objects.filter(action='trade_in_photo_purged').count(), 1)

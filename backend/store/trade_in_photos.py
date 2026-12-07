@@ -12,19 +12,25 @@ TRADE-IN V2 · slice F — private condition photos of an assessment (docs/adr-t
     by the database;
   * REQUIRED SHOTS: front, back, edges, screen on — and damage evidence when an answer reports damage. The company's
     policy decides whether a calculation needs them; the calculation freezes the live photos by id and hash;
-  * REMOVED: the row stays with its hash (what was valued), its object leaves the storage. Photos of assessments
-    cancelled long ago are purged by `purge_trade_in_photos` (dry run by default). `purged_at` says the object is
-    GONE: a delete that fails leaves it empty and the next purge retries it.
+  * REMOVED: the row stays with its hash (what was valued), its object leaves the storage. `purged_at` says the object
+    is GONE: a delete that fails leaves it empty and the next purge retries it.
+  * RETENTION (docs/politica-conservacion-fotos-parte-de-pago.md): `purge_trade_in_photos` (dry run by default, one
+    run at a time) purges the photos of assessments cancelled at least `RETENTION_DAYS` (90) ago that were NEVER
+    approved — neither the assessment nor any of its quotes —, and retries the withdrawn photos whose delete failed.
+    An approved one is kept forever; an EVIDENCE HOLD (a device received, a case in dispute) keeps every photo of its
+    assessment until a platform MASTER releases it (`hold_evidence` / `release_evidence`, audited).
 
 Nothing here buys, pays or receives a device.
 """
 from __future__ import annotations
 
+import logging
 import posixpath
 import uuid
+from contextlib import contextmanager
 from datetime import timedelta
 
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import Q
 from django.utils import timezone
 
@@ -32,7 +38,16 @@ from . import evidence_images
 from . import evidence_storage as storage
 from . import trade_in_assessment as assessments
 from . import trade_in_tariff as tariff
-from .models import AdminAuditLog, TradeInAssessment, TradeInAssessmentAnswer, TradeInAssessmentPhoto
+from .models import (
+    AdminAuditLog,
+    TradeInAssessment,
+    TradeInAssessmentAnswer,
+    TradeInAssessmentPhoto,
+    TradeInQuote,
+)
+from .tenancy import is_platform_admin
+
+logger = logging.getLogger(__name__)
 
 TariffError = tariff.TariffError
 
@@ -200,34 +215,194 @@ def _drop_object(pk, key) -> bool:
     return True
 
 
-def purge(*, days: int, apply: bool = False, now=None) -> int:
+#: The owner's internal term (rule 1): a cancelled, never-approved assessment keeps its photos this many days after it
+#: was cancelled. The floor of every run: a longer legal or contractual term may be passed, never a shorter one.
+RETENTION_DAYS = 90
+
+#: One purge at a time, across processes (rule 5): a SESSION advisory lock (the run commits photo by photo). «TIPH»
+#: in ASCII, inside a signed int4; the second half is fixed (one purge for the whole installation).
+PURGE_LOCK_CLASS = 0x54495048
+PURGE_LOCK_KEY = 0
+
+#: Quote statuses that only exist after an approval (rule 2). `superseded` and `cancelled` may follow an approval or
+#: not: their approval fields say which.
+_APPROVED_ONLY_STATUSES = (TradeInQuote.STATUS_APPROVED, TradeInQuote.STATUS_ISSUED, TradeInQuote.STATUS_ACCEPTED,
+                           TradeInQuote.STATUS_DECLINED, TradeInQuote.STATUS_EXPIRED)
+
+
+class PurgeBusy(Exception):
+    """Another purge holds the lock. Nothing was done."""
+
+
+class EvidenceHoldError(Exception):
+    """The hold (or its release) is refused. Nothing was written."""
+
+
+@contextmanager
+def purge_lock():
     """
-    The photos of assessments cancelled more than `days` ago, and the photos already withdrawn whose object is still
-    there (a delete that failed): their objects leave the storage and the rows say when. Dry run unless `apply`.
-    Idempotent. A delete that fails leaves its row unpurged, so the next run retries it. Returns how many were (or
-    would be) purged.
+    One purge at a time: busy → `PurgeBusy`, at once, without waiting. Released on the way out, whatever happened.
+    Without PostgreSQL (the SQLite copy of the E2E pass) there is nothing to lock against and it does not lock.
     """
-    now = now or timezone.now()
+    if connection.vendor != 'postgresql':
+        yield
+        return
+    with connection.cursor() as cursor:
+        cursor.execute('SELECT pg_try_advisory_lock(%s, %s)', [PURGE_LOCK_CLASS, PURGE_LOCK_KEY])
+        acquired = cursor.fetchone()[0]
+    if not acquired:
+        raise PurgeBusy('Otra purga de fotos de parte de pago está en curso: ocupado. No se hizo nada; repita cuando '
+                        'termine.')
+    try:
+        yield
+    finally:
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute('SELECT pg_advisory_unlock(%s, %s)', [PURGE_LOCK_CLASS, PURGE_LOCK_KEY])
+        except Exception:  # noqa: BLE001 — closing the session releases it anyway
+            logger.warning('No se pudo soltar el candado de la purga de fotos de parte de pago.')
+
+
+def ever_approved_assessment_ids():
+    """
+    The assessments that were EVER approved (rule 2), as a subquery: the assessment itself (any of its approval
+    fields), or any of its quotes (any approval field, or a status that only exists after an approval). Conservative
+    on purpose: one trace is enough, and an approved quote's frozen snapshot never points at a purged file.
+    """
+    quoted = TradeInQuote.objects.filter(
+        Q(approved_at__isnull=False) | Q(approved_by__isnull=False) | ~Q(approval_kind='')
+        | Q(status__in=_APPROVED_ONLY_STATUSES)).values('assessment_id')
+    return TradeInAssessment.objects.filter(
+        Q(approved_at__isnull=False) | Q(approved_by__isnull=False) | ~Q(approval_kind='')
+        | Q(pk__in=quoted)).values('pk')
+
+
+def _due(days: int, now):
+    """The photos a purge would take now: still in the storage, of an assessment never approved and not held, and
+    either cancelled at least `days` ago or already withdrawn (a delete that failed)."""
     cancelled = Q(assessment__status=TradeInAssessment.STATUS_CANCELLED,
                   assessment__cancelled_at__lt=now - timedelta(days=days))
-    due = (TradeInAssessmentPhoto.objects.filter(cancelled | Q(deleted_at__isnull=False), purged_at__isnull=True)
-           .select_related('assessment'))
-    rows = list(due)
-    if not apply:
-        return len(rows)
-    purged = 0
-    for photo in rows:
-        if not storage.delete_quietly(photo.storage_key):
-            continue
-        purged += 1
-        fields = ['purged_at']
-        photo.purged_at = now
-        if photo.deleted_at is None:
-            photo.deleted_at, photo.delete_reason = now, 'Purga: evaluación anulada'
-            fields += ['deleted_at', 'delete_reason']
-        photo.save(update_fields=fields)
-        AdminAuditLog.log(actor=None, action='trade_in_photo_purged', target_type='trade_in_assessment_photo',
-                          target_id=photo.pk, metadata={'company_id': photo.company_id, 'photo_id': photo.pk,
-                                                        'assessment_id': photo.assessment_id},
-                          company=photo.assessment.company)
-    return purged
+    return (TradeInAssessmentPhoto.objects
+            .filter(cancelled | Q(deleted_at__isnull=False), purged_at__isnull=True)
+            .exclude(assessment__evidence_hold=True)
+            .exclude(assessment_id__in=ever_approved_assessment_ids()))
+
+
+def _check_days(days) -> int:
+    if isinstance(days, bool) or not isinstance(days, int) or days < RETENTION_DAYS:
+        raise ValueError(f'La conservación mínima es de {RETENTION_DAYS} días; un plazo legal o contractual mayor '
+                         f'prevalece, uno menor no se admite.')
+    return days
+
+
+def purge(*, days: int = RETENTION_DAYS, apply: bool = False, now=None) -> int:
+    """
+    The photos of assessments cancelled at least `days` (≥ 90) ago and never approved, and the photos already
+    withdrawn whose object is still there (a delete that failed): their objects leave the storage and the rows say when.
+    Never an assessment that was ever approved, never one under an evidence hold. Dry run unless `apply`. One run at a
+    time (`PurgeBusy`). Idempotent. A delete that fails leaves its row unpurged, so the next run retries it. Returns
+    how many were (or would be) purged.
+    """
+    days = _check_days(days)
+    now = now or timezone.now()
+    with purge_lock():
+        candidates = list(_due(days, now).order_by('pk').values_list('pk', 'assessment_id'))
+        if not apply:
+            return len(candidates)
+        purged = 0
+        for photo_id, assessment_id in candidates:
+            with transaction.atomic():
+                # The assessment's row, as `hold_evidence` takes it: a hold set since the list was read wins.
+                TradeInAssessment.objects.select_for_update().filter(pk=assessment_id).values_list('pk').first()
+                photo = _due(days, now).filter(pk=photo_id).select_related('assessment__company').first()
+                if photo is None or not storage.delete_quietly(photo.storage_key):
+                    continue
+                purged += 1
+                fields = ['purged_at']
+                photo.purged_at = now
+                if photo.deleted_at is None:
+                    photo.deleted_at, photo.delete_reason = now, 'Purga: evaluación anulada'
+                    fields += ['deleted_at', 'delete_reason']
+                photo.save(update_fields=fields)
+                AdminAuditLog.log(actor=None, action='trade_in_photo_purged', target_type='trade_in_assessment_photo',
+                                  target_id=photo.pk, metadata={'company_id': photo.company_id, 'photo_id': photo.pk,
+                                                                'assessment_id': photo.assessment_id,
+                                                                'retention_days': days},
+                                  company=photo.assessment.company)
+        return purged
+
+
+def _hold_reason(reason, assessment) -> str:
+    reason = ' '.join(str(reason or '').split())
+    if not reason or len(reason) > 300:
+        raise EvidenceHoldError('Indica el motivo (hasta 300 caracteres).')
+    try:
+        assessments._refuse_identifiers(reason, 'reason', assessment.device_check)
+    except TariffError as exc:
+        raise EvidenceHoldError(str(exc)) from None
+    return reason
+
+
+def _hold_actor(actor):
+    # Until a UI and its capability exist (an open decision of the owner), only an active platform MASTER.
+    if not is_platform_admin(actor) or not actor.is_active:
+        raise EvidenceHoldError('Sólo un MASTER activo de la plataforma retiene o libera la evidencia.')
+
+
+def _hold_audit(*, actor, assessment, action, reason, request=None, **metadata):
+    # The reason is the record of the dispute or the reception (identifiers refused before); never a storage key.
+    AdminAuditLog.log(actor=actor, action=action, target_type='trade_in_assessment', target_id=assessment.pk,
+                      metadata={'company_id': assessment.company_id, 'assessment_id': assessment.pk,
+                                'status': assessment.status, 'reason': reason, **metadata},
+                      request=request, company=assessment.company)
+
+
+def check_hold(*, actor, assessment, reason, release: bool = False) -> str:
+    """What `hold_evidence` / `release_evidence` would refuse, without writing (the command's dry run). Returns the
+    cleaned reason."""
+    _hold_actor(actor)
+    reason = _hold_reason(reason, assessment)
+    if release and not assessment.evidence_hold:
+        raise EvidenceHoldError(f'{assessment.label} no tiene la evidencia retenida.')
+    if not release and assessment.evidence_hold:
+        raise EvidenceHoldError(f'{assessment.label} ya tiene la evidencia retenida.')
+    return reason
+
+
+def hold_evidence(*, actor, assessment, reason, request=None) -> TradeInAssessment:
+    """
+    Keep every photo of this assessment out of the purge (rule 3: a device received, a case in dispute), whatever its
+    status. Refused when it is already held (the first reason stays). Audited with its company.
+    """
+    _hold_actor(actor)
+    reason = _hold_reason(reason, assessment)
+    with transaction.atomic():
+        locked = TradeInAssessment.objects.select_for_update().select_related('company').get(pk=assessment.pk)
+        if locked.evidence_hold:
+            raise EvidenceHoldError(f'{locked.label} ya tiene la evidencia retenida.')
+        locked.evidence_hold, locked.evidence_hold_reason = True, reason
+        locked.evidence_hold_by, locked.evidence_hold_at = actor, timezone.now()
+        locked.save(update_fields=['evidence_hold', 'evidence_hold_reason', 'evidence_hold_by', 'evidence_hold_at'])
+        _hold_audit(actor=actor, assessment=locked, action='trade_in_evidence_hold_set', reason=reason,
+                    request=request)
+    return locked
+
+
+def release_evidence(*, actor, assessment, reason, request=None) -> TradeInAssessment:
+    """
+    Release the hold: the photos follow the retention rules again (an approved assessment stays out forever). The
+    four fields are cleared; the audit keeps who held it, who released it and why.
+    """
+    _hold_actor(actor)
+    reason = _hold_reason(reason, assessment)
+    with transaction.atomic():
+        locked = TradeInAssessment.objects.select_for_update().select_related('company').get(pk=assessment.pk)
+        if not locked.evidence_hold:
+            raise EvidenceHoldError(f'{locked.label} no tiene la evidencia retenida.')
+        held_by, held_at = locked.evidence_hold_by_id, locked.evidence_hold_at
+        locked.evidence_hold, locked.evidence_hold_reason = False, ''
+        locked.evidence_hold_by, locked.evidence_hold_at = None, None
+        locked.save(update_fields=['evidence_hold', 'evidence_hold_reason', 'evidence_hold_by', 'evidence_hold_at'])
+        _hold_audit(actor=actor, assessment=locked, action='trade_in_evidence_hold_released', reason=reason,
+                    request=request, held_by=held_by, held_at=held_at.isoformat() if held_at else None)
+    return locked

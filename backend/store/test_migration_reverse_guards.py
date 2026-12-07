@@ -10,7 +10,7 @@ from unittest import mock
 from django.db import migrations
 from django.test import SimpleTestCase
 
-NODES = ('0212_trade_in_photos', '0211_trade_in_engine_e1', '0210_trade_in_tariff_ops', '0209_fiscal_summary_void_lines', '0205_fiscal_annulment_request', '0203_fiscal_mail_copy', '0202_fiscal_administrative_review', '0201_fiscal_credential', '0200_fiscal_submission_unknown', '0199_trade_in_quote_print', '0198_trade_in_quote', '0197_trade_in_assessment', '0196_trade_in_eligibility', '0195_trade_in_rules', '0194_trade_in_tariff', '0193_unit_import_terms_approval', '0192_unit_photo_provenance', '0191_trade_in_quote',
+NODES = ('0213_trade_in_evidence_hold', '0212_trade_in_photos', '0211_trade_in_engine_e1', '0210_trade_in_tariff_ops', '0209_fiscal_summary_void_lines', '0205_fiscal_annulment_request', '0203_fiscal_mail_copy', '0202_fiscal_administrative_review', '0201_fiscal_credential', '0200_fiscal_submission_unknown', '0199_trade_in_quote_print', '0198_trade_in_quote', '0197_trade_in_assessment', '0196_trade_in_eligibility', '0195_trade_in_rules', '0194_trade_in_tariff', '0193_unit_import_terms_approval', '0192_unit_photo_provenance', '0191_trade_in_quote',
          '0190_supplier_margin', '0189_sales_quote')
 
 
@@ -77,7 +77,7 @@ class EveryNodeSinceTheQuotesCarriesTheGuardTest(SimpleTestCase):
 TRADE_IN_NODES = ('0199_trade_in_quote_print', '0200_fiscal_submission_unknown', '0201_fiscal_credential',
                   '0202_fiscal_administrative_review', '0203_fiscal_mail_copy', '0205_fiscal_annulment_request',
                   '0209_fiscal_summary_void_lines', '0210_trade_in_tariff_ops',
-                  '0211_trade_in_engine_e1', '0212_trade_in_photos')
+                  '0211_trade_in_engine_e1', '0212_trade_in_photos', '0213_trade_in_evidence_hold')
 TRADE_IN_ROOT = ('store', TRADE_IN_NODES[0])
 
 
@@ -159,7 +159,8 @@ class FiscalChainBelow0209Test(SimpleTestCase):
 
         loader = MigrationLoader(None, ignore_no_migrations=True)
         nodes = trade_in_guarded_nodes(loader.graph, root=VOID_ROOT)
-        self.assertTrue({'0210_trade_in_tariff_ops', '0211_trade_in_engine_e1', '0212_trade_in_photos'} <= set(nodes))
+        self.assertTrue({'0210_trade_in_tariff_ops', '0211_trade_in_engine_e1', '0212_trade_in_photos',
+                         '0213_trade_in_evidence_hold'} <= set(nodes))
         for node in nodes:
             with self.subTest(node=node):
                 tail = loader.disk_migrations[('store', node)].operations[-len(VOID_CHAIN):]
