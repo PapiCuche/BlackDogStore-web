@@ -1,17 +1,27 @@
-# NEXT ACTION — 2026-12-06
+# NEXT ACTION — 2026-12-07
 
-## Siguiente release (R20) — candidata desde master
-Contenido: anulaciones (#506, #507, #512, #514, #517), Trade-In v2 (#503, #509, #511, #516, #518), #513 y #515. Migraciones 0205, 0209, 0210, 0211 y 0212.
+## PRODUCCIÓN (prod-02) — R20 `8d57a5a0` desde 2026-12-06 13:55 (Lima); esquema `0212_trade_in_photos`; sana
+- El despliegue dejó `VERDICT_FAIL caddy`: falso positivo (307 transitorio del dominio público tras el recreado;
+  después todo 200 y R20POST `fails=0`). Detalle en `02_ESTADO_ACTUAL.md`.
+- **Vuelta atrás:** sólo de código, `backups/release-r20/rollback_r20_driver.sh`, hacia `release-6cc8080`. Necesita
+  «GO vuelta atrás R20 a 6cc8080 prod-02». Pone Caddy con el bloqueo de anulaciones y se niega (código 6) si hay bajas
+  o notas de boleta pendientes; ver el RUNBOOK del kit.
+- **Acciones del propietario, en el panel (no consumen correlativos):**
+  1. Escribir el correo de copia que indicó el propietario en Configuración › Copias fiscales por correo.
+  2. Conceder `sales.fiscal.annul` sólo a los administradores y vendedores autorizados, por nombre.
+  3. Crear la serie de nota de crédito de boleta (`BC01`, y `BD01` si habrá notas de débito) antes de emitir una.
+  4. Designar a la persona responsable del resumen diario manual (provisional: el MASTER de guardia).
+- **GO pendientes, cada uno por separado** (alta con `backups/cron-fiscal/cron_fiscal.sh`, preflights OK el 2026-12-07):
+  1. «GO alta programador resumen diario prod-02» (`30 23 * * *` Lima, con `FISCAL_SUMMARY_AUTO_ACK`, y su aviso horario).
+  2. «GO alta programador copias fiscales prod-02». El envío automático no se declara activo hasta una entrega real:
+     con el correo configurado, «GO reenvío copia F001-60 al correo de empresa prod-02» (reenvío manual de un
+     comprobante ya aceptado; no toca SUNAT ni correlativos).
+  3. Purga de fotos de parte de pago: primero una política de conservación aprobada; después su GO.
+- **Próximo kit:** sustituir el sondeo público de Caddy tras el recreado por `kit-lessons/caddy_up_probe.sh` (local
+  con `--resolve`, luego público; el 307 del borde ya no es «CADDY_DOWN», un Caddy que no sirve sigue siéndolo).
+- **Hasta que se autorice el programador del resumen:** cada día con boletas, plan de `fiscal_daily_summary` (sólo lectura) y envío con su GO.
 
-Pasos:
-1. Kit R20 a partir de `release-r19`, corrigiendo `caddy_validate` para que use la ruta absoluta.
-2. Ensayo en una copia aislada.
-3. Pedir «GO despliegue <sha> prod-02».
-
-Antes de desplegar, avisar al equipo: Administrador y Ventas pierden las notas de crédito y bajas en producción hasta que el MASTER les conceda `sales.fiscal.annul`.
-
-
-## PRODUCCIÓN (prod-02) — R19 `6cc8080f` desde 2026-12-06 01:55 (Lima); esquema `0203_fiscal_mail_copy`; sana
+## (histórico) PRODUCCIÓN (prod-02) — R19 `6cc8080f` desde 2026-12-06 01:55 (Lima); esquema `0203_fiscal_mail_copy`; sana
 - **Vuelta atrás:** sólo de código, `backups/release-r19/rollback_r19_driver.sh`, hacia `release-6df349d`. Necesita «GO vuelta atrás R19 a 6df349d prod-02».
 - **Siguientes GO, cada uno por separado:**
   1. «GO recreado Caddy R19 prod-02»: `backups/release-r19/caddy_recreate_r19.sh`, con preflight OK.
