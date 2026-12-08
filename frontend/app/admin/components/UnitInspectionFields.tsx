@@ -10,7 +10,7 @@
  * Cada equipo tiene la suya: estas fichas reciben UN equipo y no saben de los demás de la línea.
  */
 
-import { useId } from "react";
+import { useId, useState } from "react";
 
 import type { DraftUnit, InspectionKey, UnitProblems } from "../lib/inventory-receipts";
 import {
@@ -109,10 +109,18 @@ export function UnitInspectionSection({
   const failing = Boolean(problems.defects || problems.accessories || problems.warranty || problems.repairsDetail
     || problems.functionalState || problems.screenState || problems.biometricsState || problems.camerasState || problems.repairs);
   const name = (field: string) => `${unit.key}-${field}`;
+  // The person decides when it closes: a problem opens it, fixing the problem never folds it under their cursor.
+  const [open, setOpen] = useState(failing);
+  const [wasFailing, setWasFailing] = useState(failing);
+  if (failing !== wasFailing) {
+    setWasFailing(failing);
+    if (failing) setOpen(true);
+  }
   return (
     <details
       className="rounded-lg border border-bd-border p-3 sm:col-span-2 lg:col-span-3"
-      open={failing || undefined}
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
       data-testid={`inspection-${unit.key}`}
     >
       <summary className="min-h-11 cursor-pointer py-2 text-xs font-semibold text-foreground">

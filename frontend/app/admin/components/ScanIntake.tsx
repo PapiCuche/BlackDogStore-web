@@ -119,7 +119,7 @@ export function ScanIntake({
   const [price, setPrice] = useState("");
   const [battery, setBattery] = useState("");
   const [grade, setGrade] = useState("");
-  const [functional, setFunctional] = useState("full");
+  const [functional, setFunctional] = useState("");
   const [defects, setDefects] = useState("");
   const [accessories, setAccessories] = useState("");
   const [salePrice, setSalePrice] = useState("");
@@ -490,7 +490,7 @@ export function ScanIntake({
     setPrice("");
     setBattery("");
     setGrade("");
-    setFunctional("full");
+    setFunctional("");
     setDefects("");
     setAccessories("");
     setSalePrice("");
@@ -1002,6 +1002,7 @@ export function ScanIntake({
               <label className="grid gap-1 text-sm">
                 <span>Estado funcional</span>
                 <select className={internalInputClass} value={functional} onChange={(e) => setFunctional(e.target.value)}>
+                  <option value="">Por inspeccionar</option>
                   <option value="full">Sin fallas declaradas</option>
                   <option value="with_faults">Con fallas declaradas</option>
                 </select>

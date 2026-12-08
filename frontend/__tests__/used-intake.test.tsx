@@ -186,6 +186,18 @@ describe('la sección de un equipo', () => {
     expect(screen.getByText('Completa «Defectos».').closest('details')).toHaveAttribute('open');
   });
 
+  it('fixing the problem never folds the section under the cursor', () => {
+    const unit = device(0, { functionalState: 'with_faults' });
+    const props = { unit, index: 1, canPrice: false, onChange: jest.fn() };
+    const { rerender, getByTestId } = render(<UnitInspectionSection {...props} problems={{}} />);
+    const section = getByTestId(`inspection-${unit.key}`);
+    expect(section).not.toHaveAttribute('open');
+    rerender(<UnitInspectionSection {...props} problems={{ defects: 'Completa «Defectos».' }} />);
+    expect(section).toHaveAttribute('open');
+    rerender(<UnitInspectionSection {...props} problems={{}} />);
+    expect(section).toHaveAttribute('open');
+  });
+
   it('un artículo nuevo no muestra la inspección por partes', async () => {
     function Harness() {
       const [lines, setLines] = useState([lineOf(NEW, [device(0, {}, 'new')])]);
