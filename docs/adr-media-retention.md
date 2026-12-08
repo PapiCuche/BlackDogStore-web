@@ -56,8 +56,11 @@ sea pública. **D-MED-4:** no se compacta ni se elimina por esta política.
 
 - **D-MED-1 · HEIC/HEIF entra por la misma tubería pública.** Se decodifica con `pillow-heif` (ya instalado) y se guarda
   como JPEG (opaca) o WebP sin pérdida (con transparencia). El formato de entrada nunca llega al almacén.
-- **D-MED-2 · PNG se guarda como WebP sin pérdida cuando pesa menos.** Mismos píxeles, misma transparencia; si el WebP
-  no es menor, queda PNG. JPEG y WebP con pérdida no se vuelven a comprimir más allá de la calidad configurada.
+- **D-MED-2 · PNG se guarda como WebP sin pérdida cuando pesa menos**, en las galerías (producto y equipo) y en los
+  huecos sólo web de la tienda (hero, servicios, ubicación, campañas y categorías: la subida genérica con
+  `purpose=web`). Mismos píxeles visibles y misma transparencia; si el WebP no es menor, queda PNG. **No** en el
+  logotipo de los comprobantes (viaja en correos y papel; no todos los clientes de correo muestran WebP) ni en la carga
+  masiva (hasta 200 imágenes en una petición, ~1 s cada una en WebP sin pérdida). JPEG no se recomprime.
 - **D-MED-3 · Calidad y lado mayor por empresa**, dentro de límites de la plataforma: calidad 70–95 (por defecto 88),
   lado mayor 1200–2400 px (por defecto 2400). Sin valor, mandan los de la plataforma. Nunca bajan la calidad de una
   evidencia: las evidencias tienen su propia tubería.
@@ -114,20 +117,22 @@ interrupción deja hechas las fotos ya confirmadas y la siguiente pasada sigue.
 | PR | Contenido | Migración |
 |---|---|---|
 | docs | Este ADR | — |
-| A | HEIC, PNG→WebP sin pérdida, calidad y lado mayor por empresa | sí (`CompanySettings`) |
+| A · #528 | HEIC, PNG→WebP sin pérdida, calidad y lado mayor por empresa | `0214_company_image_encoding` |
 | B | Variantes responsivas | **ninguno**: ya implementado (§1) |
-| C + D | Compactar tras la venta, retención de equipo, eliminación a N meses, registro, comando `retain_used_unit_photos` | sí |
-| E | Panel de almacenamiento con simulación | — |
+| C + D · #529 | Compactar tras la venta, retención de equipo, eliminación a N meses, registro, comando `retain_used_unit_photos` | `0215_used_photo_retention` |
+| E · #530 | Panel de almacenamiento con simulación; ajustes en Configuración | — |
+| pendiente | Pantalla (y su API) para poner y liberar la retención de fotos de un equipo | — |
 
 Nada se programa en producción: el comando del PR C+D necesita «GO alta limpieza fotos seminuevos vendidos prod-02»
 después de su simulación en producción.
 
 ## 7. Ahorro esperado
 
-Hoy es pequeño (14 MB en total). Con los datos actuales: los 11 PNG con transparencia pasarían a WebP sin pérdida, que
-suele pesar entre un 20 % y un 40 % menos (se mide en el PR A con imágenes reales del panel). Por equipo vendido, la
-compactación a 1600 px suele quitar entre la mitad y dos tercios de cada foto, y la eliminación a los N meses deja sólo
-la miniatura de 480 px.
+Hoy es pequeño (14 MB en total). **Medido en producción** (sólo lectura, en memoria, 2026-12-08): los 11 PNG con
+transparencia del piloto (12,6 MB) pesan 8,0 MB como WebP sin pérdida (−37 %), con los píxeles visibles idénticos en
+11/11 y ~1,5 s la mayor (2000×2000). Sólo aplica a lo que se suba de nuevo. Por equipo vendido, la compactación a
+1600 px quita en las pruebas entre la mitad y dos tercios de cada foto, y la eliminación deja sólo la miniatura de
+480 px de la principal.
 
 ## 8. Riesgos
 

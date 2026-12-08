@@ -3,6 +3,40 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-08 — MEDIA-OPT-01: optimización de imágenes y limpieza de fotos de seminuevos vendidos (en PR, sin desplegar)
+
+- **Auditoría** (ADR `docs/adr-media-retention.md` §1). Ya existían y siguen siendo la base:
+  - **IMPLEMENTADO**: la tubería pública `storefront_media` (recodifica desde los píxeles, corrige la orientación, quita
+    EXIF y GPS, limita a 2400 px y protege contra archivos maliciosos); las variantes responsivas (`next/image` con
+    `sizes` y carga diferida); la limpieza de imágenes sin referencia; la purga de parte de pago de R21.
+  - **PENDIENTE**: HEIC en imágenes públicas, formato moderno al guardar, ajustes por empresa, la política de seminuevos
+    vendidos y el panel.
+- **#528 (A, migración 0214)**:
+  - HEIC/HEIF admitido; se guarda como JPEG.
+  - PNG→WebP sin pérdida en las galerías y en los huecos sólo web (`purpose=web`). El logotipo de los comprobantes y la
+    carga masiva siguen en PNG.
+  - Calidad (70–95) y lado mayor (1200–2400 px) por empresa.
+  - Medido en producción, sólo lectura: −37 % en los 11 PNG del piloto, píxeles visibles idénticos.
+- **#529 (C+D, migración 0215, apilado sobre #528)**:
+  - Tras la venta concluida, las fotos comerciales del equipo se compactan a 1600 px.
+  - A los N meses de calendario desde la entrega (y con la garantía vencida) se eliminan; la principal queda como
+    miniatura de 480 px.
+  - Diez comprobaciones; cualquiera que falle conserva la foto con su motivo. Entre ellas: foto de defecto,
+    retención, servicio abierto, devolución, archivo compartido y garantía vigente o sin plazo.
+  - Retención por equipo con concesión explícita `inventory.units.evidence_hold`.
+  - Registro de cada acción y comando `retain_used_unit_photos` (simulación por omisión; ocupado = 75).
+  - Todo apagado o vacío por defecto.
+- **#530 (E, apilado sobre #529)**: Administración › Almacenamiento (`company.manage`, sólo lectura, con simulación) y
+  los ajustes en Configuración.
+- **Producción:** nada desplegado ni programado. El piloto tiene `used_warranty_days` vacío: hasta que se escriba, nada
+  sería elegible para eliminar (D-MED-7).
+
+## 2026-12-07 23:30 — Primera pasada automática del resumen diario: correcta
+
+- `fiscal_daily_summary_auto` 23:30:14 rc=0 (`SUMMARY_AUTO_DONE` todo en 0: sin boletas ese día). El healthcheck volvió
+  a «boletas informadas a tiempo» y el aviso «ninguna pasada en 25 horas» desapareció; las alertas por correo no
+  enviaron nada repetido. Copias fiscales 23:58 rc=0. Crontab sin cambios.
+
 ## 2026-12-07 20:24 — Alertas por correo INSTALADAS en prod-02 (R21 sin cambios)
 
 - **GO:** «GO alta alertas por correo prod-02». Instalador `backups/cron-fiscal/alerts_cron.sh install` bajo el candado

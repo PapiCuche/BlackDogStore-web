@@ -1,5 +1,18 @@
 # Decisiones técnicas
 
+## DEC-MEDIA-OPT-01 — Imágenes livianas y limpieza de fotos de seminuevos vendidos (2026-12-08) — en PR #528–#530
+
+Pedido del propietario (2026-12-08). Detalle y decisiones D-MED-1 a D-MED-8 en `docs/adr-media-retention.md`.
+- Un solo archivo por imagen: las variantes las sirve el optimizador de Next; no se guardan miniaturas ni copias.
+- PNG→WebP sin pérdida sólo donde la imagen es sólo web. El logotipo de los comprobantes y la carga masiva siguen en PNG.
+- La política de seminuevos vendidos es comercial y de cada empresa: el plazo en meses de calendario se escribe en
+  Configuración. Ninguno en la plataforma; el piloto usará 6.
+- Un plazo legal mayor prevalece. Nunca toca fotos de defecto, evidencias de servicio, fotos de parte de pago ni
+  documentos fiscales.
+- La purga de parte de pago (R21, 90 días) es otro proceso con sus propias reglas.
+- Sin plazo de garantía conocido no se elimina nada (D-MED-7).
+- Retener las fotos de un equipo es una concesión explícita (`inventory.units.evidence_hold`).
+
 ## DEC-FISCAL-2026-12 — Decisiones del propietario sobre la operación fiscal y el Trade-In (2026-12-05/06)
 
 - **Resumen diario:**

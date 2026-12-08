@@ -3,6 +3,15 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-08 — MEDIA-OPT-01 en PR (#528, #529, #530; sin desplegar)
+
+- HEIC en imágenes públicas, PNG→WebP sin pérdida en galerías y huecos web, calidad y lado mayor por empresa (0214).
+- Fotos comerciales de seminuevos vendidos: compactar tras la venta y eliminar a N meses con la garantía vencida;
+  retención por equipo; registro; comando con simulación (0215).
+- Panel Administración › Almacenamiento con simulación.
+
+## 2026-12-07 — Primera pasada automática del resumen diario correcta (23:30, rc=0)
+
 ## 2026-12-07 — Alertas por correo instaladas en prod-02
 
 - Programador `alert-mail` cada 15 minutos con su GO: las líneas ATENCIÓN del healthcheck al correo de avisos de la

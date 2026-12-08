@@ -1,4 +1,16 @@
-# NEXT ACTION — 2026-12-07
+# NEXT ACTION — 2026-12-08
+
+## MEDIA-OPT-01 — imágenes y fotos de seminuevos vendidos (en PR, sin desplegar)
+- Fusionar en orden: #528 (A, 0214) → #529 (C+D, 0215; su base cambia a `master`) → #530 (E). Docs en su PR propio.
+- Después, una release con su ensayo, su GO de despliegue y, ya en producción, la simulación
+  (`retain_used_unit_photos`, sin `--apply`).
+- Del propietario, en el panel, antes de activar:
+  - los días de garantía de seminuevos (hoy vacíos: bloquean la eliminación);
+  - «Compactar las fotos de seminuevos vendidos»;
+  - el plazo de 6 meses.
+- Programar el comando requiere «GO alta limpieza fotos seminuevos vendidos prod-02».
+- Pendiente de implementar: la pantalla (y su API) para poner y liberar la retención de fotos de un equipo.
+
 
 ## PRODUCCIÓN (prod-02) — R21 `28921a70` desde 2026-12-07 19:55 (Lima); esquema `0213_trade_in_evidence_hold`; sana
 - Despliegue y R21POST `fails=0`. Vuelta atrás de código: `backups/release-r21/rollback_r21_driver.sh` hacia
@@ -14,8 +26,8 @@
 - **Pendientes sin GO de producción:** confirmar en el buzón la copia de F001-60 (XML, PDF, CDR; sin duplicados) y
   F001-61 en la consulta de validez de SUNAT, ambos con acceso autorizado al navegador; el propietario decide por
   nombre a quién conceder `sales.fiscal.annul` (candidatos entregados por canal privado).
-- **Primera pasada automática del resumen diario:** 2026-12-07 23:30 Lima; se comprueba en su registro antes de dar
-  por terminada la revisión manual.
+- **Primera pasada automática del resumen diario:** 2026-12-07 23:30 Lima, comprobada en su registro: rc=0, sin boletas
+  ese día, el aviso de «25 horas» desapareció y las alertas no repitieron nada.
 
 ## PRODUCCIÓN (prod-02) — R20 `8d57a5a0` desde 2026-12-06 13:55 (Lima); esquema `0212_trade_in_photos`; sana
 - El despliegue dejó `VERDICT_FAIL caddy`: falso positivo (307 transitorio del dominio público tras el recreado;
