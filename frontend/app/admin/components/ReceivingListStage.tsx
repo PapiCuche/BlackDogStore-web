@@ -20,13 +20,14 @@ import { flushSync } from "react-dom";
 
 import { maskedSource, matchCandidates, type MatchResult } from "../lib/inventory-text-match";
 import { MAX_TEXT_CHARS, previewSupplierText, type InventoryLine } from "../lib/inventory-text-preview";
-import { isUsedLine, priceIsValid, PUBLIC_NOTES_MAX, UNIT_CONDITIONS, UNIT_NOTES_MAX, type DraftLine, type ReceiptProduct } from "../lib/inventory-receipts";
+import { costIsValid, isUsedLine, priceIsValid, PUBLIC_NOTES_MAX, UNIT_CONDITIONS, UNIT_NOTES_MAX, type DraftLine, type ReceiptProduct } from "../lib/inventory-receipts";
 import {
   applyChoice, applyGrades, applyMatches, chunk, classify, commitRows, confirmDoubt, editRow, evaluateRows, FIELD_LABEL, groupRows,
   MAX_STAGED, nextPending, nextRowId, nextScanTarget, leadIssue, optionToProduct, pendingItems, proposalRowsFor, resolveAmount,
   rowSignature, stageRows, summarize, withoutRepeats, forgetSources, mergeChoice, bulkTargets, applyPrice, priceSummary, takesUnitPrice, type Group, type IssueField, type MatchKind, type PasteState, type Pending,
-  type RowEvaluation, type StagedRow,
+  type RowEvaluation, type StagedRow, applyShared, type SharedChange,
 } from "../lib/receive-list";
+import { needsAttention, REVIEW_LABEL, REVIEW_ORDER, reviewProgress, reviewRow, type Review, type ReviewState } from "../lib/receive-review";
 import type { CosmeticGradeRow } from "../lib/internal-api";
 import { CatalogProposalPanel } from "./CatalogProposalPanel";
 import { internalButtonClass, internalInputClass, internalPrimaryButtonClass } from "./internal-ui";
@@ -69,6 +70,12 @@ const tail = (value: string) => (value.trim() ? `••••${value.trim().slic
 const describe = (row: Pick<StagedRow, "model" | "capacityGb" | "colour">) =>
   [row.model || "Sin modelo", row.capacityGb ? `${row.capacityGb} GB` : "", row.colour].filter(Boolean).join(" ");
 
+/** INV-TEXT-REVIEW-01 · the state is written; the colour only repeats it. */
+const REVIEW_TONE: Record<ReviewState, string> = {
+  conflict: "border-danger text-danger", incomplete: "border-warning-border text-warning", to_confirm: "border-warning-border text-warning",
+  recognized: "border-success-border text-success", ready: "border-success-border text-success",
+};
+
 const KIND_TEXT: Record<MatchKind, string> = {
   exact: "Asociado automáticamente", suggested: "Sugerencia por confirmar", ambiguous: "Elige una variante",
   missing: "No existe en el catálogo", unsearched: "Buscando en el catálogo…",
@@ -102,6 +109,8 @@ export function ReceivingListStage({ paste, onPaste, rows, onRows, lines, onLine
   const [open, setOpen] = useState<Set<number>>(new Set());
   const [finding, setFinding] = useState<string | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  // INV-TEXT-REVIEW-01: show only the rows a person must act on (incomplete or in conflict). A view, never a change.
+  const [onlyAttention, setOnlyAttention] = useState(false);
   const [target, setTarget] = useState<{ token: number; row?: number; field?: string; group?: string } | null>(null);
   // Raised to ask the catalogue again for combinations whose answer was dropped.
   const [nonce, setNonce] = useState(0);
@@ -117,6 +126,12 @@ export function ReceivingListStage({ paste, onPaste, rows, onRows, lines, onLine
   const counts = summarize(activeEvaluation);
   const groups = useMemo(() => groupRows(rows), [rows]);
   const byId = useMemo(() => new Map(evaluation.map((e) => [e.row.id, e])), [evaluation]);
+  // INV-TEXT-REVIEW-01: each row's review state, from what is already decided (buckets, issues, catalogue answers).
+  const reviews = useMemo(
+    () => new Map(evaluation.map((e) => [e.row.id, reviewRow(e, matches[rowSignature(e.row)])] as const)),
+    [evaluation, matches],
+  );
+  const progress = reviewProgress(activeEvaluation.map((e) => reviews.get(e.row.id)!));
   // The person counts the rows of THIS list, top to bottom: row 14 of an earlier paste is not «Equipo 14».
   const order = useMemo(() => new Map(rows.map((r, i) => [r.id, i + 1])), [rows]);
 
@@ -332,6 +347,18 @@ export function ReceivingListStage({ paste, onPaste, rows, onRows, lines, onLine
     setNotice(`Precio de venta S/ ${bulkPriceValue} puesto en ${plural(ids.length, "equipo", "equipos")}. Puedes corregir cada uno en su fila.`);
   }
 
+  /** INV-TEXT-REVIEW-01 · «Usar para N equipos» of a group: cost, price or colour; never identifiers, battery or grade. */
+  function applyToGroup(group: Group, change: SharedChange) {
+    const ids = group.rows.filter((r) => !heldIds.has(r.id)).map((r) => r.id);
+    const outcome = applyShared(rows, ids, change);
+    if (!outcome.applied.length && !outcome.kept.length) return;
+    onRows((current) => applyShared(current, ids, change).rows);
+    const what = change.cost !== undefined ? "Costo" : change.price !== undefined ? "Precio de venta" : "Color";
+    setNotice(`${what} puesto en ${plural(outcome.applied.length, "equipo", "equipos")}.`
+      + (outcome.kept.length ? ` ${plural(outcome.kept.length, "equipo ya tenía", "equipos ya tenían")} otro valor: no se ${outcome.kept.length === 1 ? "cambió" : "cambiaron"}; corrígelo en su fila si hace falta.` : "")
+      + (change.colour !== undefined ? " El artículo se busca de nuevo para el color nuevo." : ""));
+  }
+
   /**
    * «Siguiente sin precio» (and Enter in a row's price): the cursor goes to the price of the next used device
    * without one, in the order of the screen (card by card), wrapping round. `after` is the row the cursor leaves.
@@ -456,6 +483,10 @@ export function ReceivingListStage({ paste, onPaste, rows, onRows, lines, onLine
             El catálogo se busca solo; tú sólo resuelves lo que falte. Con el lector de códigos: en cada equipo escanea la serie, pulsa Enter,
             escanea el IMEI y pulsa Enter; el cursor pasa al siguiente dato que falte.
           </p>
+          <p className="mt-1 text-xs font-semibold text-foreground">
+            Reconocer un mensaje no es una orden de compra ni la recepción física de la mercadería: no cambia el stock.
+            El stock sólo entra cuando confirmas la recepción en el último paso.
+          </p>
         </div>
         <div className="grid gap-3 sm:grid-cols-[minmax(0,14rem)_1fr]">
           <label className="block text-xs font-semibold text-foreground">
@@ -538,6 +569,27 @@ export function ReceivingListStage({ paste, onPaste, rows, onRows, lines, onLine
             <p className="sr-only" role="status">
               {`${counts.ready} listos, ${counts.catalog} por asociar al catálogo, ${counts.info} por completar, ${counts.invalid} duplicados o inválidos.`}
             </p>
+            {/* INV-TEXT-REVIEW-01: where the review stands, by state (written, not only coloured), and a filter. */}
+            <div className="space-y-2 rounded-lg border border-bd-border p-3 text-xs">
+              <p aria-label="Avance de la revisión" className="text-foreground">
+                <strong>{`${progress.ready} de ${progress.total} listos`}</strong>
+                {` · ${plural(progress.pendingFields, "dato pendiente", "datos pendientes")}`}
+              </p>
+              <ul aria-label="Filas por estado de revisión" className="flex flex-wrap gap-2">
+                {REVIEW_ORDER.map((state) => (
+                  <li key={state} className={`rounded-full border px-2 py-0.5 ${progress.byState[state] ? REVIEW_TONE[state] : "border-bd-border text-muted"}`}>
+                    {`${REVIEW_LABEL[state]}: ${progress.byState[state]}`}
+                  </li>
+                ))}
+              </ul>
+              <label className="flex min-h-11 items-center gap-2 font-semibold text-foreground">
+                <input type="checkbox" checked={onlyAttention} onChange={(e) => setOnlyAttention(e.target.checked)} className="h-5 w-5" />
+                Sólo incompletos y conflictos
+              </label>
+              {onlyAttention && progress.byState.conflict + progress.byState.incomplete === 0 ? (
+                <p role="status" className="text-muted">No hay filas incompletas ni en conflicto.</p>
+              ) : null}
+            </div>
             <ul className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4" aria-label="Avance de la lista">
               <li className="rounded-lg border border-success-border px-3 py-2"><strong className="block text-base text-success">{counts.ready}</strong>Listos para ingresar</li>
               <li className="rounded-lg border border-bd-border px-3 py-2"><strong className="block text-base text-foreground">{counts.catalog}</strong>Requieren asociación de catálogo</li>
@@ -675,6 +727,7 @@ export function ReceivingListStage({ paste, onPaste, rows, onRows, lines, onLine
             {groups.map((group) => (
               <GroupCard
                 key={group.key} group={group} result={matches[group.key]} evaluation={group.rows.map((r) => byId.get(r.id)!)}
+                reviews={reviews} onlyAttention={onlyAttention} onShared={(change) => applyToGroup(group, change)}
                 canCreateCatalog={canCreateCatalog} finding={finding === group.key}
                 onFinding={(on) => setFinding(on ? group.key : null)}
                 onChoose={(product) => choose(group, product)}
@@ -723,7 +776,9 @@ export function ReceivingListStage({ paste, onPaste, rows, onRows, lines, onLine
 function GroupCard({
   group, result, evaluation, canCreateCatalog, finding, onFinding, onChoose, onLine, toReceiptProduct, open, onToggle, onChange,
   onRemove, onEnter, costs, prices, grades, order, held, onAmount, onConfirm, chosenForPrice, onChooseForPrice, onEnterPrice,
+  reviews, onlyAttention, onShared,
 }: {
+  reviews: Map<number, Review>; onlyAttention: boolean; onShared: (change: SharedChange) => void;
   order: Map<number, number>; held: Set<number>;
   chosenForPrice: Set<number>; onChooseForPrice: (id: number, on: boolean) => void; onEnterPrice: (after: number) => void;
   onAmount: (id: number, as: "cost" | "price" | "drop", amount?: string) => void; onConfirm: (id: number, field: IssueField) => void;
@@ -743,6 +798,12 @@ function GroupCard({
     ? (kind === "exact" && result?.options[0]?.product_id === chosen.id ? KIND_TEXT.exact : "Asociado")
     : KIND_TEXT[kind];
   const ready = evaluation.filter((e) => e.bucket === "ready" && !held.has(e.row.id)).length;
+  // INV-TEXT-REVIEW-01: «Sólo incompletos y conflictos» hides the rest; a card with nothing to show is not drawn.
+  const shown = onlyAttention
+    ? evaluation.filter((e) => !held.has(e.row.id) && needsAttention(reviews.get(e.row.id)?.state ?? "ready"))
+    : evaluation;
+  if (onlyAttention && shown.length === 0) return null;
+  const sharing = group.rows.filter((r) => !held.has(r.id));
   return (
     <li data-group={group.key} className="space-y-3 rounded-xl border border-bd-border bg-surface p-4">
       <header className="flex flex-wrap items-start justify-between gap-2">
@@ -825,10 +886,17 @@ function GroupCard({
         ) : null}
       </div>
 
+      {first.kind === "device" && sharing.length > 1 ? (
+        <SharedValues
+          count={sharing.length} costs={costs} colour={first.colour}
+          price={prices && sharing.some(takesUnitPrice)} onApply={onShared}
+        />
+      ) : null}
+
       <ul className="space-y-2" aria-label={`Equipos de ${describe(first)}`}>
-        {evaluation.map((item) => (
+        {shown.map((item) => (
           <RowItem
-            key={item.row.id} item={item} open={open.has(item.row.id)} onToggle={(on) => onToggle(item.row.id, on)}
+            key={item.row.id} item={item} review={reviews.get(item.row.id)} open={open.has(item.row.id)} onToggle={(on) => onToggle(item.row.id, on)}
             onChange={(change, refocus) => onChange(item.row.id, change, refocus)} onRemove={() => onRemove(item.row.id)}
             onEnter={(field) => onEnter(item.row.id, field)} costs={costs} prices={prices} grades={grades} number={order.get(item.row.id) ?? 0}
             held={held.has(item.row.id)}
@@ -845,8 +913,10 @@ function GroupCard({
 
 function RowItem({
   item, open, onToggle, onChange, onRemove, onEnter, costs, prices, grades, number, held, onAmount, onConfirm, earlier,
-  chosenForPrice = false, onChooseForPrice, onEnterPrice,
+  chosenForPrice = false, onChooseForPrice, onEnterPrice, review,
 }: {
+  /** INV-TEXT-REVIEW-01 · the row's review state, written in its summary. */
+  review?: Review;
   /** INV-RECEIVE-FLOW-04: chosen for «mismo precio a los elegidos»; Enter in the price goes to the next unpriced. */
   chosenForPrice?: boolean; onChooseForPrice?: (on: boolean) => void; onEnterPrice?: () => void;
   /** The earlier row this one adds to: its number in the list and whether it is set aside. */
@@ -883,7 +953,17 @@ function RowItem({
           <span className="font-semibold">{device ? "Equipo" : "Accesorio"} {number}</span>
           {device ? <span className="font-mono">{tail(row.serial)} / {tail(row.imei)}</span> : <span>Cantidad {row.quantity || "—"}</span>}
           {device && used && row.battery.trim() ? <span>Batería {row.battery.trim()}%</span> : null}
+          {review && !held ? (
+            <span data-review-state={review.state} className={`rounded-full border px-2 py-0.5 font-semibold ${REVIEW_TONE[review.state]}`}>
+              {REVIEW_LABEL[review.state]}
+            </span>
+          ) : null}
           <span className={held ? "text-muted" : bucket === "ready" && !notice && !doubts.length ? "text-success" : bucket === "invalid" ? "text-danger" : "text-warning"}>{label}</span>
+          {review && !held && review.state === "incomplete" && review.missing.length ? (
+            <span className="text-warning">{`Falta: ${review.missing.join(", ")}`}</span>
+          ) : null}
+          {review && !held && review.state === "conflict"
+            ? review.conflicts.filter((c) => c !== label).map((c) => <span key={c} className="text-danger">{c}</span>) : null}
           {doubts.length ? <span className="text-warning">Revisar: {[...new Set(doubts.map((d) => FIELD_LABEL[d.field] ?? d.field))].join(", ")}</span> : null}
           {amounts.length ? <span className="text-warning">Importe por decidir</span> : null}
           {(row.corrected ?? []).length ? <span className="text-success">✓ Corregido: {(row.corrected ?? []).map((f) => FIELD_LABEL[f] ?? f).join(", ")}</span> : null}
@@ -1076,6 +1156,54 @@ function RowItem({
   );
 }
 
+
+/**
+ * INV-TEXT-REVIEW-01 · «Usar para N equipos»: one cost, one selling price (used devices) or one colour for the devices
+ * of a group. Each value has its own button: nothing is applied by typing, and identifiers, battery, grade and the
+ * device's state are never offered here — they are each device's own.
+ */
+function SharedValues({ count, costs, price, colour, onApply }: {
+  count: number; costs: boolean; price: boolean; colour: string; onApply: (change: SharedChange) => void;
+}) {
+  const [cost, setCost] = useState("");
+  const [sale, setSale] = useState("");
+  const [tone, setTone] = useState("");
+  const each = plural(count, "equipo", "equipos");
+  return (
+    <details className="rounded-lg border border-bd-border p-3 text-xs">
+      <summary className="min-h-11 cursor-pointer py-2 font-semibold text-foreground">{`Datos comunes para los ${each}`}</summary>
+      <p className="text-muted">
+        Sólo se llenan las filas que no tienen ese dato. La serie, el IMEI, la batería y el estado de cada equipo se escriben uno por uno.
+      </p>
+      <div role="group" aria-label={`Datos comunes para los ${each}`} className="mt-2 grid gap-3 sm:grid-cols-3">
+        {costs ? (
+          <div className="space-y-1">
+            <Field label="Costo por equipo (S/)" inputMode="decimal" placeholder="Ej.: 1500.00" value={cost} onChange={(v) => setCost(v.slice(0, 12))} />
+            <button type="button" className={BIG} disabled={!costIsValid(cost)} onClick={() => { onApply({ cost }); setCost(""); }}>
+              {`Usar costo para ${each}`}
+            </button>
+          </div>
+        ) : null}
+        {price ? (
+          <div className="space-y-1">
+            <Field label="Precio de venta por equipo (S/)" inputMode="decimal" placeholder="Ej.: 1899.00" value={sale} onChange={(v) => setSale(v.slice(0, 12))} />
+            <button type="button" className={BIG} disabled={!priceIsValid(sale)} onClick={() => { onApply({ price: sale }); setSale(""); }}>
+              {`Usar precio para ${each}`}
+            </button>
+          </div>
+        ) : null}
+        <div className="space-y-1">
+          <Field label={`Color (ahora: ${colour || "sin color"})`} value={tone} maxLength={60} onChange={setTone} />
+          <button type="button" className={BIG} disabled={!tone.trim()} onClick={() => { onApply({ colour: tone }); setTone(""); }}>
+            {`Usar color para ${each}`}
+          </button>
+        </div>
+      </div>
+      {cost && !costIsValid(cost) ? <p className="mt-1 text-danger">Escribe el costo con hasta 2 decimales, por ejemplo 1500.00.</p> : null}
+      {sale && !priceIsValid(sale) ? <p className="mt-1 text-danger">Escribe el precio con hasta 2 decimales y mayor que cero.</p> : null}
+    </details>
+  );
+}
 
 /**
  * Model, capacity, colour and line decide WHICH variant a row is, so applying a change releases its article and

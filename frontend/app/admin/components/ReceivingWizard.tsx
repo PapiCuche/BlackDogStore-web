@@ -41,6 +41,7 @@ import { preferredBranch, rememberBranch } from "../lib/last-branch";
 import { useCosmeticGrades } from "../lib/use-cosmetic-grades";
 import type { CosmeticGradeRow } from "../lib/internal-api";
 import { nextRowId, type StagedRow, emptyPaste, seenFrom, unanalysedText, type PasteState } from "../lib/receive-list";
+import { kardexPreview, soles } from "../lib/receive-review";
 import { ErrorBox, Spinner } from "./InventoryUi";
 import { internalButtonClass, internalInputClass, internalPrimaryButtonClass } from "./internal-ui";
 import { extractLabelBatch, NextStepBar } from "./NextStepBar";
@@ -162,6 +163,44 @@ export function serverProblems(
     out[key] = entry;
   }
   return out;
+}
+
+/** INV-TEXT-REVIEW-01 · the server's codes for a device that is a return (or a write-off), not a reception. */
+const RETURN_CODES = new Set(["unit_sold", "unit_written_off"]);
+/** Only a link into the orders of this panel is followed: anything else the server might send is not a link. */
+const returnLink = (url: string | undefined): string | null => (url && /^\/admin\/orders(?:\/\d+)?$/.test(url) ? url : null);
+
+/**
+ * INV-TEXT-REVIEW-01 · «Se registrarán N unidades en M movimientos de entrada»: what the Kardex will show after
+ * «Confirmar recepción», read from the lines on screen. Nothing is written by it; the confirmation stays one atomic step.
+ */
+function KardexPreview({ lines, branch, costs }: { lines: DraftLine[]; branch: string; costs: boolean }) {
+  const k = kardexPreview(lines, { costs });
+  if (k.movements === 0) return null;
+  return (
+    <section aria-label="Vista previa del Kardex" className="space-y-2 rounded-xl border border-bd-border bg-surface p-4 text-sm">
+      <h3 className="text-sm font-semibold text-foreground">Lo que quedará en el Kardex</h3>
+      <p className="text-foreground">
+        {`Se registrarán ${plural(k.units, "unidad", "unidades")} en ${plural(k.movements, "movimiento de entrada", "movimientos de entrada")} (uno por artículo) en ${branch}.`}
+      </p>
+      <ul className="list-disc space-y-1 pl-5 text-xs text-foreground" aria-label="Entradas por artículo">
+        {k.lines.map((l, i) => (
+          <li key={`${l.productId}-${i}`} className="break-words">
+            {`${l.name}: ${plural(l.units, l.kind === "units" ? "equipo" : "unidad", l.kind === "units" ? "equipos" : "unidades")}`}
+            {costs ? (l.cost !== null ? ` · costo ${soles(l.cost)}` : " · sin costo") : ""}
+            {costs && l.cost !== null && l.uncosted ? ` (${plural(l.uncosted, "sin costo", "sin costo")})` : ""}
+          </li>
+        ))}
+      </ul>
+      {costs ? (
+        <p className="text-xs text-foreground">
+          <strong>{k.totalCost !== null ? `Costo total: ${soles(k.totalCost)}` : "Costo total: sin costos indicados"}</strong>
+          {k.totalCost !== null && k.uncosted ? ` · ${plural(k.uncosted, "unidad entra", "unidades entran")} sin costo` : ""}
+        </p>
+      ) : null}
+      <p className="text-xs text-muted">Nada se registra hasta que confirmes, y se registra todo junto o nada.</p>
+    </section>
+  );
 }
 
 /** The kind of a duplicate, told from the server's own wording; neutral when it cannot be told. */
@@ -1024,9 +1063,12 @@ export function ReceivingWizard({
                   No se puede confirmar todavía: corrige {plural(badLines, "línea", "líneas")}.
                 </p>
               ) : (
-                <p className="text-sm text-foreground" role="status">
-                  {receiptTotalsText(preview.data.totals, "future")}
-                </p>
+                <>
+                  <p className="text-sm text-foreground" role="status">
+                    {receiptTotalsText(preview.data.totals, "future")}
+                  </p>
+                  <KardexPreview lines={lines} branch={preview.data.branch.name} costs={access.costs} />
+                </>
               )}
 
               <ul className="space-y-3" aria-label="Detalle por artículo">
@@ -1058,7 +1100,21 @@ export function ReceivingWizard({
                     {l.errors.length ? (
                       <ul role="alert" className="mt-2 list-disc space-y-1 pl-5 text-xs text-danger">{l.errors.map((e) => <li key={e}>{show(l.index, e)}</li>)}</ul>
                     ) : null}
-                    {duplicateGroups(l.duplicates).map((group) => (
+                    {/* INV-TEXT-REVIEW-01: a device the company sold is a return, not a reception — said apart, with its way back. */}
+                    {(l.unit_issues ?? []).filter((issue) => issue.code && RETURN_CODES.has(issue.code)).map((issue) => {
+                      const link = returnLink(issue.return_url);
+                      return (
+                        <div key={issue.message} role="alert" className="mt-2 space-y-1 rounded-lg border border-danger p-2 text-xs text-danger">
+                          <p><strong className="mr-1 rounded-full border border-danger px-2 py-0.5">Conflicto</strong>{show(l.index, issue.message)}</p>
+                          {link ? (
+                            <a href={link} target="_blank" rel="noopener noreferrer" data-receiving-leave="ok" className="inline-flex min-h-11 items-center font-semibold underline">
+                              Registrar como devolución (se abre en otra pestaña)
+                            </a>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                    {duplicateGroups(l.duplicates.filter((d) => !(l.unit_issues ?? []).some((issue) => issue.message === d && issue.code && RETURN_CODES.has(issue.code)))).map((group) => (
                       <div key={group.title} role="alert" className="mt-2 text-xs text-danger">
                         <p className="font-semibold">{group.title}</p>
                         <ul className="list-disc pl-5">{group.items.map((d) => <li key={d}>{show(l.index, d)}</li>)}</ul>
