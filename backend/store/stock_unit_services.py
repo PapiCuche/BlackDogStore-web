@@ -318,10 +318,14 @@ def clean_public_notes(value) -> str:
 # USED-READY-01 — what the shop says about ONE used device beyond battery and grade
 # ---------------------------------------------------------------------------
 #
-# Only a device of the USED line carries them (a new device is sold with its variant's terms). All four are public:
-# the buyer reads them on the device's card. Optional on every door; an absent key changes nothing.
+# Only a device of the USED line carries them (a new device is sold with its variant's terms). The first four are
+# public: the buyer reads them on the device's card. USED-INTAKE-01 adds the inspection part by part (screen, Face ID /
+# Touch ID, cameras, repairs), staff only. Optional on every door; an absent key changes nothing.
 
-USED_ONLY_FIELDS = ('warranty_days', 'functional_state', 'defects', 'accessories')
+#: USED-INTAKE-01 — the per-device inspection, part by part. Staff only: never in a public payload.
+USED_INSPECTION_FIELDS = ('screen_state', 'biometrics_state', 'cameras_state', 'repairs', 'repairs_detail')
+USED_ONLY_FIELDS = ('warranty_days', 'functional_state', 'defects', 'accessories', *USED_INSPECTION_FIELDS)
+MAX_REPAIRS_DETAIL = 300
 MAX_WARRANTY_DAYS = 3650
 MAX_DEFECTS = 500
 MAX_ACCESSORIES = 300
@@ -378,6 +382,51 @@ def _clean_text(value, *, limit: int, field: str, label: str) -> str:
     return text
 
 
+def _fold(text: str) -> str:
+    import unicodedata
+
+    folded = ''.join(ch for ch in unicodedata.normalize('NFKD', text) if not unicodedata.combining(ch))
+    return ' '.join(folded.lower().split())
+
+
+def _choice_cleaner(choices, *, field: str, label: str):
+    """
+    USED-INTAKE-01 — a cleaner for one closed vocabulary: '' (not stated, «por inspeccionar»), its code, or its words
+    on the screen («Funciona», «No funciona»…), accents and case aside. Anything else is refused, naming the field.
+    """
+    words = {}
+    for code, text in choices:
+        words[_fold(code)] = code
+        words[_fold(text)] = code
+    allowed = ', '.join(f'«{text}»' for _code, text in choices)
+
+    def clean(value) -> str:
+        if value is None:
+            return ''
+        if not isinstance(value, str):
+            raise StockUnitError(f'{label}: valor no válido ({allowed}).', field=field)
+        folded = _fold(value)
+        if not folded:
+            return ''
+        found = words.get(folded)
+        if found is None:
+            raise StockUnitError(f'{label}: valor no válido ({allowed}).', field=field)
+        return str(found)
+
+    return clean
+
+
+clean_screen_state = _choice_cleaner(StockUnit.InspectionCheck.choices, field='screen_state', label='Pantalla')
+clean_biometrics_state = _choice_cleaner(StockUnit.InspectionCheck.choices, field='biometrics_state',
+                                         label='Face ID / Touch ID')
+clean_cameras_state = _choice_cleaner(StockUnit.InspectionCheck.choices, field='cameras_state', label='Cámaras')
+clean_repairs = _choice_cleaner(StockUnit.RepairHistory.choices, field='repairs', label='Reparaciones')
+
+
+def clean_repairs_detail(value) -> str:
+    return _clean_text(value, limit=MAX_REPAIRS_DETAIL, field='repairs_detail', label='«Detalle de reparaciones»')
+
+
 def clean_defects(value) -> str:
     return _clean_text(value, limit=MAX_DEFECTS, field='defects', label='«Defectos»')
 
@@ -389,6 +438,8 @@ def clean_accessories(value) -> str:
 _USED_CLEANERS = {
     'warranty_days': clean_warranty_days, 'functional_state': clean_functional_state,
     'defects': clean_defects, 'accessories': clean_accessories,
+    'screen_state': clean_screen_state, 'biometrics_state': clean_biometrics_state,
+    'cameras_state': clean_cameras_state, 'repairs': clean_repairs, 'repairs_detail': clean_repairs_detail,
 }
 
 
@@ -432,8 +483,9 @@ def clean_used_details(product, values: dict) -> dict:
         stated = cleaned[name] not in (None, '')
         if stated and product.condition_line != Product.CONDITION_USED:
             raise StockUnitError(
-                f'«{product.name}» no es seminuevo: la garantía propia, el estado funcional, los defectos y los '
-                'accesorios son de los equipos seminuevos.', field=name, code=NOT_USED_LINE)
+                f'«{product.name}» no es seminuevo: la garantía propia, el estado funcional, los defectos, los '
+                'accesorios y la inspección por partes (pantalla, Face ID / Touch ID, cámaras, reparaciones) son de '
+                'los equipos seminuevos.', field=name, code=NOT_USED_LINE)
     return cleaned
 
 

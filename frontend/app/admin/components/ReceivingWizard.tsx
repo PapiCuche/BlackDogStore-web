@@ -34,7 +34,7 @@ import {
   entryKindLabel, fetchReceiptDraft, lineReceiveText, receiptTotalsText,
   fingerprint, hasProblems, isUsedLine, limitProblem, locksTracking, newLine, newReceiptKey, NOTES_MAX, previewReceipt, ReceiptApiError, saveReceiptDraft,
   stashDraft, takeStashedDraft, UNIT_CONDITIONS, unitsInUse, validateLines,
-  type DraftLine, type DraftSaveOutcome, type DraftScope, type LineProblems, type ReceiptOrigin, type ReceiptPreview, type ReceiptResult,
+  type DraftLine, type DraftSaveOutcome, type DraftUnit, type DraftScope, type LineProblems, type ReceiptOrigin, type ReceiptPreview, type ReceiptResult,
   type SavedDraft, type UnitProblems,
 } from "../lib/inventory-receipts";
 import { preferredBranch, rememberBranch } from "../lib/last-branch";
@@ -42,6 +42,8 @@ import { useCosmeticGrades } from "../lib/use-cosmetic-grades";
 import type { CosmeticGradeRow } from "../lib/internal-api";
 import { nextRowId, type StagedRow, emptyPaste, seenFrom, unanalysedText, type PasteState } from "../lib/receive-list";
 import { kardexPreview, soles } from "../lib/receive-review";
+import { inspectionSummary, partsToInspect, TO_INSPECT } from "../lib/used-inspection";
+import { readingOf } from "./UnitInspectionFields";
 import { ErrorBox, Spinner } from "./InventoryUi";
 import { internalButtonClass, internalInputClass, internalPrimaryButtonClass } from "./internal-ui";
 import { extractLabelBatch, NextStepBar } from "./NextStepBar";
@@ -97,11 +99,26 @@ function ReviewUnits({ line, costs, prices, grades }: { line: DraftLine; costs: 
               {costs && u.cost.trim() ? ` · costo ${u.cost.trim()}` : ""}
               {/* INV-COM-01A: a used device with no price is received and waits; it is not offered online meanwhile. */}
               {isUsedLine(line.product) ? (prices && u.price.trim() ? ` · precio S/ ${u.price.trim()}` : " · sin precio propio (pendiente): no se vende en caja ni en línea hasta configurarlo") : ""}
+              {/* USED-INTAKE-01: what was read of THIS device, and what is still «por inspeccionar» (never a block). */}
+              {isUsedLine(line.product) ? <InspectionReview unit={u} /> : null}
             </li>
           );
         })}
       </ul>
     </details>
+  );
+}
+
+/** USED-INTAKE-01 · one device's reading in the review: what was seen and what is still to inspect. */
+function InspectionReview({ unit }: { unit: DraftUnit }) {
+  const reading = readingOf(unit);
+  const seen = inspectionSummary(reading);
+  const pending = partsToInspect(reading);
+  return (
+    <>
+      {seen ? <span className="block text-foreground">{seen}</span> : null}
+      {pending.length ? <span className="block text-warning">{`${TO_INSPECT}: ${pending.join(", ")}`}</span> : null}
+    </>
   );
 }
 
@@ -133,6 +150,10 @@ function Progress({ step }: { step: number }) {
 
 const SERVER_FIELDS: Record<string, keyof UnitProblems> = {
   serial_number: "serial_number", imei: "imei", imei2: "imei2", cost: "cost", sale_price: "price", public_notes: "publicNotes",
+  // USED-INTAKE-01 — the device's own reading.
+  functional_state: "functionalState", defects: "defects", accessories: "accessories", warranty_days: "warranty",
+  screen_state: "screenState", biometrics_state: "biometricsState", cameras_state: "camerasState", repairs: "repairs",
+  repairs_detail: "repairsDetail",
 };
 
 /**

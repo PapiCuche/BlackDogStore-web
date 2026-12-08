@@ -638,3 +638,11 @@ it('L4: un popstate que deja la pantalla en una de sus propias guardas no empuja
   expect(screen.getByTestId('scan-intake-log')).not.toHaveTextContent('Espera a que termine');
   push.mockRestore();
 });
+
+it('USED-INTAKE-01: a scanned used device starts «Por inspeccionar», never «Sin fallas declaradas»', async () => {
+  renderScreen();
+  fireEvent.click(screen.getByRole('button', { name: 'Seminuevo' }));
+  const select = await screen.findByLabelText('Estado funcional') as HTMLSelectElement;
+  expect(select.value).toBe('');
+  expect(within(select).getByRole('option', { selected: true })).toHaveTextContent('Por inspeccionar');
+});

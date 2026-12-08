@@ -45,7 +45,9 @@ AUDIT_ACTION = 'scan_intake_used_received'
 
 #: The keys of a used device's row this screen sends on to `receive_units` (its own cleaners decide each one).
 USED_KEYS = ('serial_number', 'imei', 'imei2', 'cost', 'notes', 'battery_health', 'cosmetic_grade', 'functional_state',
-             'defects', 'accessories', 'sale_price', 'warranty_days', 'public_notes')
+             'defects', 'accessories', 'sale_price', 'warranty_days', 'public_notes',
+             # USED-INTAKE-01 — the inspection part by part (staff only).
+             'screen_state', 'biometrics_state', 'cameras_state', 'repairs', 'repairs_detail')
 
 ScanIntakeError = quick.QuickSaleError
 
