@@ -255,7 +255,9 @@ test.describe("parte de pago de punta a punta", () => {
     expect(estadoCotizacion(id).jobs).toBe(0);
     await page.getByRole("button", { name: "Imprimir ticket" }).click();
     await expect(page.getByText(`Ticket enviado a ${PRINTER}.`)).toBeVisible({ timeout: 30_000 });
+    // TRADE-IN-TICKET-01: that ticket is still queued (no agent here), so a second one is confirmed first.
     await page.getByRole("button", { name: "Imprimir ticket" }).click();
+    await page.getByRole("button", { name: "Imprimir otro" }).click();
     await expect(page.getByText(`Ticket enviado a ${PRINTER}.`)).toBeVisible({ timeout: 30_000 });
     await expect.poll(() => estadoCotizacion(id).jobs, { timeout: 15_000 }).toBe(2);
     // The same Idempotency-Key twice (a double click, a retried request) is ONE job.

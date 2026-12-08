@@ -126,17 +126,22 @@ def quote_payload(user, company, q, *, full=True) -> dict:
     return body
 
 
+def print_job_payload(job) -> dict:
+    """A ticket of a revision as the panel follows it (`state`: pending, printed or failed)."""
+    from .models import PrintJob
+
+    return {'id': job.pk, 'status': job.status, 'status_label': job.get_status_display(),
+            'state': quotes.print_state(job), 'auto': job.reason == PrintJob.Reason.AUTO,
+            'printer_name': job.printer.name, 'created_at': job.created_at, 'printed_at': job.printed_at}
+
+
 def latest_print_job(company, q):
-    """The newest print job of this revision, as the panel follows it (`state`: pending, printed or failed), or None."""
+    """The newest print job of this revision (automatic or manual), or None."""
     from .models import PrintJob
 
     job = (PrintJob.objects.filter(company=company, trade_in_quote=q).select_related('printer')
            .order_by('-pk').first())
-    if job is None:
-        return None
-    return {'id': job.pk, 'status': job.status, 'status_label': job.get_status_display(),
-            'state': quotes.print_state(job), 'auto': job.reason == PrintJob.Reason.AUTO,
-            'printer_name': job.printer.name, 'created_at': job.created_at, 'printed_at': job.printed_at}
+    return None if job is None else print_job_payload(job)
 
 
 class _Base(APIView):
@@ -387,9 +392,29 @@ class AdminTradeInQuotePrintView(APIView):
                               target_id=job.pk, metadata={'company_id': company.pk, 'quote_id': found.pk,
                                                           'printer_id': printer.pk},
                               request=request, company=company)
-        return Response({'id': job.pk, 'status': job.status, 'printer': printer.pk, 'printer_name': printer.name,
-                         'trade_in_quote': found.pk},
+        return Response({'id': job.pk, 'status': job.status, 'state': quotes.print_state(job),
+                         'printer': printer.pk, 'printer_name': printer.name, 'trade_in_quote': found.pk},
                         status=status.HTTP_200_OK if existed else status.HTTP_201_CREATED)
+
+
+class AdminTradeInQuotePrintJobView(_Base):
+    """GET /<pk>/print-jobs/<job>/ — TRADE-IN-TICKET-01: ONE ticket of this revision, so the panel follows the job it
+    asked for (not whichever is newer). Same reach as reading the quote; another revision's job does not exist."""
+
+    def get(self, request, pk, job_pk):
+        from .models import PrintJob
+
+        company, error = _company(request, quotes.CAP_VIEW)
+        if error:
+            return error
+        found = _quotes(request.user, company).filter(pk=pk).first()
+        if found is None:
+            return _not_found()
+        job = (PrintJob.objects.filter(company=company, trade_in_quote=found, pk=job_pk).select_related('printer')
+               .first())
+        if job is None:
+            return _not_found()
+        return Response(print_job_payload(job))
 
 
 # =============================================================================

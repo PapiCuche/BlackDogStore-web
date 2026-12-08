@@ -9,7 +9,9 @@ TRADE-IN VALUATION PRO · Phase 5b — the papers of a trade-in quote: A4, 80 mm
     «Cotización referencial sujeta a inspección y aprobación final. No constituye comprobante de pago ni aceptación
     definitiva del equipo.» The validity is the exact instants; with the default 96 h the paper adds «Válido por 4
     días». TRADE-IN-TICKET-01 also prints the colour chosen in «Configuración» on the device line (its label only) and,
-    for a current issued or accepted revision before its instant, «Estado: VIGENTE hasta …».
+    for a current issued or accepted revision before its instant, «Estado: VIGENTE hasta …». The colour label is
+    frozen with the revision (`device_colour`) and the legend when it is issued (`legend_text`): a renamed option, a
+    moved colour role or a new legend never changes an old reprint.
 
 FROM THE FROZEN SNAPSHOT, ALWAYS. `build_context` reads the REVISION's own columns (the values, the printable verdict,
 the conditions copied when it was written) and the company's identity; it never recalculates. A reprint is the same
@@ -35,10 +37,10 @@ from decimal import Decimal
 
 from django.utils import timezone
 
+from . import document_legends as legends
 from . import document_style as style
 from .document_legends import (
     TRADE_IN_DIFFERENCE_NOTE,
-    TRADE_IN_RECEPTION_LEGEND,
     TRADE_IN_RECEPTION_TITLE,
     TRADE_IN_RECEPTION_VALID_STATUS,
     TRADE_IN_RECEPTION_VALIDITY_LINE,
@@ -64,19 +66,6 @@ class DocumentError(Exception):
 
 def _masked(last4: str) -> str:
     return f'****{last4}' if last4 else ''
-
-
-def colour_of(assessment) -> str:
-    """TRADE-IN-TICKET-01 — the label of the colour chosen in «Configuración» (E1 `device_options`), or ''. The
-    assessment is frozen once quoted, so its choice is the revision's; only the option's label is read."""
-    from .models import VariantAttribute, VariantOption
-
-    ids = [pk for pk in (assessment.device_options or []) if isinstance(pk, int)]
-    if not ids:
-        return ''
-    return (VariantOption.objects.filter(company_id=assessment.company_id, pk__in=ids,
-                                         attribute__role=VariantAttribute.ROLE_COLOR)
-            .order_by('pk').values_list('label', flat=True).first()) or ''
 
 
 def filename(quote, kind: str = 'a4') -> str:
@@ -127,7 +116,7 @@ def build_context(quote, *, show_price: bool = False) -> dict:
     check = assessment.device_check
     device = ' '.join(part for part in (assessment.brand, assessment.model_name, assessment.capacity,
                                          assessment.sim, assessment.region) if part)
-    colour = colour_of(assessment)
+    colour = quote.device_colour          # frozen with the revision (TRADE-IN-TICKET-01): never the live option
     if colour:
         device = f'{device} - {colour}' if device else colour
     identifiers = [label for label in (
@@ -156,7 +145,8 @@ def build_context(quote, *, show_price: bool = False) -> dict:
         'valid_until': valid_until,
         'validity_line': TRADE_IN_RECEPTION_VALIDITY_LINE if owner_validity else '',
         'status_line': TRADE_IN_RECEPTION_VALID_STATUS.format(valid_until=valid_until) if holds else '',
-        'legend': TRADE_IN_RECEPTION_LEGEND,
+        # Frozen when issued; a revision issued before 0216 has none and reads the code's current legend.
+        'legend': quote.legend_text or legends.TRADE_IN_RECEPTION_LEGEND,
         'device': device, 'colour': colour, 'identifiers': identifiers,
         'verdict': VERDICTS.get(quote.printable_eligibility, ''),
         'symbol': symbol, 'currency': quote.currency,

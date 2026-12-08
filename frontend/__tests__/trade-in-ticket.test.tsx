@@ -100,7 +100,7 @@ describe('Emitir cotización: el ticket automático', () => {
     expect(screen.getByText('Sin impresora predeterminada')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Imprimir ticket' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Descargar PDF A4' })).toBeInTheDocument();
-    expect(calls('GET', 'trade-in/quotes/41/')).toHaveLength(0);
+    expect(send.mock.calls.filter(([url]: [string]) => url.includes('/print-jobs/'))).toHaveLength(0);
   });
 
   it('un agente desconectado o una cola caída: «Falló — usar Imprimir ticket»', async () => {
@@ -115,9 +115,9 @@ describe('Emitir cotización: el ticket automático', () => {
     let polls = 0;
     route({
       'POST trade-in/quotes/41/issue/': () => reply(200, issuedWith({ status: 'pending', job_id: 9, reason: '', printer_name: 'Caja 1' }, job('pending'))),
-      'GET trade-in/quotes/41/': () => {
+      'GET trade-in/quotes/41/print-jobs/9/': () => {
         polls += 1;
-        return reply(200, { ...quote(ISSUED), latest_print_job: job(polls >= 2 ? 'printed' : 'pending') });
+        return reply(200, job(polls >= 2 ? 'printed' : 'pending'));
       },
     });
     render(<QuoteActions quote={quote()} onChange={jest.fn()} />);
@@ -135,7 +135,7 @@ describe('Emitir cotización: el ticket automático', () => {
     jest.useFakeTimers();
     route({
       'POST trade-in/quotes/41/issue/': () => reply(200, issuedWith({ status: 'pending', job_id: 9, reason: '', printer_name: 'Caja 1' })),
-      'GET trade-in/quotes/41/': () => reply(200, { ...quote(ISSUED), latest_print_job: job('failed') }),
+      'GET trade-in/quotes/41/print-jobs/9/': () => reply(200, job('failed')),
     });
     render(<QuoteActions quote={quote()} onChange={jest.fn()} />);
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Emitir cotización' })); });
@@ -147,12 +147,12 @@ describe('Emitir cotización: el ticket automático', () => {
     jest.useFakeTimers();
     route({
       'POST trade-in/quotes/41/issue/': () => reply(200, issuedWith({ status: 'pending', job_id: 9, reason: '', printer_name: 'Caja 1' })),
-      'GET trade-in/quotes/41/': () => reply(200, { ...quote(ISSUED), latest_print_job: job('pending') }),
+      'GET trade-in/quotes/41/print-jobs/9/': () => reply(200, job('pending')),
     });
     render(<QuoteActions quote={quote()} onChange={jest.fn()} />);
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Emitir cotización' })); });
     await act(async () => { await jest.advanceTimersByTimeAsync(60000); });
-    expect(calls('GET', 'trade-in/quotes/41/')).toHaveLength(15);
+    expect(calls('GET', 'trade-in/quotes/41/print-jobs/9/')).toHaveLength(15);
     expect(screen.getByText('En cola')).toBeInTheDocument();
   });
 
@@ -161,7 +161,77 @@ describe('Emitir cotización: el ticket automático', () => {
     render(<QuoteActions quote={quote()} onChange={jest.fn()} />);
     fireEvent.click(screen.getByRole('button', { name: 'Emitir cotización' }));
     expect(await screen.findByText('Impreso')).toBeInTheDocument();
-    expect(calls('GET', 'trade-in/quotes/41/')).toHaveLength(0);
+    expect(send.mock.calls.filter(([url]: [string]) => url.includes('/print-jobs/'))).toHaveLength(0);
+  });
+
+  it('la región que anuncia el ticket existe vacía antes de emitir y se llena después', async () => {
+    route({ 'POST trade-in/quotes/41/issue/': () => reply(200, issuedWith({ status: 'failed', job_id: null, reason: 'agent_offline', printer_name: 'Caja 1' })) });
+    render(<QuoteActions quote={quote()} onChange={jest.fn()} />);
+    const region = screen.getByTestId('ticket-status');
+    expect(region).toHaveAttribute('role', 'status');
+    expect(region).toHaveAttribute('aria-live', 'polite');
+    expect(region).toBeEmptyDOMElement();
+    fireEvent.click(screen.getByRole('button', { name: 'Emitir cotización' }));
+    await waitFor(() => expect(region).toHaveTextContent('Falló — usar Imprimir ticket'));
+    expect(screen.getByTestId('ticket-status')).toBe(region);
+  });
+});
+
+describe('El último ticket al abrir la cotización', () => {
+  it('sin trabajos: «Sin impresión registrada»', () => {
+    route({});
+    render(<QuoteActions quote={quote({ ...ISSUED, latest_print_job: null })} onChange={jest.fn()} />);
+    expect(screen.getByTestId('ticket-status')).toHaveTextContent('Sin impresión registrada');
+  });
+
+  it('el último trabajo se muestra tras recargar o desde otro equipo, y si está en cola se sigue', async () => {
+    jest.useFakeTimers();
+    route({ 'GET trade-in/quotes/41/print-jobs/9/': () => reply(200, job('printed')) });
+    render(<QuoteActions quote={quote({ ...ISSUED, latest_print_job: job('pending') })} onChange={jest.fn()} />);
+    expect(screen.getByTestId('ticket-status')).toHaveTextContent('Ticket automático (Caja 1): En cola');
+    await act(async () => { await jest.advanceTimersByTimeAsync(2000); });
+    expect(screen.getByTestId('ticket-status')).toHaveTextContent('Impreso');
+  });
+
+  it('un trabajo ya impreso no se consulta', () => {
+    route({});
+    render(<QuoteActions quote={quote({ ...ISSUED, latest_print_job: job('printed', { auto: false }) })} onChange={jest.fn()} />);
+    expect(screen.getByTestId('ticket-status')).toHaveTextContent('Ticket (Caja 1): Impreso');
+  });
+});
+
+describe('Imprimir con un ticket en cola', () => {
+  it('pide confirmación; cancelar no imprime; confirmar imprime y sigue ESE trabajo', async () => {
+    jest.useFakeTimers();
+    route({
+      'POST trade-in/quotes/41/print/': () => reply(201, { id: 10, status: 'pending', state: 'pending', printer_name: 'Caja 1' }),
+      'GET trade-in/quotes/41/print-jobs/9/': () => reply(200, job('pending')),
+      'GET trade-in/quotes/41/print-jobs/10/': () => reply(200, job('printed', { id: 10, auto: false })),
+    });
+    render(<QuoteActions quote={quote({ ...ISSUED, latest_print_job: job('pending') })} onChange={jest.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Imprimir ticket' }));
+    expect(screen.getByText('Ya hay un ticket en cola. ¿Imprimir otro?')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
+    expect(screen.queryByText('Ya hay un ticket en cola. ¿Imprimir otro?')).not.toBeInTheDocument();
+    expect(calls('POST', 'trade-in/quotes/41/print/')).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Imprimir ticket' }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Imprimir otro' })); });
+    expect(calls('POST', 'trade-in/quotes/41/print/')).toHaveLength(1);
+    expect(screen.getByTestId('ticket-status')).toHaveTextContent('Ticket (Caja 1): En cola');
+    await act(async () => { await jest.advanceTimersByTimeAsync(2000); });
+    expect(screen.getByTestId('ticket-status')).toHaveTextContent('Ticket (Caja 1): Impreso');
+    const polledAfter = calls('GET', 'trade-in/quotes/41/print-jobs/9/').length;
+    await act(async () => { await jest.advanceTimersByTimeAsync(10000); });
+    expect(calls('GET', 'trade-in/quotes/41/print-jobs/9/')).toHaveLength(polledAfter);
+  });
+
+  it('sin trabajo en cola imprime directamente', async () => {
+    route({ 'POST trade-in/quotes/41/print/': () => reply(201, { id: 10, status: 'printed', state: 'printed', printer_name: 'Caja 1' }) });
+    render(<QuoteActions quote={quote({ ...ISSUED, latest_print_job: job('printed') })} onChange={jest.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Imprimir ticket' }));
+    await waitFor(() => expect(calls('POST', 'trade-in/quotes/41/print/')).toHaveLength(1));
+    expect(screen.queryByText('Ya hay un ticket en cola. ¿Imprimir otro?')).not.toBeInTheDocument();
   });
 });
 

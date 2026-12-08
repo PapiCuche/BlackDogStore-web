@@ -869,6 +869,8 @@ urlpatterns = [
     # TRADE-IN VALUATION PRO · Phase 5b — papers and the print queue.
     path('admin/trade-in/quotes/<int:pk>/pdf/', tiq.AdminTradeInQuotePdfView.as_view(),
          name='admin-trade-in-quote-pdf'),
+    path('admin/trade-in/quotes/<int:pk>/print-jobs/<int:job_pk>/', tiq.AdminTradeInQuotePrintJobView.as_view(),
+         name='admin-trade-in-quote-print-job'),
     path('admin/trade-in/quotes/<int:pk>/print/', tiq.AdminTradeInQuotePrintView.as_view(),
          name='admin-trade-in-quote-print'),
     # Phase 5c — public, no session: the token in the paper's QR (docs/adr-trade-in-valuation.md §9).

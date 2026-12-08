@@ -353,3 +353,121 @@ class MigrationGuardTest(DocumentsBase):
         with self.assertRaises(RuntimeError) as caught:
             module.refuse_reverse_with_decision_channels(live, None)
         self.assertIn('0216:', str(caught.exception))
+
+
+class FrozenPaperTest(ColourAndStatusTest):
+    """Review P1 («reimpresión histórica consistente»): the colour is frozen with the revision and the legend when it is
+    issued; renaming the option, moving the colour role or changing the legend in code never alters an old reprint."""
+
+    def test_renaming_the_option_or_moving_the_role_leaves_every_paper_byte_identical(self):
+        from store import device_catalog
+
+        issued = self.coloured()
+        row = TradeInQuote.objects.get(pk=issued['id'])
+        self.assertEqual(row.device_colour, 'Negro Medianoche')
+        before = papers(issued['id'])
+        device_catalog.update_option(self.black, label='Grafito', actor=self.boss)
+        self.assertEqual(before, papers(issued['id']))
+        device_catalog.update_attribute(self.black.attribute, role='other', actor=self.boss)
+        self.assertEqual(before, papers(issued['id']))
+
+    def test_a_revision_takes_the_current_label(self):
+        from store import device_catalog
+
+        issued = self.coloured()
+        device_catalog.update_option(self.black, label='Grafito', actor=self.boss)
+        revised = self.act(issued['id'], 'revise')
+        self.assertEqual(TradeInQuote.objects.get(pk=revised['id']).device_colour, 'Grafito')
+        self.assertEqual(TradeInQuote.objects.get(pk=issued['id']).device_colour, 'Negro Medianoche')
+        if revised['status'] == 'pending_approval':
+            self.act(revised['id'], 'approve', user=self.approver)
+        self.act(revised['id'], 'issue')
+        self.assertIn('eSIM - Grafito', readable('escpos', papers(revised['id'])['escpos']))
+
+    def test_a_legend_changed_in_code_never_alters_an_issued_revision(self):
+        issued = self.issued()
+        self.assertEqual(TradeInQuote.objects.get(pk=issued['id']).legend_text, OWNER_LEGEND)
+        before = papers(issued['id'])
+        with mock.patch.object(legends, 'TRADE_IN_RECEPTION_LEGEND', 'Otra leyenda futura.'):
+            self.assertEqual(before, papers(issued['id']))
+            later = self.issued()
+            self.assertEqual(TradeInQuote.objects.get(pk=later['id']).legend_text, 'Otra leyenda futura.')
+            self.assertIn('Otra leyenda futura.', readable('escpos', papers(later['id'])['escpos']))
+
+    def test_a_row_issued_before_0216_reads_the_current_legend_and_no_colour(self):
+        issued = self.coloured()
+        TradeInQuote.objects.filter(pk=issued['id']).update(legend_text='', device_colour='')
+        text = readable('escpos', papers(issued['id'])['escpos'])
+        self.assertIn(OWNER_LEGEND, text)
+        self.assertNotIn('Negro Medianoche', text)
+
+    def test_the_frozen_colour_and_legend_are_never_rewritten(self):
+        from django.core.exceptions import ValidationError
+
+        issued = self.coloured()
+        row = TradeInQuote.objects.get(pk=issued['id'])
+        for field, value in (('device_colour', 'Rojo'), ('legend_text', 'Otra')):
+            with self.subTest(field=field), self.assertRaises(ValidationError):
+                setattr(row, field, value)
+                row.save(update_fields=[field, 'updated_at'])
+
+
+class AutoPrintSkippedAuditTest(AutoPrintBase):
+    """Review P2-2: a ticket that did not go out on issue leaves a trace with its reason (and nothing personal)."""
+
+    def skipped(self):
+        return list(AdminAuditLog.objects.filter(action='trade_in_quote_auto_print_skipped')
+                    .values_list('metadata', flat=True))
+
+    def test_no_printer_an_offline_agent_or_a_failing_queue_are_audited(self):
+        self.issued()
+        self.assertEqual([m['reason'] for m in self.skipped()], ['no_printer'])
+        printer = self.printer()
+        self.issued()
+        self.assertEqual(sorted(m['reason'] for m in self.skipped()), ['agent_offline', 'no_printer'])
+        self.online_agent()
+        with mock.patch.object(printing, 'enqueue_trade_in_quote_auto', side_effect=RuntimeError('cola caída')):
+            self.issued()
+        rows = self.skipped()
+        self.assertEqual(sorted(m['reason'] for m in rows), ['agent_offline', 'enqueue_error', 'no_printer'])
+        self.assertTrue(all(m['company_id'] == self.company.pk for m in rows))
+        self.assertIn(printer.pk, [m.get('printer_id') for m in rows])
+        text = str(rows)
+        self.assertNotIn('Cliente', text)
+        self.assertNotIn('cola caída', text)
+
+    def test_a_ticket_that_went_out_is_not_a_skip(self):
+        self.printer()
+        self.online_agent()
+        self.issued()
+        self.assertEqual(self.skipped(), [])
+
+
+class PrintJobReadTest(AutoPrintBase):
+    """Review P2-3: the panel follows ONE job by its id, whatever other job of the revision is newer."""
+
+    def test_a_job_of_the_revision_is_read_by_its_id(self):
+        self.printer()
+        self.online_agent()
+        issued = self.issued()
+        auto_id = issued['print']['job_id']
+        manual = self.api(self.reader).post(f'{URL}quotes/{issued["id"]}/print/', {}, format='json',
+                                            HTTP_IDEMPOTENCY_KEY='tiq-follow-1').json()
+        self.assertEqual(manual['state'], 'pending')
+        PrintJob.objects.filter(pk=auto_id).update(status='printed', printed_at=timezone.now())
+        res = self.api(self.reader).get(f'{URL}quotes/{issued["id"]}/print-jobs/{auto_id}/')
+        self.assertEqual(res.status_code, 200, res.content)
+        self.assertEqual((res.json()['id'], res.json()['state'], res.json()['auto']), (auto_id, 'printed', True))
+        latest = self.api(self.reader).get(f'{URL}quotes/{issued["id"]}/').json()['latest_print_job']
+        self.assertEqual((latest['id'], latest['state']), (manual['id'], 'pending'))
+
+    def test_another_quote_branch_or_company_does_not_reach_the_job(self):
+        self.printer()
+        self.online_agent()
+        issued, other = self.issued(), self.issued()
+        job_id = issued['print']['job_id']
+        for user, quote_id in ((self.reader, other['id']), (self.stranger, issued['id'])):
+            with self.subTest(user=user.username, quote=quote_id):
+                self.assertEqual(self.api(user).get(f'{URL}quotes/{quote_id}/print-jobs/{job_id}/').status_code, 404)
+        nobody = fx.member(self.company, 'tia_sin_ver', ['sales.orders.view'])
+        self.assertEqual(self.api(nobody).get(f'{URL}quotes/{issued["id"]}/print-jobs/{job_id}/').status_code, 403)

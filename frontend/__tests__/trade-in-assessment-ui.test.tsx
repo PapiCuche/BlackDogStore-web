@@ -770,7 +770,9 @@ describe('Cotizaciones de recepción', () => {
     expect(await screen.findByText('Este local no tiene una impresora de tickets disponible.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Imprimir ticket' }));
     expect(await screen.findByText('Ticket enviado a Caja 1.')).toBeInTheDocument();
+    // TRADE-IN-TICKET-01: that ticket is still in the queue, so another one is confirmed first.
     fireEvent.click(screen.getByRole('button', { name: 'Imprimir ticket' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Imprimir otro' }));
     await waitFor(() => expect(calls('POST', 'trade-in/quotes/41/print/')).toHaveLength(3));
     const keys = calls('POST', 'trade-in/quotes/41/print/').map(([, init]) => (init?.headers as Record<string, string>)['Idempotency-Key']);
     expect(keys[0]).toBeTruthy();

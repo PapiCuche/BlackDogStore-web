@@ -7091,11 +7091,11 @@ class TradeInQuote(models.Model):
         'computed_value', 'offered_value', 'adjustment_reason',
         'max_reception_value', 'target_price', 'difference', 'refurbishment_cost', 'resale_value', 'target_margin',
         'currency', 'conditions', 'public_uid', 'revision_reason', 'created_by', 'created_by_id',
-        'customer_asking_price',
+        'customer_asking_price', 'device_colour',
     })
 
     APPROVAL_FIELDS = frozenset({'approval_kind', 'approved_by', 'approved_by_id', 'approved_at', 'approval_note'})
-    ISSUE_FIELDS = frozenset({'issued_by', 'issued_by_id', 'issued_at', 'valid_until'})
+    ISSUE_FIELDS = frozenset({'issued_by', 'issued_by_id', 'issued_at', 'valid_until', 'legend_text'})
 
     APPROVAL_APPROVER = 'approver'
     APPROVAL_SELF = 'self'
@@ -7152,6 +7152,9 @@ class TradeInQuote(models.Model):
     target_margin = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
     #: The company's conditions as they were when this revision was written.
     conditions = models.TextField(max_length=2000, blank=True, default='')
+    #: TRADE-IN-TICKET-01 (0216): the label of the colour chosen in «Configuración» when this revision was written,
+    #: frozen so a renamed option or a moved colour role never changes its reprint. '' = none (or written before 0216).
+    device_colour = models.CharField(max_length=60, blank=True, default='', db_default='')
     #: One per revision; the public token is this plus a MAC (phase 5c), never stored.
     public_uid = models.CharField(max_length=32, unique=True)
     # --- lifecycle -------------------------------------------------------------------------------------------
@@ -7165,6 +7168,9 @@ class TradeInQuote(models.Model):
     issued_at = models.DateTimeField(null=True, blank=True)
     #: An absolute instant: issued_at + the company's validity hours (96 by default). The zone only displays it.
     valid_until = models.DateTimeField(null=True, blank=True)
+    #: TRADE-IN-TICKET-01 (0216): the legend printed on this revision, frozen when it is issued (with the instants), so
+    #: a later legend never changes an old reprint. '' = issued before 0216: the paper reads the code's current legend.
+    legend_text = models.TextField(blank=True, default='', db_default='')
     decided_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
     decided_at = models.DateTimeField(null=True, blank=True)

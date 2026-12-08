@@ -588,7 +588,12 @@ export function newPrintKey(): string {
   return `cre-${random}`.slice(0, 64);
 }
 
-export function printTradeInQuote(id: number, key: string): Promise<{ id: number; status: string; printer_name: string }> {
+/** TRADE-IN-TICKET-01 — ONE ticket of this revision, by its id (the panel follows the job it asked for). */
+export function fetchTradeInQuotePrintJob(id: number, jobId: number): Promise<QuotePrintJob> {
+  return json(`${BASE}quotes/${id}/print-jobs/${jobId}/`, undefined, "No se pudo consultar el ticket.");
+}
+
+export function printTradeInQuote(id: number, key: string): Promise<{ id: number; status: string; state?: PrintState; printer_name: string }> {
   return json(`${BASE}quotes/${id}/print/`, {
     method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": key }, body: "{}",
   }, "No se pudo enviar a la impresora.");
