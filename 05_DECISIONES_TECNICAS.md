@@ -1,5 +1,23 @@
 # Decisiones técnicas
 
+## DEC-TRADEIN-TICKET-INTAKE — Ticket de parte de pago, lista pegada e inspección de seminuevos (2026-12-08) — #532 y #533 fusionados, #534 en revisión, sin desplegar
+
+- **Leyenda y color se congelan al emitir** (`legend_text`, `device_colour`, migración 0216): una reimpresión histórica
+  es idéntica aunque cambien la opción de color o la leyenda del código. Las revisiones emitidas antes de 0216
+  imprimen la leyenda vigente y sin color.
+- **Impresión automática al emitir**: sólo si la sede tiene impresora de tickets con «imprimir sola» y su agente está
+  conectado. Un trabajo por revisión (clave `auto:tradein:<revisión>`), nunca duplica, y una falla de impresión nunca
+  deshace la emisión: la respuesta lo dice y queda auditado.
+- **Aceptación ≠ recepción.** El canal de aceptación (`decision_channel`) es obligatorio al aceptar, pero aceptar no
+  recibe el equipo. La recepción, el crédito, el pago y el stock siguen bloqueados por D1–D12 y C-1 a C-10.
+- **Un costo leído del texto nunca es autoritativo** hasta que una persona lo confirma.
+- **Sin registro parcial**: la confirmación de la recepción sigue siendo de todo o nada. Las filas que no entran pueden
+  quedar en espera para otra recepción, sin detener esta.
+- **Seminuevos «x N»**: una línea con cantidad N da N equipos, cada uno con sus lecturas (serie, IMEI, batería,
+  estado, partes) en blanco; nada se copia entre ellos.
+- **Inspección por partes (#534, en revisión)**: campos sólo para el personal, no bloquean la publicación y nada se
+  publica solo.
+
 ## DEC-MEDIA-OPT-01 — Imágenes livianas y limpieza de fotos de seminuevos vendidos (2026-12-08) — fusionado #528–#530, sin desplegar
 
 Pedido del propietario (2026-12-08). Detalle y decisiones D-MED-1 a D-MED-8 en `docs/adr-media-retention.md`.

@@ -3,6 +3,18 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-08 — Ticket de parte de pago y revisión de la lista pegada fusionados (#532, #533; sin desplegar)
+
+- #532 TRADE-IN-TICKET-01 (0216): leyenda literal del propietario, color y «VIGENTE hasta» en el ticket, color y
+  leyenda congelados al emitir, impresión automática al emitir sin duplicados, estado de la impresión y canal de
+  aceptación obligatorio.
+- #533 INV-TEXT-REVIEW-01 (sin migración): estados de revisión por fila, filtro de pendientes, costo del texto por
+  confirmar, equipo vendido hacia la devolución, datos comunes del grupo y vista previa del Kardex.
+- #534 USED-INTAKE-01 (0217, inspección por partes de cada seminuevo al recibir): en revisión.
+- E2E: filtro compartido de los `fetch` que una navegación cancela en WebKit, ahora también para el GET al API del
+  mismo origen (STAB-DOCS-R23; sólo pruebas).
+- R22 `0526f041` ensayada (`fails=0`), esperando su GO. Producción sigue en R21 `28921a70`.
+
 ## 2026-12-08 — MEDIA-OPT-01 fusionado (#528, #529, #530; sin desplegar)
 
 - HEIC en imágenes públicas, PNG→WebP sin pérdida en galerías y huecos web, calidad y lado mayor por empresa (0214).

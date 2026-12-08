@@ -3,6 +3,41 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-08 — Fusionado después de R22: ticket de parte de pago, revisión de la lista pegada e inspección de seminuevos (sin desplegar)
+
+- **Producción:** sigue R21 `28921a70` (esquema `0213_trade_in_evidence_hold`). **Nada de lo que sigue está desplegado.**
+- **R22 candidata `0526f041`** (MEDIA-OPT-01, #528–#531, migraciones 0214–0215): kit fijado, compilado y ensayado en
+  copias aisladas (`R22_REHEARSAL_DONE fails=0`), preflights de despliegue y de vuelta atrás `OK`. Espera «GO despliegue
+  0526f04 prod-02». La limpieza de fotos de seminuevos vendidos no está activada ni programada.
+- **#532 TRADE-IN-TICKET-01** (merge `14cf9d29`, migración `0216_trade_in_ticket`):
+  - Leyenda literal del propietario en A4, 80 mm y ESC/POS; el ticket lleva el color del equipo y «Estado: VIGENTE
+    hasta dd/mm/aaaa hh:mm».
+  - `decision_channel`, `device_colour` y `legend_text`: color y leyenda congelados al emitir (reimpresión histórica
+    idéntica); el canal de aceptación es obligatorio al aceptar.
+  - Impresión automática al emitir con clave por revisión (nunca duplica) y estado de la impresión en el panel.
+- **#533 INV-TEXT-REVIEW-01** (merge `d26f724c`, sin migración):
+  - Estado de revisión por fila (Conflicto, Incompleto, Por confirmar, Reconocido, Listo para registrar) y filtro
+    «Sólo pendientes».
+  - Un costo leído del texto queda «Por confirmar» hasta que alguien lo confirme.
+  - Un IMEI o serie de un equipo vendido dirige a la devolución; datos comunes del grupo; vista previa del Kardex.
+- **#534 USED-INTAKE-01** (migración `0217_used_unit_inspection`): **en revisión**, sin fusionar. Inspección
+  estructurada por equipo seminuevo al recibir: pantalla, Face ID / Touch ID, cámaras y reparaciones, más estado
+  funcional, defectos, accesorios y garantía.
+- **E2E (STAB-DOCS-R23):** el filtro de errores de página de WebKit deja fuera también el GET al API del mismo origen
+  que una navegación cancela («… due to access control checks.»). Hizo fallar dos veces «Playwright · parte de pago»
+  (prueba G) en PR ajenos. Es un cambio sólo de pruebas, compartido por `trade-in`, `used-devices-flow` y
+  `catalog-visual` (`frontend/e2e/webkit-cancelled-fetch.ts`, con su prueba unitaria).
+- **Deuda y pendientes:**
+  - La marca no existe en el catálogo (no hay chip de marca).
+  - ESC/POS sin comprobar en una impresora real.
+  - Oferta por encima del máximo, bono comercial y límites por rol: esperan O-3, O-4 y C-6 del propietario.
+  - El estado «en camino» de una orden de compra al proveedor no está modelado.
+  - Llevar las respuestas de parte de pago a la inspección del equipo.
+  - Carga y exportación masivas de los campos de inspección.
+  - D-MED-9 y la pantalla de retención de fotos de un equipo (`UnitEvidenceHold`).
+- **Siguiente:** R23 candidata = `master` tras #534 y este PR; necesita su propio kit, ensayo y GO. Si R22 no se
+  despliega antes, R23 lleva 0214–0217.
+
 ## 2026-12-08 — MEDIA-OPT-01: optimización de imágenes y limpieza de fotos de seminuevos vendidos (fusionado en `master`, sin desplegar)
 
 - **Auditoría** (ADR `docs/adr-media-retention.md` §1). Ya existían y siguen siendo la base:
