@@ -31,7 +31,7 @@ import {
 import { prepareUnitPhoto } from "@/app/lib/unit-photo-prepare";
 import { internalButtonClass, internalInputClass } from "./internal-ui";
 
-const ACCEPT = "image/png,image/jpeg,image/webp";
+const ACCEPT = "image/png,image/jpeg,image/webp,image/heic,image/heif";
 const SMALL = "rounded-md border px-2 py-1 text-xs font-semibold disabled:opacity-40";
 
 const message = (error: unknown, fallback: string) => (error instanceof Error ? error.message : fallback);

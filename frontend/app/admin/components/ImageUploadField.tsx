@@ -30,7 +30,8 @@ type Props = {
    * Sin la sombra de la tienda. Para imágenes que no se muestran en la
    * portada sino en un documento —el logotipo de los comprobantes—, donde se
    * dibujan tal cual: la vista previa no debe enseñar un adorno que el papel
-   * no va a tener.
+   * no va a tener. Tampoco se pide WebP (MEDIA-OPT-01): el logotipo viaja en
+   * correos y papel; todo lo demás de este campo sólo lo muestra la web.
    */
   plain?: boolean;
 };
@@ -61,7 +62,7 @@ export function ImageUploadField({
     setUploading(true);
     setFailure(null);
     try {
-      const image = await uploadStorefrontImage(file, companyId);
+      const image = await uploadStorefrontImage(file, companyId, { webOnly: !plain });
       onChange(name, image.url);
     } catch (err) {
       setFailure(err instanceof Error ? err.message : "No se pudo subir la imagen.");

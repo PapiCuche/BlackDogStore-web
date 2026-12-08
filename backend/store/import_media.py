@@ -44,7 +44,7 @@ SEPARATOR = '|'
 
 #: Por extensión sólo se decide qué entra al lote; que sea una imagen lo dice
 #: el decodificador.
-IMAGE_EXTENSIONS = ('.png', '.jpg', '.jpeg', '.webp')
+IMAGE_EXTENSIONS = ('.png', '.jpg', '.jpeg', '.webp', '.heic', '.heif')
 
 #: Lo que los sistemas de archivos dejan dentro de un ZIP sin que nadie lo pida.
 _JUNK_NAMES = {'.ds_store', 'thumbs.db', 'desktop.ini'}
@@ -403,6 +403,8 @@ class Stager:
             return {'sha256': digest, 'address': self.staged[digest].url}
         try:
             image = storefront_media.store(
+                # MEDIA-OPT-01: no `prefer_webp` here. Lossless WebP costs ~1 s per large picture and a load carries
+                # up to 200 of them in ONE request; the galleries' single uploads take it.
                 company=self.company, actor=self.actor, raw=raw, audit=False,
             )
         except storefront_media.StorefrontImageError as exc:

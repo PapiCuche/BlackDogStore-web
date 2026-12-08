@@ -100,7 +100,7 @@ describe('vista previa antes de subir', () => {
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:vista-2');
   });
 
-  it('lo que no es PNG, JPEG o WebP no llega a la lista', () => {
+  it('lo que no es PNG, JPEG, WebP ni HEIC no llega a la lista', () => {
     render(<ProductGallery productId={13} productName="Variante A" images={[]} onChange={jest.fn()} stageBeforeUpload />);
 
     choose([file('manual.pdf', 'application/pdf'), file('foto.gif', 'image/gif')]);
@@ -108,7 +108,7 @@ describe('vista previa antes de subir', () => {
     expect(URL.createObjectURL).not.toHaveBeenCalled();
     expect(screen.queryByRole('list', { name: 'Imágenes por subir' })).not.toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent('manual.pdf');
-    expect(screen.getByRole('alert')).toHaveTextContent('PNG, JPEG o WebP');
+    expect(screen.getByRole('alert')).toHaveTextContent('PNG, JPEG, WebP ni HEIC');
   });
 
   it('el error del servidor se ve en su archivo, y los demás se suben igual', async () => {

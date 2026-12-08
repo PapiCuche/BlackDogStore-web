@@ -522,8 +522,8 @@ export function HistoryTable({ jobs, companyId }: { jobs: ImportJob[]; companyId
 // BULK-MEDIA — las imágenes que acompañan a una carga masiva de productos
 // ---------------------------------------------------------------------------
 
-const IMPORT_IMAGE_ACCEPT = "image/png,image/jpeg,image/webp";
-const IMAGE_NAME = /\.(png|jpe?g|webp)$/i;
+const IMPORT_IMAGE_ACCEPT = "image/png,image/jpeg,image/webp,image/heic,image/heif";
+const IMAGE_NAME = /\.(png|jpe?g|webp|heic|heif)$/i;
 
 function megabytes(bytes: number) {
   return bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
@@ -691,7 +691,7 @@ export function ImportImagesField({
     }
     const notes = [
       replaced.length ? `Se reemplazó: ${replaced.join(", ")}.` : "",
-      skipped.length ? `No son imágenes PNG, JPEG o WebP y no se adjuntan: ${skipped.join(", ")}.` : "",
+      skipped.length ? `No son imágenes PNG, JPEG, WebP o HEIC y no se adjuntan: ${skipped.join(", ")}.` : "",
     ].filter(Boolean);
     setNotice(notes.length ? notes.join(" ") : null);
     onChange(next, zip);

@@ -61,7 +61,7 @@ describe('subir desde el teléfono', () => {
     manager();
     const camera = screen.getByLabelText('Tomar foto');
     expect(camera).toHaveAttribute('capture', 'environment');
-    expect(camera).toHaveAttribute('accept', 'image/png,image/jpeg,image/webp');
+    expect(camera).toHaveAttribute('accept', 'image/png,image/jpeg,image/webp,image/heic,image/heif');
     const gallery = screen.getByLabelText('Nueva foto');
     expect(gallery).toHaveAttribute('multiple');
     expect(gallery.getAttribute('accept')).not.toMatch(/svg|\*/);

@@ -108,10 +108,11 @@ class ProductGalleryTest(ProductMediaBase):
         self.product.refresh_from_db()
         self.assertEqual(self.product.image_url, body['url'])
 
-        # La imagen se sirve al público, recodificada aquí.
+        # La imagen se sirve al público, recodificada aquí: el recorte PNG de una galería, como WebP sin pérdida
+        # (MEDIA-OPT-01, D-MED-2).
         served = APIClient().get(body['url'] + '/')
         self.assertEqual(served.status_code, 200)
-        self.assertEqual(served['Content-Type'], 'image/png')
+        self.assertEqual(served['Content-Type'], 'image/webp')
 
     def test_a_second_image_joins_the_gallery_without_taking_the_primary(self):
         first = self._add(self.manager).json()
@@ -260,7 +261,7 @@ class ProductImageValidationTest(ProductMediaBase):
         res = self._add(self.manager, name='../../etc/passwd.png')
         self.assertEqual(res.status_code, 201)
         stored = StorefrontImage.objects.get()
-        self.assertRegex(stored.storage_key, rf'^companies/{self.company.pk}/storefront/[0-9a-f]{{32}}\.png$')
+        self.assertRegex(stored.storage_key, rf'^companies/{self.company.pk}/storefront/[0-9a-f]{{32}}\.webp$')
 
     def test_the_alternative_text_has_a_length_limit(self):
         first = self._add(self.manager).json()

@@ -341,7 +341,7 @@ def add_photo(*, unit, actor, uploaded, alt_text='', view=None, defect_note='', 
     if UnitPhoto.objects.filter(unit_id=unit.pk).count() >= max_per_unit():
         raise _too_many()          # checked again under the lock
     raw = storefront_media.read_upload(uploaded)
-    stored = storefront_media.store(company=unit.company, actor=actor, raw=raw, request=request,
+    stored = storefront_media.store(company=unit.company, actor=actor, raw=raw, request=request, prefer_webp=True,
                                     provenance=dict(OWN_PHOTO))
     try:
         with transaction.atomic():
@@ -453,7 +453,7 @@ def replace_photo(*, unit, photo_id, actor, uploaded, request=None) -> UnitPhoto
     if not UnitPhoto.objects.filter(unit_id=unit.pk, company_id=unit.company_id, pk=number).exists():
         raise UnitPhotoGone()
     raw = storefront_media.read_upload(uploaded)
-    stored = storefront_media.store(company=unit.company, actor=actor, raw=raw, request=request,
+    stored = storefront_media.store(company=unit.company, actor=actor, raw=raw, request=request, prefer_webp=True,
                                     provenance=dict(OWN_PHOTO))
     try:
         with transaction.atomic():
