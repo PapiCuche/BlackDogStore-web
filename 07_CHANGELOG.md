@@ -3,11 +3,11 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
-## 2026-12-07 — Candidata R21 `28921a70` (sin desplegar)
+## 2026-12-07 — Release R21 `28921a70` desplegada en prod-02 (19:55 Lima, migración 0213)
 
 - Fusionados #525 (`ops_status`: resúmenes diarios de producción rechazados con comprobantes sin resumen aceptado y
   enviados con ticket sin veredicto tras 25 h) y #524 (retención de evidencia y conservación de fotos de parte de pago).
-- Kit R21 fijado, imágenes `rc-28921a7` compiladas y ensayadas en copias aisladas; espera «GO despliegue 28921a7 prod-02».
+- Kit R21 ensayado en copias aisladas; desplegada con «GO despliegue 28921a7 prod-02»: despliegue y R21POST `fails=0`.
 - Operaciones con GO en producción: copia de F001-60 enviada por SMTP (recepción sin confirmar); series BC01 y BD01.
 
 ## 2026-12-07 — Conservación de fotos de parte de pago (fusionado en R21, sin desplegar)

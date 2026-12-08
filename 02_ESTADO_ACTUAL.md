@@ -3,7 +3,21 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
-## 2026-12-07 noche — Candidata R21 `28921a70` preparada (SIN DESPLEGAR); falta «GO despliegue 28921a7 prod-02»
+## 2026-12-07 — R21 `28921a70` EN PRODUCCIÓN (prod-02) desde 19:55 Lima; esquema `0213_trade_in_evidence_hold`
+
+- **GO:** «GO despliegue 28921a7 prod-02» (2026-12-07). Lanzado en la ventana de las 19:54; migración 0213 en 12,8 s;
+  cambio 19:55:25; sana 19:55:41. Respaldo previo `backups/db-20261207-195456.sql.gz`. Caddy sin tocar (plan `keep`).
+- **Verificación:** despliegue `fails=0` y R21POST `R21POST_DONE fails=0`. `fiscal_preflight --target production` = GO;
+  0 envíos inciertos; resúmenes 0 rechazados / 0 atascados; numeración sin mover (F001→62, B001→194, BC01/BD01/FC01/FD01→1);
+  ningún documento nuevo; reimpresión de 3 comprobantes, 15 notas y 20 recibos correcta (transacción deshecha);
+  hashes de XML y CDR de los comprobantes de producción íntegros; Kardex sin hallazgos; rutas como se esperaba.
+- **Permisos:** `sales.tradein.evidence_hold` y `sales.fiscal.annul` sin ningún rol (sólo el MASTER). No se concedió nada.
+- **Programadores:** crontab idéntico (un bloque de resumen diario y uno de copias; sin purga). La pasada de copias de
+  19:58 corrió sobre R21 con `rc=0`. No se instaló ningún programador nuevo.
+- **Vuelta atrás:** de código a `release-8d57a5a` (`backups/release-r21/rollback_r21_driver.sh`, «GO vuelta atrás R21 a
+  8d57a5a prod-02»); el esquema se queda en 0213 (R20 funciona sobre él).
+
+### Preparación de R21 (2026-12-07 tarde)
 
 - **Contenido:** master `28921a70b58209838818467629d884acee098f03` = R20 + documentación + #525 (avisos de resúmenes
   diarios rechazados o sin veredicto en `ops_status`) + #524 (retención de evidencia y conservación de fotos de parte de

@@ -1,6 +1,10 @@
 # NEXT ACTION — 2026-12-07
 
-## SIGUIENTE: desplegar R21 `28921a70` con «GO despliegue 28921a7 prod-02»
+## PRODUCCIÓN (prod-02) — R21 `28921a70` desde 2026-12-07 19:55 (Lima); esquema `0213_trade_in_evidence_hold`; sana
+- Despliegue y R21POST `fails=0`. Vuelta atrás de código: `backups/release-r21/rollback_r21_driver.sh` hacia
+  `release-8d57a5a`, con «GO vuelta atrás R21 a 8d57a5a prod-02» (se niega con retenciones activas salvo su GO propio).
+
+## (hecho) Desplegar R21 `28921a70` con «GO despliegue 28921a7 prod-02»
 - Kit listo en `backups/release-r21` (prod-02): fijado, imágenes `rc-28921a7` compiladas, ensayo en copias aisladas
   `fails=0`, preflights de despliegue y de vuelta atrás. Procedimiento: `backups/release-r21/RUNBOOK-r21-prod02.md`
   §6 (lanzador desacoplado, ventana :54–:58 o :09–:13 Lima; nunca 23:20–23:50). Después, `r21post_driver.sh`.
