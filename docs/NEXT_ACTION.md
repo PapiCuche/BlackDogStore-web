@@ -1,7 +1,8 @@
 # NEXT ACTION — 2026-12-08
 
-## MEDIA-OPT-01 — imágenes y fotos de seminuevos vendidos (en PR, sin desplegar)
-- Fusionar en orden: #528 (A, 0214) → #529 (C+D, 0215; su base cambia a `master`) → #530 (E). Docs en su PR propio.
+## MEDIA-OPT-01 — imágenes y fotos de seminuevos vendidos (fusionado en `master`, sin desplegar)
+- Fusionados el 2026-12-08: #528 (A, 0214, `1246ca04`), #529 (C+D, 0215, `33cb70ef`), #530 (E, `e91cda9b`). CI verde
+  en los tres; revisión independiente con sus hallazgos corregidos (ADR §9).
 - Después, una release con su ensayo, su GO de despliegue y, ya en producción, la simulación
   (`retain_used_unit_photos`, sin `--apply`).
 - Del propietario, en el panel, antes de activar:

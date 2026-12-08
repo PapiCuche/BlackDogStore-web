@@ -1,6 +1,6 @@
 # Decisiones técnicas
 
-## DEC-MEDIA-OPT-01 — Imágenes livianas y limpieza de fotos de seminuevos vendidos (2026-12-08) — en PR #528–#530
+## DEC-MEDIA-OPT-01 — Imágenes livianas y limpieza de fotos de seminuevos vendidos (2026-12-08) — fusionado #528–#530, sin desplegar
 
 Pedido del propietario (2026-12-08). Detalle y decisiones D-MED-1 a D-MED-8 en `docs/adr-media-retention.md`.
 - Un solo archivo por imagen: las variantes las sirve el optimizador de Next; no se guardan miniaturas ni copias.

@@ -3,7 +3,7 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
-## 2026-12-08 — MEDIA-OPT-01 en PR (#528, #529, #530; sin desplegar)
+## 2026-12-08 — MEDIA-OPT-01 fusionado (#528, #529, #530; sin desplegar)
 
 - HEIC en imágenes públicas, PNG→WebP sin pérdida en galerías y huecos web, calidad y lado mayor por empresa (0214).
 - Fotos comerciales de seminuevos vendidos: compactar tras la venta y eliminar a N meses con la garantía vencida;

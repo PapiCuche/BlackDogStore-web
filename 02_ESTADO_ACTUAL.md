@@ -3,7 +3,7 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
-## 2026-12-08 — MEDIA-OPT-01: optimización de imágenes y limpieza de fotos de seminuevos vendidos (en PR, sin desplegar)
+## 2026-12-08 — MEDIA-OPT-01: optimización de imágenes y limpieza de fotos de seminuevos vendidos (fusionado en `master`, sin desplegar)
 
 - **Auditoría** (ADR `docs/adr-media-retention.md` §1). Ya existían y siguen siendo la base:
   - **IMPLEMENTADO**: la tubería pública `storefront_media` (recodifica desde los píxeles, corrige la orientación, quita
@@ -17,7 +17,7 @@ documentación real, sin reemplazar su historial.
     carga masiva siguen en PNG.
   - Calidad (70–95) y lado mayor (1200–2400 px) por empresa.
   - Medido en producción, sólo lectura: −37 % en los 11 PNG del piloto, píxeles visibles idénticos.
-- **#529 (C+D, migración 0215, apilado sobre #528)**:
+- **#529 (C+D, migración 0215)**:
   - Tras la venta concluida, las fotos comerciales del equipo se compactan a 1600 px.
   - A los N meses de calendario desde la entrega (y con la garantía vencida) se eliminan; la principal queda como
     miniatura de 480 px.
@@ -26,9 +26,10 @@ documentación real, sin reemplazar su historial.
   - Retención por equipo con concesión explícita `inventory.units.evidence_hold`.
   - Registro de cada acción y comando `retain_used_unit_photos` (simulación por omisión; ocupado = 75).
   - Todo apagado o vacío por defecto.
-- **#530 (E, apilado sobre #529)**: Administración › Almacenamiento (`company.manage`, sólo lectura, con simulación) y
+- **#530 (E)**: Administración › Almacenamiento (`company.manage`, sólo lectura, con simulación) y
   los ajustes en Configuración.
-- **Producción:** nada desplegado ni programado. El piloto tiene `used_warranty_days` vacío: hasta que se escriba, nada
+- **Estado:** #528, #529 y #530 fusionados el 2026-12-08 (master `e91cda9b`), con CI verde.
+- **Producción:** sigue R21 `28921a70` (esquema 0213); nada desplegado ni programado. El piloto tiene `used_warranty_days` vacío: hasta que se escriba, nada
   sería elegible para eliminar (D-MED-7).
 
 ## 2026-12-07 23:30 — Primera pasada automática del resumen diario: correcta
