@@ -184,16 +184,15 @@ def process(raw: bytes, *, prefer_webp: bool = False, quality: int | None = None
         pass
 
     # JPEG no tiene canal alfa; en PNG y WebP se conserva si de verdad se usa. Un HEIC con transparencia (raro) va a
-    # WebP sin pérdida en vez de perderla.
+    # PNG en vez de perderla.
     has_alpha = False
     if (out_format != 'JPEG' or source_format in ('HEIF', 'HEIC')) and _carries_transparency(image):
         image = image.convert('RGBA')
         has_alpha = image.getchannel('A').getextrema()[0] < 255
     if has_alpha and out_format == 'JPEG':
-        out_format, mime_type, extension = _WEBP
-        lossless_only = True
-    else:
-        lossless_only = False
+        # A HEIC with transparency: PNG keeps it everywhere (the document logo never becomes WebP — review of #528);
+        # the PNG branch below turns it into lossless WebP only when the caller asks for it.
+        out_format, mime_type, extension = _FORMATS['PNG']
     mode = 'RGBA' if has_alpha else 'RGB'
     if image.mode != mode:
         image = image.convert(mode)
@@ -210,9 +209,7 @@ def process(raw: bytes, *, prefer_webp: bool = False, quality: int | None = None
     clean = Image.frombytes(mode, image.size, image.tobytes())
 
     buffer = io.BytesIO()
-    if lossless_only:
-        buffer.write(_lossless_webp(clean))
-    elif out_format == 'PNG':
+    if out_format == 'PNG':
         clean.save(buffer, 'PNG', optimize=True)
         if prefer_webp:
             webp = _lossless_webp(clean)
