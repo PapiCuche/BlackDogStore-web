@@ -12865,6 +12865,23 @@ class StockUnit(models.Model):
         FULL = 'full', 'Sin fallas declaradas'
         WITH_FAULTS = 'with_faults', 'Con fallas declaradas'
 
+    # USED-INTAKE-01 — the result of checking ONE part of a used device (screen, Face ID / Touch ID, cameras). The
+    # trade-in assessment's closed vocabulary of a technical check (`TradeInFactor.CHECK_OUTCOMES`), same codes and
+    # words, so a device read at the counter and one read at reception say the same thing. '' = «por inspeccionar».
+    class InspectionCheck(models.TextChoices):
+        WORKS = 'works', 'Funciona'
+        DETAIL = 'detail', 'Con detalle'
+        NOT_WORKING = 'not_working', 'No funciona'
+        REPLACED = 'replaced', 'Reemplazado'
+        NOT_VERIFIED = 'not_verified', 'Sin verificar'
+        NOT_APPLICABLE = 'not_applicable', 'No aplica'
+
+    # USED-INTAKE-01 — what is known of the device's repair history. '' = «por inspeccionar».
+    class RepairHistory(models.TextChoices):
+        NONE = 'none', 'Sin reparaciones'
+        REPAIRED = 'repaired', 'Con reparaciones'
+        NOT_VERIFIED = 'not_verified', 'Sin verificar'
+
     company = models.ForeignKey(Company, on_delete=models.PROTECT, related_name='stock_units')
     branch = models.ForeignKey('store.Branch', on_delete=models.PROTECT, related_name='stock_units')
     product = models.ForeignKey(Product, on_delete=models.PROTECT, related_name='stock_units')
@@ -12972,6 +12989,25 @@ class StockUnit(models.Model):
     defects = models.CharField(max_length=500, blank=True, default='', db_default='')
     #: Public: what comes in the box (charger, cable, box…).
     accessories = models.CharField(max_length=300, blank=True, default='', db_default='')
+    # --- USED-INTAKE-01 -----------------------------------------------------
+    # The per-device inspection of a used device, part by part. Staff only (never in a public payload), optional on
+    # every door, written through `stock_unit_services` like the four fields above. '' = not stated yet («por
+    # inspeccionar»), never a guess: a reception of «3 unidades» never copies one device's reading onto another.
+    # `db_default`: the previous release keeps inserting units while 0217 migrates. None of them decides the
+    # inspection or the publication: those keep their own doors (`used_unit_services`).
+    screen_state = models.CharField(
+        max_length=16, choices=InspectionCheck.choices, blank=True, default='', db_default='',
+    )
+    #: Face ID or Touch ID, whichever the device has.
+    biometrics_state = models.CharField(
+        max_length=16, choices=InspectionCheck.choices, blank=True, default='', db_default='',
+    )
+    cameras_state = models.CharField(
+        max_length=16, choices=InspectionCheck.choices, blank=True, default='', db_default='',
+    )
+    repairs = models.CharField(max_length=16, choices=RepairHistory.choices, blank=True, default='', db_default='')
+    #: Staff only: which repairs or replaced parts, in the shop's words.
+    repairs_detail = models.CharField(max_length=300, blank=True, default='', db_default='')
 
     received_at = models.DateTimeField(default=timezone.now)
     sold_at = models.DateTimeField(null=True, blank=True)
@@ -13056,6 +13092,26 @@ class StockUnit(models.Model):
             models.CheckConstraint(
                 condition=models.Q(warranty_days__isnull=True) | models.Q(warranty_days__lte=3650),
                 name='stock_unit_warranty_days_range',
+            ),
+            # USED-INTAKE-01 — the closed vocabularies, also against a write that skips the service.
+            models.CheckConstraint(
+                condition=models.Q(screen_state__in=['', 'works', 'detail', 'not_working', 'replaced', 'not_verified',
+                                                     'not_applicable']),
+                name='stock_unit_screen_state_valid',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(biometrics_state__in=['', 'works', 'detail', 'not_working', 'replaced',
+                                                         'not_verified', 'not_applicable']),
+                name='stock_unit_biometrics_state_valid',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(cameras_state__in=['', 'works', 'detail', 'not_working', 'replaced', 'not_verified',
+                                                      'not_applicable']),
+                name='stock_unit_cameras_state_valid',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(repairs__in=['', 'none', 'repaired', 'not_verified']),
+                name='stock_unit_repairs_valid',
             ),
         ]
         indexes = [

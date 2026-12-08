@@ -105,6 +105,12 @@ def unit_payload(unit, *, include_cost: bool = False, include_supplier: bool = F
         'functional_state': unit.functional_state,
         'defects': unit.defects,
         'accessories': unit.accessories,
+        # USED-INTAKE-01 — the inspection part by part; '' is «por inspeccionar». Staff only.
+        'screen_state': unit.screen_state,
+        'biometrics_state': unit.biometrics_state,
+        'cameras_state': unit.cameras_state,
+        'repairs': unit.repairs,
+        'repairs_detail': unit.repairs_detail,
     }
     if not include_cost:
         del payload['cost']
@@ -307,6 +313,9 @@ class StockUnitListView(APIView):
             'conditions': [{'value': v, 'label': label} for v, label in StockUnit.Condition.choices],
             'inspections': [{'value': v, 'label': label} for v, label in StockUnit.Inspection.choices],
             'functional_states': [{'value': v, 'label': label} for v, label in StockUnit.FunctionalState.choices],
+            # USED-INTAKE-01 — the vocabularies of the inspection part by part.
+            'inspection_checks': [{'value': v, 'label': label} for v, label in StockUnit.InspectionCheck.choices],
+            'repair_states': [{'value': v, 'label': label} for v, label in StockUnit.RepairHistory.choices],
             # Whether this caller may approve or reject an inspection (the panel shows the buttons only then).
             'can_inspect': may_inspect(request),
             **meta,
