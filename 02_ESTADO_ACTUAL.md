@@ -3,6 +3,23 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-07 20:24 — Alertas por correo INSTALADAS en prod-02 (R21 sin cambios)
+
+- **GO:** «GO alta alertas por correo prod-02». Instalador `backups/cron-fiscal/alerts_cron.sh install` bajo el candado
+  de producción: un bloque `# BEGIN alert-mail` con `12-59/15` (después del healthcheck y de los avisos de los
+  programadores fiscales), `flock` propio y `timeout`. Copia previa del crontab `backups/crontab-20261207-202458.bak`;
+  las demás líneas, idénticas.
+- `alert_mail.sh` sólo lee las líneas ATENCIÓN nuevas de `backups/healthcheck.log` y las envía por el SMTP de la
+  aplicación al correo de avisos de la empresa (Configuración; hoy el mismo que el de copias fiscales). Empieza desde
+  el final del registro (sin historial) y no repite la misma línea antes de 6 h. El destinatario sale enmascarado en
+  el registro `backups/alert-mail.log`. Una falla del aviso no toca nada más.
+- La línea esperada hasta la primera pasada nocturna del resumen («ninguna pasada… en 25 horas») quedó marcada como
+  ya avisada: si sigue después de 6 h, se envía.
+- **Prueba real autorizada:** un mensaje de prueba enviado por SMTP a la dirección de la empresa (aceptado por el
+  servidor de correo). **Recepción en el buzón sin confirmar.** Evidencia en `backups/cron-fiscal/evidence-alertas-*.txt`.
+- Pasadas programadas comprobadas (20:27, 20:42, 20:57). La vuelta atrás de R21 sigue en `ROLLBACK PREFLIGHT OK`.
+- Baja con «GO baja alertas por correo prod-02» (`alerts_cron.sh remove`); interruptor sin GO `backups/ALERT_MAIL_OFF`.
+
 ## 2026-12-07 — R21 `28921a70` EN PRODUCCIÓN (prod-02) desde 19:55 Lima; esquema `0213_trade_in_evidence_hold`
 
 - **GO:** «GO despliegue 28921a7 prod-02» (2026-12-07). Lanzado en la ventana de las 19:54; migración 0213 en 12,8 s;

@@ -3,6 +3,11 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-07 — Alertas por correo instaladas en prod-02
+
+- Programador `alert-mail` cada 15 minutos con su GO: las líneas ATENCIÓN del healthcheck al correo de avisos de la
+  empresa por el SMTP de la aplicación; sin historial, sin repetir antes de 6 h. Prueba real enviada (recepción sin confirmar).
+
 ## 2026-12-07 — Release R21 `28921a70` desplegada en prod-02 (19:55 Lima, migración 0213)
 
 - Fusionados #525 (`ops_status`: resúmenes diarios de producción rechazados con comprobantes sin resumen aceptado y

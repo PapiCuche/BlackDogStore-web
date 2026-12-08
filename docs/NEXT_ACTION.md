@@ -9,8 +9,8 @@
   `fails=0`, preflights de despliegue y de vuelta atrás. Procedimiento: `backups/release-r21/RUNBOOK-r21-prod02.md`
   §6 (lanzador desacoplado, ventana :54–:58 o :09–:13 Lima; nunca 23:20–23:50). Después, `r21post_driver.sh`.
 - Ninguna autorización anterior vale para R21. Si el SHA o el kit cambian, se vuelve a ensayar y se pide un GO nuevo.
-- **Después de R21, cada uno con su GO:** «GO alta alertas por correo prod-02» (con prueba de entrega al correo de la
-  empresa); «GO alta purga fotos parte de pago prod-02» (antes, simulación en producción).
+- **Alertas por correo INSTALADAS** (2026-12-07 20:24, con su GO); prueba enviada, recepción sin confirmar.
+- **Pendiente con su GO:** «GO alta purga fotos parte de pago prod-02» (antes, simulación en producción).
 - **Pendientes sin GO de producción:** confirmar en el buzón la copia de F001-60 (XML, PDF, CDR; sin duplicados) y
   F001-61 en la consulta de validez de SUNAT, ambos con acceso autorizado al navegador; el propietario decide por
   nombre a quién conceder `sales.fiscal.annul` (candidatos entregados por canal privado).
