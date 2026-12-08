@@ -3,7 +3,7 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
-## 2026-12-08 — Fusionado después de R22: ticket de parte de pago, revisión de la lista pegada e inspección de seminuevos (sin desplegar)
+## 2026-12-08 — Fusionado después de R22: ticket de parte de pago, revisión de la lista pegada e inspección de seminuevos (fusionado en `master`, sin desplegar)
 
 - **Producción:** sigue R21 `28921a70` (esquema `0213_trade_in_evidence_hold`). **Nada de lo que sigue está desplegado.**
 - **R22 candidata `0526f041`** (MEDIA-OPT-01, #528–#531, migraciones 0214–0215): kit fijado, compilado y ensayado en
@@ -20,9 +20,11 @@ documentación real, sin reemplazar su historial.
     «Sólo pendientes».
   - Un costo leído del texto queda «Por confirmar» hasta que alguien lo confirme.
   - Un IMEI o serie de un equipo vendido dirige a la devolución; datos comunes del grupo; vista previa del Kardex.
-- **#534 USED-INTAKE-01** (migración `0217_used_unit_inspection`): **en revisión**, sin fusionar. Inspección
-  estructurada por equipo seminuevo al recibir: pantalla, Face ID / Touch ID, cámaras y reparaciones, más estado
-  funcional, defectos, accesorios y garantía.
+- **#534 USED-INTAKE-01** (merge `fe86c642`, migración `0217_used_unit_inspection`), fusionado, sin desplegar:
+  - Inspección estructurada por equipo seminuevo al recibir: pantalla, Face ID / Touch ID, cámaras y reparaciones,
+    más estado funcional, defectos, accesorios y garantía.
+  - La sección de inspección queda abierta mientras se corrige.
+  - El escaneo empieza en «Por inspeccionar», no en «Sin fallas declaradas».
 - **E2E (STAB-DOCS-R23):** el filtro de errores de página de WebKit deja fuera también el GET al API del mismo origen
   que una navegación cancela («… due to access control checks.»). Hizo fallar dos veces «Playwright · parte de pago»
   (prueba G) en PR ajenos. Es un cambio sólo de pruebas, compartido por `trade-in`, `used-devices-flow` y
@@ -35,7 +37,7 @@ documentación real, sin reemplazar su historial.
   - Llevar las respuestas de parte de pago a la inspección del equipo.
   - Carga y exportación masivas de los campos de inspección.
   - D-MED-9 y la pantalla de retención de fotos de un equipo (`UnitEvidenceHold`).
-- **Siguiente:** R23 candidata = `master` tras #534 y este PR; necesita su propio kit, ensayo y GO. Si R22 no se
+- **Siguiente:** R23 candidata = `master` con #534 y este PR; necesita su propio kit, ensayo y GO. Si R22 no se
   despliega antes, R23 lleva 0214–0217.
 
 ## 2026-12-08 — MEDIA-OPT-01: optimización de imágenes y limpieza de fotos de seminuevos vendidos (fusionado en `master`, sin desplegar)

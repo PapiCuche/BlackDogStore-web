@@ -1,6 +1,6 @@
 # Decisiones técnicas
 
-## DEC-TRADEIN-TICKET-INTAKE — Ticket de parte de pago, lista pegada e inspección de seminuevos (2026-12-08) — #532 y #533 fusionados, #534 en revisión, sin desplegar
+## DEC-TRADEIN-TICKET-INTAKE — Ticket de parte de pago, lista pegada e inspección de seminuevos (2026-12-08) — fusionado #532–#534, sin desplegar
 
 - **Leyenda y color se congelan al emitir** (`legend_text`, `device_colour`, migración 0216): una reimpresión histórica
   es idéntica aunque cambien la opción de color o la leyenda del código. Las revisiones emitidas antes de 0216
@@ -15,7 +15,7 @@
   quedar en espera para otra recepción, sin detener esta.
 - **Seminuevos «x N»**: una línea con cantidad N da N equipos, cada uno con sus lecturas (serie, IMEI, batería,
   estado, partes) en blanco; nada se copia entre ellos.
-- **Inspección por partes (#534, en revisión)**: campos sólo para el personal, no bloquean la publicación y nada se
+- **Inspección por partes (#534)**: campos sólo para el personal, no bloquean la publicación y nada se
   publica solo.
 
 ## DEC-MEDIA-OPT-01 — Imágenes livianas y limpieza de fotos de seminuevos vendidos (2026-12-08) — fusionado #528–#530, sin desplegar

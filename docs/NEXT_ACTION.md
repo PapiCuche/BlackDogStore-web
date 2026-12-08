@@ -3,10 +3,11 @@
 ## R23 — candidata siguiente (nada desplegado; producción sigue en R21 `28921a70`, esquema 0213)
 - **R22 `0526f041`** (MEDIA-OPT-01, #528–#531, 0214–0215): kit ensayado en copias aisladas (`fails=0`) y preflights
   `OK`. Espera «GO despliegue 0526f04 prod-02». La limpieza de fotos de seminuevos vendidos no está activada.
-- **Fusionados después de R22:** #532 TRADE-IN-TICKET-01 (`14cf9d29`, 0216) y #533 INV-TEXT-REVIEW-01 (`d26f724c`,
-  sin migración).
-- **En revisión:** #534 USED-INTAKE-01 (0217, inspección por partes de cada seminuevo al recibir).
-- **R23 candidata** = `master` tras #534 y STAB-DOCS-R23. Necesita su propio kit, ensayo y GO. Si R22 no se despliega
+- **Fusionados después de R22 (sin desplegar):**
+  - #532 TRADE-IN-TICKET-01 (`14cf9d29`, 0216);
+  - #533 INV-TEXT-REVIEW-01 (`d26f724c`, sin migración);
+  - #534 USED-INTAKE-01 (`fe86c642`, 0217, inspección por partes de cada seminuevo al recibir).
+- **R23 candidata** = `master` con #534 y STAB-DOCS-R23. Necesita su propio kit, ensayo y GO. Si R22 no se despliega
   antes, R23 lleva 0214–0217.
 - **Pendiente del propietario:** O-3, O-4 y C-6 (oferta por encima del máximo, bono comercial, límites por rol); D1–D12
   y C-1 a C-10 siguen bloqueando la recepción y el crédito de parte de pago.
