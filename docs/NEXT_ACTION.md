@@ -1,5 +1,24 @@
 # NEXT ACTION — 2026-12-08
 
+## R23 — candidata siguiente (nada desplegado; producción sigue en R21 `28921a70`, esquema 0213)
+- **R22 `0526f041`** (MEDIA-OPT-01, #528–#531, 0214–0215): kit ensayado en copias aisladas (`fails=0`) y preflights
+  `OK`. Espera «GO despliegue 0526f04 prod-02». La limpieza de fotos de seminuevos vendidos no está activada.
+- **Fusionados después de R22 (sin desplegar):**
+  - #532 TRADE-IN-TICKET-01 (`14cf9d29`, 0216);
+  - #533 INV-TEXT-REVIEW-01 (`d26f724c`, sin migración);
+  - #534 USED-INTAKE-01 (`fe86c642`, 0217, inspección por partes de cada seminuevo al recibir).
+- **R23 candidata** = `master` con #534 y STAB-DOCS-R23. Necesita su propio kit, ensayo y GO. Si R22 no se despliega
+  antes, R23 lleva 0214–0217.
+- **Pendiente del propietario:** O-3, O-4 y C-6 (oferta por encima del máximo, bono comercial, límites por rol); D1–D12
+  y C-1 a C-10 siguen bloqueando la recepción y el crédito de parte de pago.
+- **Deuda:**
+  - Marca en el catálogo (sin chip de marca).
+  - ESC/POS en una impresora real.
+  - Estado «en camino» de la orden de compra al proveedor.
+  - Respuestas de parte de pago hacia la inspección del equipo.
+  - Carga y exportación masivas de la inspección.
+  - D-MED-9 y la pantalla `UnitEvidenceHold`.
+
 ## MEDIA-OPT-01 — imágenes y fotos de seminuevos vendidos (fusionado en `master`, sin desplegar)
 - Fusionados el 2026-12-08: #528 (A, 0214, `1246ca04`), #529 (C+D, 0215, `33cb70ef`), #530 (E, `e91cda9b`). CI verde
   en los tres; revisión independiente con sus hallazgos corregidos (ADR §9).
