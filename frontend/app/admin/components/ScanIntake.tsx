@@ -33,6 +33,13 @@ import {
 } from "../lib/scan-intake";
 import { newRhythm, resetRhythm, rhythmChanged, rhythmKey, rhythmMethod, type EntryMethod } from "../lib/unit-entry";
 import { useCosmeticGrades } from "../lib/use-cosmetic-grades";
+import { CHECK_OPTIONS, INSPECTION_PARTS, REPAIR_OPTIONS, REPAIRS_DETAIL_MAX } from "../lib/used-inspection";
+import { InspectionChips } from "./UnitInspectionFields";
+
+type PartKey = "screen_state" | "biometrics_state" | "cameras_state" | "repairs" | "repairs_detail";
+const BLANK_PARTS: Record<PartKey, string> = {
+  screen_state: "", biometrics_state: "", cameras_state: "", repairs: "", repairs_detail: "",
+};
 
 type Tone = "ok" | "warn" | "error" | "info";
 type LogLine = { id: number; tone: Tone; text: string };
@@ -117,6 +124,8 @@ export function ScanIntake({
   const [accessories, setAccessories] = useState("");
   const [salePrice, setSalePrice] = useState("");
   const [warranty, setWarranty] = useState("");
+  // USED-INTAKE-01 — the inspection part by part of THIS device ("" = «por inspeccionar»).
+  const [parts, setParts] = useState<Record<PartKey, string>>(BLANK_PARTS);
   const [orderChoice, setOrderChoice] = useState<number | "stock" | null>(null);
   const [stockReason, setStockReason] = useState("");
   const [serverLines, setServerLines] = useState<PosPendingOrderLine[]>([]);
@@ -486,6 +495,7 @@ export function ScanIntake({
     setAccessories("");
     setSalePrice("");
     setWarranty("");
+    setParts(BLANK_PARTS);
     setOrderChoice(null);
     setStockReason("");
     setServerLines([]);
@@ -594,6 +604,7 @@ export function ScanIntake({
         ...(accessories.trim() ? { accessories: accessories.trim() } : {}),
         ...(salePrice.trim() ? { sale_price: salePrice.trim() } : {}),
         ...(warranty.trim() ? { warranty_days: warranty.trim() } : {}),
+        ...Object.fromEntries(Object.entries(parts).filter(([, value]) => value.trim()).map(([key, value]) => [key, value.trim()])),
         ...(orderChoice === "stock" ? { confirm_stock: true, reason: stockReason.trim() } : {}),
       };
     }
@@ -1003,6 +1014,28 @@ export function ScanIntake({
                 <span>Accesorios</span>
                 <input className={internalInputClass} value={accessories} onChange={(e) => setAccessories(e.target.value)} />
               </label>
+              {/* USED-INTAKE-01 — what was read of THIS device; a part not read stays «por inspeccionar». */}
+              <div className="space-y-3" data-testid="scan-intake-parts">
+                {INSPECTION_PARTS.map((part) => (
+                  <InspectionChips
+                    key={part.field} label={part.label} name={`${scanId}-${part.field}`} value={parts[part.field]}
+                    options={CHECK_OPTIONS} onChange={(value) => setParts({ ...parts, [part.field]: value })}
+                  />
+                ))}
+                <InspectionChips
+                  label="Reparaciones" name={`${scanId}-repairs`} value={parts.repairs} options={REPAIR_OPTIONS}
+                  onChange={(repairs) => setParts({ ...parts, repairs })}
+                />
+                {parts.repairs === "repaired" || parts.repairs_detail ? (
+                  <label className="grid gap-1 text-sm">
+                    <span>Detalle de reparaciones (interno)</span>
+                    <input
+                      className={internalInputClass} value={parts.repairs_detail} maxLength={REPAIRS_DETAIL_MAX}
+                      onChange={(e) => setParts({ ...parts, repairs_detail: e.target.value })}
+                    />
+                  </label>
+                ) : null}
+              </div>
               {can?.set_price ? (
                 <>
                   <label className="grid gap-1 text-sm">

@@ -19,6 +19,7 @@
 import { API_BASE } from "../../lib/api";
 import { fetchWithAuth } from "../../lib/auth";
 import { isEnded, subscribe } from "../../lib/session-state";
+import { ACCESSORIES_MAX, DEFECTS_MAX, REPAIRS_DETAIL_MAX, WARRANTY_MAX_DAYS, warrantyIsValid } from "./used-inspection";
 
 // ── Draft (what the screens hold) ─────────────────────────────────────────
 
@@ -58,6 +59,23 @@ export type DraftUnit = {
   price: string;
   /** INV-COM-01A · what the buyer reads about this used device (up to 500 characters); internal `notes` stay internal. */
   publicNotes: string;
+  /**
+   * USED-INTAKE-01 · what was read of THIS used device, sent only for a used-line article. Never copied from another
+   * device of the line: each starts empty («por inspeccionar»). The server's codes (`used-inspection.ts`).
+   */
+  functionalState: string;
+  /** What the buyer reads is wrong with it (required with «Con fallas declaradas»). */
+  defects: string;
+  /** What comes with it (box, cable…); the buyer reads it. */
+  accessories: string;
+  /** Days of its own warranty, as typed; needs `products.manage`. Empty: the company's policy. */
+  warranty: string;
+  screenState: string;
+  biometricsState: string;
+  camerasState: string;
+  repairs: string;
+  /** Staff only: which repairs or replaced parts. */
+  repairsDetail: string;
 };
 
 export type DraftLine = {
@@ -191,8 +209,22 @@ export const localKey = (prefix: string): string => `${prefix}${++counter}`;
 
 export const blankUnit = (condition = "new"): DraftUnit => ({
   key: localKey("u"), serial_number: "", imei: "", imei2: "", condition, cost: "", battery: "", grade: "", notes: "",
-  price: "", publicNotes: "",
+  price: "", publicNotes: "", ...blankInspection(),
 });
+
+/** USED-INTAKE-01 · the per-device reading, empty: every device of a line starts «por inspeccionar». */
+export const blankInspection = (): Pick<DraftUnit, InspectionKey> => ({
+  functionalState: "", defects: "", accessories: "", warranty: "", screenState: "", biometricsState: "",
+  camerasState: "", repairs: "", repairsDetail: "",
+});
+
+/** The draft's per-device reading, and the server field each one is sent as. */
+export const INSPECTION_FIELDS = {
+  functionalState: "functional_state", defects: "defects", accessories: "accessories", warranty: "warranty_days",
+  screenState: "screen_state", biometricsState: "biometrics_state", camerasState: "cameras_state", repairs: "repairs",
+  repairsDetail: "repairs_detail",
+} as const;
+export type InspectionKey = keyof typeof INSPECTION_FIELDS;
 
 export function newLine(product: ReceiptProduct): DraftLine {
   const condition = product.condition_line === "used" ? "used" : "new";
@@ -214,7 +246,10 @@ export const unitsInUse = (line: DraftLine): DraftUnit[] => line.units.filter(un
 
 // ── Validation (obvious things only) ──────────────────────────────────────
 
-export type UnitProblems = Partial<Record<"serial_number" | "imei" | "imei2" | "cost" | "battery" | "notes" | "price" | "publicNotes" | "row", string>>;
+export type UnitProblems = Partial<Record<
+  "serial_number" | "imei" | "imei2" | "cost" | "battery" | "notes" | "price" | "publicNotes" | "row"
+  | "defects" | "accessories" | "warranty" | "repairsDetail" | "functionalState" | "screenState" | "biometricsState"
+  | "camerasState" | "repairs", string>>;
 export type LineProblems = {
   quantity?: string;
   unitCost?: string;
@@ -322,6 +357,14 @@ export function validateLines(lines: DraftLine[], opts: { costs: boolean; prices
         if (isUsedLine(line.product) && unit.publicNotes.trim().length > PUBLIC_NOTES_MAX) {
           p.publicNotes = `Los detalles para el comprador admiten hasta ${PUBLIC_NOTES_MAX} caracteres.`;
         }
+        // USED-INTAKE-01: the reading of a used device. A part not read is «por inspeccionar», never a problem.
+        if (isUsedLine(line.product)) {
+          if (unit.functionalState === "with_faults" && !unit.defects.trim()) p.defects = "Un equipo con fallas dice cuáles: completa «Defectos».";
+          else if (unit.defects.trim().length > DEFECTS_MAX) p.defects = `Los defectos admiten hasta ${DEFECTS_MAX} caracteres.`;
+          if (unit.accessories.trim().length > ACCESSORIES_MAX) p.accessories = `Los accesorios admiten hasta ${ACCESSORIES_MAX} caracteres.`;
+          if (unit.repairsDetail.trim().length > REPAIRS_DETAIL_MAX) p.repairsDetail = `El detalle de reparaciones admite hasta ${REPAIRS_DETAIL_MAX} caracteres.`;
+          if (opts.prices && !warrantyIsValid(unit.warranty)) p.warranty = `La garantía son días enteros de 0 a ${WARRANTY_MAX_DAYS}, o vacío para la política de la empresa.`;
+        }
         if (Object.keys(p).length) problems.units[unit.key] = p;
       }
     } else {
@@ -382,6 +425,8 @@ export type ReceiptLineBody =
     units: {
       serial: string; imei: string; imei2?: string; condition: string; unit_cost?: string | null;
       battery_health?: string; cosmetic_grade?: number; notes?: string; sale_price?: string; public_notes?: string;
+      functional_state?: string; defects?: string; accessories?: string; warranty_days?: number; screen_state?: string;
+      biometrics_state?: string; cameras_state?: string; repairs?: string; repairs_detail?: string;
     }[];
   };
 
@@ -426,6 +471,8 @@ export function buildReceiptBody(
           // only for whoever may set prices (the server asks again). Without it the device is received and waits.
           ...(isUsedLine(line.product) && opts.prices && unit.price.trim() ? { sale_price: unit.price.trim() } : {}),
           ...(isUsedLine(line.product) && unit.publicNotes.trim() ? { public_notes: unit.publicNotes.trim() } : {}),
+          // USED-INTAKE-01: THIS device's reading, only for a used-line article; the warranty only for who may set it.
+          ...(isUsedLine(line.product) ? inspectionBody(unit, Boolean(opts.prices)) : {}),
         })),
       });
     } else {
@@ -449,6 +496,21 @@ export function buildReceiptBody(
     lineKeys,
     unitKeys,
   };
+}
+
+/** USED-INTAKE-01 · the per-device reading as the server reads it: only what was stated. */
+function inspectionBody(unit: DraftUnit, prices: boolean): Record<string, string | number> {
+  const out: Record<string, string | number> = {};
+  for (const [key, field] of Object.entries(INSPECTION_FIELDS) as [InspectionKey, string][]) {
+    const value = unit[key].trim();
+    if (!value) continue;
+    if (key === "warranty") {
+      if (prices && warrantyIsValid(value)) out[field] = Number(value);
+      continue;
+    }
+    out[field] = value;
+  }
+  return out;
 }
 
 /** Same content ⇒ same text. A change of anything the server would see changes it. */
@@ -733,6 +795,9 @@ function reviveUnit(raw: unknown): DraftUnit | null {
     ...blankUnit(text(u.condition) || "new"),
     serial_number: text(u.serial_number), imei: text(u.imei), imei2: text(u.imei2), cost: text(u.cost),
     battery: text(u.battery), grade: text(u.grade), notes: text(u.notes), price: text(u.price), publicNotes: text(u.publicNotes),
+    functionalState: text(u.functionalState), defects: text(u.defects), accessories: text(u.accessories),
+    warranty: text(u.warranty), screenState: text(u.screenState), biometricsState: text(u.biometricsState),
+    camerasState: text(u.camerasState), repairs: text(u.repairs), repairsDetail: text(u.repairsDetail),
   };
 }
 

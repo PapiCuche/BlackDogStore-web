@@ -38,6 +38,10 @@ import { PENDING_PRICE_TEXT } from "../lib/inventory-receipts";
 import { ClaimsHint } from "./ClaimsHint";
 import { EmptyBox, ErrorBox, Panel, Spinner, TableWrap, Td, Th, formatSoles } from "./InventoryUi";
 import { UnitPhotoManager } from "./UnitPhotoManager";
+import { InspectionChips } from "./UnitInspectionFields";
+import {
+  CHECK_OPTIONS, INSPECTION_PARTS, REPAIR_OPTIONS, REPAIRS_DETAIL_MAX, TO_INSPECT, partsToInspect,
+} from "../lib/used-inspection";
 import { internalButtonClass, internalInputClass, internalPrimaryButtonClass } from "./internal-ui";
 
 const message = (error: unknown, fallback: string) => (error instanceof Error ? error.message : fallback);
@@ -64,6 +68,8 @@ const STATUS_TONE: Record<StockUnit["status"], string> = {
 type ListingDraft = {
   battery: string; grade: string; notes: string; price: string;
   warranty: string; functional: FunctionalState | ""; defects: string; accessories: string;
+  // USED-INTAKE-01 — the inspection part by part ("" = «por inspeccionar»).
+  screen: string; biometrics: string; cameras: string; repairs: string; repairsDetail: string;
 };
 
 const toDraft = (unit: StockUnit): ListingDraft => ({
@@ -75,6 +81,17 @@ const toDraft = (unit: StockUnit): ListingDraft => ({
   functional: unit.functional_state ?? "",
   defects: unit.defects ?? "",
   accessories: unit.accessories ?? "",
+  screen: unit.screen_state ?? "",
+  biometrics: unit.biometrics_state ?? "",
+  cameras: unit.cameras_state ?? "",
+  repairs: unit.repairs ?? "",
+  repairsDetail: unit.repairs_detail ?? "",
+});
+
+/** USED-INTAKE-01 · the ficha's draft as the server names the reading. */
+const readingFromDraft = (draft: ListingDraft) => ({
+  functional_state: draft.functional, screen_state: draft.screen, biometrics_state: draft.biometrics,
+  cameras_state: draft.cameras, repairs: draft.repairs, repairs_detail: draft.repairsDetail,
 });
 
 /** What a used device would be better published with. Recommended: the server does not require these two. */
@@ -222,6 +239,9 @@ export function UnitListingDialog({
     if (canEdit && draft.functional === "with_faults" && !draft.defects.trim()) {
       next.defects = "Un equipo con fallas dice cuáles.";
     }
+    if (canEdit && draft.repairsDetail.trim().length > REPAIRS_DETAIL_MAX) {
+      next.repairsDetail = `El detalle de reparaciones admite hasta ${REPAIRS_DETAIL_MAX} caracteres.`;
+    }
     const price = draft.price.trim();
     if (priceEditable && price && (!PRICE.test(price) || Number(price) <= 0)) {
       next.price = "Un importe mayor que cero, como 2599 o 2599.90. Vacío deja el equipo sin precio.";
@@ -237,6 +257,11 @@ export function UnitListingDialog({
       if (draft.functional !== before.functional) body.functional_state = draft.functional;
       if (draft.defects !== before.defects) body.defects = draft.defects;
       if (draft.accessories !== before.accessories) body.accessories = draft.accessories;
+      if (draft.screen !== before.screen) body.screen_state = draft.screen;
+      if (draft.biometrics !== before.biometrics) body.biometrics_state = draft.biometrics;
+      if (draft.cameras !== before.cameras) body.cameras_state = draft.cameras;
+      if (draft.repairs !== before.repairs) body.repairs = draft.repairs;
+      if (draft.repairsDetail !== before.repairsDetail) body.repairs_detail = draft.repairsDetail;
     }
     if (priceEditable && price !== before.price.trim()) body.sale_price = price || null;
     if (priceEditable && warranty !== before.warranty.trim()) body.warranty_days = warranty ? Number(warranty) : null;
@@ -401,6 +426,43 @@ export function UnitListingDialog({
               />
               {errors.defects ? <span role="alert" className="mt-1 block text-danger">{errors.defects}</span> : null}
             </label>
+            {/* USED-INTAKE-01 — the inspection part by part. Displayed and edited here; it never publishes and the
+                server does not ask for it to sell or publish. */}
+            <div className="space-y-3 sm:col-span-2" aria-label="Inspección por partes" role="group">
+              <p className="text-xs font-semibold uppercase tracking-widest text-muted">Inspección por partes</p>
+              {INSPECTION_PARTS.map((part) => {
+                const key = ({ screen_state: "screen", biometrics_state: "biometrics", cameras_state: "cameras" } as const)[part.field];
+                return (
+                  <InspectionChips
+                    key={part.field} label={part.label} name={`unit-${unit.id}-${part.field}`} value={draft[key]}
+                    options={CHECK_OPTIONS} onChange={(value) => setDraft({ ...draft, [key]: value })}
+                  />
+                );
+              })}
+              <InspectionChips
+                label="Reparaciones" name={`unit-${unit.id}-repairs`} value={draft.repairs} options={REPAIR_OPTIONS}
+                onChange={(repairs) => setDraft({ ...draft, repairs })}
+              />
+              {draft.repairs === "repaired" || draft.repairsDetail ? (
+                <label className="block text-xs text-muted">
+                  Detalle de reparaciones (interno)
+                  <input
+                    value={draft.repairsDetail}
+                    maxLength={REPAIRS_DETAIL_MAX + 20}
+                    onChange={(e) => setDraft({ ...draft, repairsDetail: e.target.value })}
+                    placeholder="Ej.: batería cambiada"
+                    aria-invalid={errors.repairsDetail ? true : undefined}
+                    className={`mt-1.5 ${internalInputClass}`}
+                  />
+                  {errors.repairsDetail ? <span role="alert" className="mt-1 block text-danger">{errors.repairsDetail}</span> : null}
+                </label>
+              ) : null}
+              {partsToInspect(readingFromDraft(draft)).length ? (
+                <p className="text-xs text-warning">
+                  {TO_INSPECT}: {partsToInspect(readingFromDraft(draft)).join(", ")}.
+                </p>
+              ) : null}
+            </div>
             {!canEdit ? (
               <p className="text-xs text-muted sm:col-span-2">Cambiar estos datos necesita el permiso de ajustar inventario.</p>
             ) : null}

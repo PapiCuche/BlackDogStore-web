@@ -64,6 +64,16 @@ export type StockUnit = {
   functional_state?: FunctionalState | "";
   defects?: string;
   accessories?: string;
+  /**
+   * USED-INTAKE-01 — the inspection part by part (staff only; "" = «por inspeccionar»). The trade-in check's codes
+   * (`works`, `detail`, `not_working`, `replaced`, `not_verified`, `not_applicable`); repairs: `none`, `repaired`,
+   * `not_verified`.
+   */
+  screen_state?: string;
+  biometrics_state?: string;
+  cameras_state?: string;
+  repairs?: string;
+  repairs_detail?: string;
 };
 
 export type UnitInspection = "pending" | "approved" | "rejected";
@@ -155,6 +165,12 @@ export type UnitListingWrite = Partial<{
   functional_state: FunctionalState | "";
   defects: string;
   accessories: string;
+  // USED-INTAKE-01 — the inspection part by part, with `inventory.adjust` like the rest of the device's data.
+  screen_state: string;
+  biometrics_state: string;
+  cameras_state: string;
+  repairs: string;
+  repairs_detail: string;
 }>;
 
 export type Option = { value: string; label: string };
