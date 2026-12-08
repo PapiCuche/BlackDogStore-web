@@ -29,6 +29,7 @@ import { PageHeader, internalButtonClass, internalPrimaryButtonClass } from "../
 import { SequenceSettings } from "../components/SequenceSettings";
 import { OrderReviewSettings } from "../components/OrderReviewSettings";
 import { PublicationSettings } from "../components/PublicationSettings";
+import { UsedPhotoCompactSettings } from "../components/UsedPhotoCompactSettings";
 import { FiscalCopyPanel } from "../components/FiscalCopyPanel";
 import { DeviceHoldSettings } from "../components/DeviceHoldSettings";
 import { PosCancelSettings } from "../components/PosCancelSettings";
@@ -131,6 +132,15 @@ const IMAGES: FieldProps[] = [
   FIELD("Lado mayor de las fotos (1200–2400 px)", "image_max_edge", {
     placeholder: "Sin número: 2400 px, el de la plataforma",
     hint: "Una foto más grande se reduce a este tamaño al subirla; una más pequeña nunca se amplía. La tienda sirve a cada pantalla la medida que necesita.",
+  }),
+  // MEDIA-OPT-01 · C+D — the sold used-device photo policy. Empty: nothing is removed.
+  FIELD("Eliminar fotos de seminuevos vendidos a los (meses)", "used_photo_retention_months", {
+    placeholder: "Sin número: no se elimina nada",
+    hint: "Meses de calendario desde la entrega. Se eliminan las fotos comerciales; la principal queda como miniatura para el historial. Nunca las fotos de defecto, con garantía vigente, retenidas o con un caso abierto. Necesita la garantía de seminuevos en días.",
+  }),
+  FIELD("Plazo legal o contractual mayor (meses)", "used_photo_legal_retention_months", {
+    placeholder: "Sin número: sólo el plazo anterior",
+    hint: "Si una norma o un contrato exige conservar más tiempo, escríbelo aquí: prevalece el mayor.",
   }),
 ];
 
@@ -518,6 +528,20 @@ function SettingsContent({ user, ctx }: { user: InternalContext["user"]; ctx: In
                       amount={config.settings.risk_review_amount ?? null}
                       hold={config.settings.hold_orders_pending_review ?? false}
                       canEdit={Boolean(config.can_manage_order_review) && companyWide}
+                      onSaved={setConfig}
+                    />
+                  </DashboardSection>
+                </div>
+                {/* MEDIA-OPT-01 · C+D — compacting the photos of sold used devices. Its own save. */}
+                <div className="rounded-xl border border-bd-border bg-surface p-5 sm:p-6">
+                  <DashboardSection
+                    title="Fotos de seminuevos vendidos"
+                    description="Qué pasa con las fotos de un equipo usado cuando su venta concluye."
+                  >
+                    <UsedPhotoCompactSettings
+                      companyId={companyId}
+                      compact={config.settings.used_photo_compact_after_sale ?? false}
+                      canEdit={canEdit}
                       onSaved={setConfig}
                     />
                   </DashboardSection>

@@ -888,6 +888,16 @@ export const INTERNAL_MODULES: InternalModule[] = [
     status: "implemented",
   },
   {
+    id: "admin.storage",
+    group: "administration",
+    label: "Almacenamiento",
+    description: "Espacio de las imágenes, ahorro y simulación de la limpieza de fotos de seminuevos vendidos.",
+    href: "/admin/settings/storage",
+    // MEDIA-OPT-01 · E: the same capability the server asks (`company.manage`).
+    requiredCapabilities: ["company.manage"],
+    status: "implemented",
+  },
+  {
     id: "admin.messaging",
     group: "administration",
     label: "Mensajería",

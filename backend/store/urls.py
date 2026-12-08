@@ -1,4 +1,5 @@
 from rest_framework.routers import DefaultRouter
+from .storage_views import AdminStorageView
 from . import supply_alerts
 from . import count_views
 from .finish_media_views import (
@@ -638,6 +639,8 @@ urlpatterns = [
         AdminStorefrontImageUploadView.as_view(), name='admin-storefront-images',
     ),
     path('admin/company-settings/', AdminCompanySettingsView.as_view(), name='admin-company-settings'),
+    # MEDIA-OPT-01 · E — Configuración › Almacenamiento (read-only, `company.manage`).
+    path('admin/storage/', AdminStorageView.as_view(), name='admin-storage'),
     # Impresión en la tienda: impresoras, agentes y cola, por sucursal.
     path('admin/printing/printers/', AdminPrinterListView.as_view(), name='admin-printers'),
     path('admin/printing/printers/<int:pk>/', AdminPrinterDetailView.as_view(), name='admin-printer'),
