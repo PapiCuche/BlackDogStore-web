@@ -116,6 +116,13 @@ CAPABILITY_LIST: tuple[Capability, ...] = (
     # approval they had; the owner removes it where four eyes are wanted.
     _cap('inventory.counts.approve', 'inventory', 'Aprobar recuentos',
          'Aprobar un recuento físico: aplica sus diferencias al stock.', STATUS_ACTIVE),
+    # MEDIA-OPT-01 · C+D (docs/adr-media-retention.md §4, check 6): holding a device's photos keeps them out of the
+    # sold-device photo policy (a dispute, a legal obligation, warranty, an administrative decision). An EXPLICIT
+    # grant, like `sales.tradein.evidence_hold`: no preset holds it, so at first only the platform master.
+    _cap('inventory.units.evidence_hold', 'inventory', 'Retener fotos de un equipo',
+         'Poner y liberar la retención de las fotos de un equipo vendido (disputa, obligación legal, garantía o '
+         'retención administrativa): mientras dura, sus fotos no se compactan ni se eliminan. Exige motivo y queda '
+         'en la auditoría.', STATUS_ACTIVE),
     # DEC-INV-06 (owner rule: whoever performs a count does not approve it). The small-team way out, opt-in
     # per company and per role: approving a count one counted or submitted, always with a reason, stored on
     # the count and flagged in the audit. An EXPLICIT_GRANT: no preset, no legacy role, not `Administrador`.
@@ -549,6 +556,9 @@ FISCAL_ANNUL_CODES: frozenset[str] = frozenset({'sales.fiscal.annul'})
 #: TRADE-IN PHOTO RETENTION (owner, 2026-12-07): holding and releasing the evidence of an assessment. Explicit grant.
 TRADE_IN_EVIDENCE_CODES: frozenset[str] = frozenset({'sales.tradein.evidence_hold'})
 
+#: MEDIA-OPT-01 · C+D: holding a device's photos out of the sold-device photo policy. Explicit grant.
+UNIT_EVIDENCE_CODES: frozenset[str] = frozenset({'inventory.units.evidence_hold'})
+
 #: Assignable, but never handed out by a preset: somebody grants them on purpose
 #: from Roles (FINANCE-OBLIGATIONS-01, owner's P3, provisional). Neither the
 #: `Administrador` preset nor the pre-RBAC legacy admin/superadmin matrix
@@ -570,6 +580,8 @@ EXPLICIT_GRANT_CODES: frozenset[str] = frozenset({
     *FISCAL_ANNUL_CODES,
     # TRADE-IN PHOTO RETENTION (owner, 2026-12-07): never Ventas or the technicians, not the default Administrador.
     *TRADE_IN_EVIDENCE_CODES,
+    # MEDIA-OPT-01 · C+D: the same rule for a device's photos.
+    *UNIT_EVIDENCE_CODES,
 })
 #: Explicit grants that ONLY the platform master hands out (G6 P1, owner 2026-11-30): the master
 #: chooses the company's fiscal officer, one person at a time. Whoever holds them, even with
