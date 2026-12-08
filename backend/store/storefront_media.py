@@ -10,11 +10,19 @@ formato y la transparencia de lo que se sube se conservan.
 
 LO QUE SÍ SE HACE CON CADA ARCHIVO:
   - decide el tipo el decodificador, nunca el nombre ni el Content-Type;
-  - sólo PNG, JPEG y WebP, de un solo fotograma: nada que el navegador pueda
-    ejecutar (SVG) ni animar;
+  - sólo PNG, JPEG, WebP y HEIC/HEIF (el formato del iPhone; se guarda como
+    JPEG), de un solo fotograma: nada que el navegador pueda ejecutar (SVG) ni
+    animar;
   - se vuelve a codificar desde los píxeles, así no sale ningún metadato (GPS,
     cámara, miniaturas) ni nada escondido tras el final de la imagen;
   - se reduce si es más grande de lo que una portada necesita, nunca se amplía.
+
+MEDIA-OPT-01 (docs/adr-media-retention.md §3). La calidad y el lado mayor son los
+de la empresa (`CompanySettings.image_quality`, `image_max_edge`) dentro de los
+límites de la plataforma. Las galerías y los huecos sólo web (`prefer_webp`)
+guardan un PNG como WebP SIN PÉRDIDA cuando pesa menos: los mismos píxeles
+visibles y la misma transparencia. El logotipo de los comprobantes no: viaja en
+correos y papel, y no todos los clientes de correo muestran WebP.
 """
 
 from __future__ import annotations
@@ -31,7 +39,10 @@ from django.db import models, transaction
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from . import evidence_storage as storage
-from .models import AdminAuditLog, StorefrontImage, validate_asset_url
+# Registers the HEIC/HEIF opener (pillow-heif) once, for every pipeline. Without the plugin a HEIC is refused
+# with the same message as any unknown format, and nothing else changes.
+from .evidence_images import HEIF_SUPPORTED  # noqa: F401
+from .models import AdminAuditLog, CompanySettings, StorefrontImage, validate_asset_url
 
 #: formato del decodificador -> (formato de salida, tipo, extensión)
 _FORMATS = {
@@ -39,7 +50,19 @@ _FORMATS = {
     'JPEG': ('JPEG', 'image/jpeg', 'jpg'),
     'MPO': ('JPEG', 'image/jpeg', 'jpg'),
     'WEBP': ('WEBP', 'image/webp', 'webp'),
+    # MEDIA-OPT-01 (D-MED-1): an iPhone's photo. Never stored as such: JPEG (or lossless WebP with transparency).
+    'HEIF': ('JPEG', 'image/jpeg', 'jpg'),
+    'HEIC': ('JPEG', 'image/jpeg', 'jpg'),
 }
+#: Formats that may carry more than one picture in one file and are read by their first (primary) one: a camera's
+#: MPO and a HEIC (depth, thumbnails). Any other multi-frame file is an animation, and is refused.
+_PRIMARY_FRAME_FORMATS = frozenset({'MPO', 'HEIF', 'HEIC'})
+
+_WEBP = ('WEBP', 'image/webp', 'webp')
+#: The platform's encoding when the company says nothing (D-MED-3). A company's own values are bounded by
+#: `CompanySettings.image_quality` / `image_max_edge` (70–95, 1200–2400 px).
+DEFAULT_JPEG_QUALITY = 88
+DEFAULT_WEBP_QUALITY = 90
 
 
 class StorefrontImageError(Exception):
@@ -68,7 +91,8 @@ def max_pixels() -> int:
     return _setting('STOREFRONT_IMAGE_MAX_PIXELS', 40_000_000)
 
 
-def max_edge() -> int:
+def max_edge_default() -> int:
+    """The platform's longest side: a company's value never goes above it."""
     return _setting('STOREFRONT_IMAGE_MAX_EDGE', 2400)
 
 
@@ -102,8 +126,8 @@ def _open(raw: bytes) -> Image.Image:
         raise StorefrontImageError('No se pudo leer la imagen.') from None
 
     if (image.format or '').upper() not in _FORMATS:
-        raise StorefrontImageError('Sube la imagen en PNG, JPEG o WebP.')
-    if getattr(image, 'n_frames', 1) > 1 and (image.format or '').upper() != 'MPO':
+        raise StorefrontImageError('Sube la imagen en PNG, JPEG, WebP o HEIC.')
+    if getattr(image, 'n_frames', 1) > 1 and (image.format or '').upper() not in _PRIMARY_FRAME_FORMATS:
         raise StorefrontImageError('No se admiten imágenes animadas.')
 
     width, height = image.size
@@ -125,25 +149,56 @@ def _carries_transparency(image: Image.Image) -> bool:
     return image.mode in ('RGBA', 'LA', 'PA') or 'transparency' in image.info
 
 
-def process(raw: bytes) -> ProcessedImage:
+def _lossless_webp(image: Image.Image) -> bytes:
+    """
+    The same VISIBLE pixels and the same alpha, as WebP. `quality` is the effort here, not a loss. libwebp drops the
+    colour under a fully transparent pixel (nobody sees it): measured on the pilot's 11 cut-outs, identical where
+    visible, 37 % lighter, ~1.5 s for the largest (docs/adr-media-retention.md §7).
+    """
+    buffer = io.BytesIO()
+    image.save(buffer, 'WEBP', lossless=True, quality=80, method=4)
+    return buffer.getvalue()
+
+
+def company_encoding(company) -> dict:
+    """The company's quality and longest side (D-MED-3); a missing value means the platform's."""
+    if company is None:
+        return {}
+    row = CompanySettings.objects.filter(company=company).values('image_quality', 'image_max_edge').first() or {}
+    return {'quality': row.get('image_quality'), 'max_edge': row.get('image_max_edge')}
+
+
+def process(raw: bytes, *, prefer_webp: bool = False, quality: int | None = None,
+            max_edge: int | None = None) -> ProcessedImage:
+    """
+    Re-encode `raw` from its pixels. `quality` and `max_edge` are a company's (None = the platform's); the longest
+    side is also capped by the platform's. `prefer_webp` (the galleries): a PNG becomes lossless WebP when smaller.
+    """
     image = _open(raw)
-    out_format, mime_type, extension = _FORMATS[(image.format or '').upper()]
+    source_format = (image.format or '').upper()
+    out_format, mime_type, extension = _FORMATS[source_format]
 
     try:
         image = ImageOps.exif_transpose(image) or image
     except Exception:  # pragma: no cover - EXIF corrupto
         pass
 
-    # JPEG no tiene canal alfa; en PNG y WebP se conserva si de verdad se usa.
+    # JPEG no tiene canal alfa; en PNG y WebP se conserva si de verdad se usa. Un HEIC con transparencia (raro) va a
+    # WebP sin pérdida en vez de perderla.
     has_alpha = False
-    if out_format != 'JPEG' and _carries_transparency(image):
+    if (out_format != 'JPEG' or source_format in ('HEIF', 'HEIC')) and _carries_transparency(image):
         image = image.convert('RGBA')
         has_alpha = image.getchannel('A').getextrema()[0] < 255
+    if has_alpha and out_format == 'JPEG':
+        out_format, mime_type, extension = _WEBP
+        lossless_only = True
+    else:
+        lossless_only = False
     mode = 'RGBA' if has_alpha else 'RGB'
     if image.mode != mode:
         image = image.convert(mode)
 
-    limit = max_edge()
+    limit = min(max_edge or max_edge_default(), max_edge_default())
     width, height = image.size
     if max(width, height) > limit:
         scale = limit / max(width, height)
@@ -155,25 +210,32 @@ def process(raw: bytes) -> ProcessedImage:
     clean = Image.frombytes(mode, image.size, image.tobytes())
 
     buffer = io.BytesIO()
-    if out_format == 'PNG':
+    if lossless_only:
+        buffer.write(_lossless_webp(clean))
+    elif out_format == 'PNG':
         clean.save(buffer, 'PNG', optimize=True)
+        if prefer_webp:
+            webp = _lossless_webp(clean)
+            if len(webp) < buffer.tell():
+                buffer = io.BytesIO(webp)
+                out_format, mime_type, extension = _WEBP
     elif out_format == 'JPEG':
-        clean.save(buffer, 'JPEG', quality=88, optimize=True)
+        clean.save(buffer, 'JPEG', quality=quality or DEFAULT_JPEG_QUALITY, optimize=True)
     else:
-        clean.save(buffer, 'WEBP', quality=90, method=4)
+        clean.save(buffer, 'WEBP', quality=quality or DEFAULT_WEBP_QUALITY, method=4)
     return ProcessedImage(
         content=buffer.getvalue(), mime_type=mime_type, extension=extension,
         width=clean.size[0], height=clean.size[1], has_alpha=has_alpha,
     )
 
 
-def upload(*, company, actor, uploaded, request=None) -> StorefrontImage:
+def upload(*, company, actor, uploaded, request=None, prefer_webp: bool = False) -> StorefrontImage:
     """Procesa, guarda y registra una imagen de la tienda de `company`."""
-    return store(company=company, actor=actor, raw=read_upload(uploaded), request=request)
+    return store(company=company, actor=actor, raw=read_upload(uploaded), request=request, prefer_webp=prefer_webp)
 
 
 def store(*, company, actor, raw: bytes, request=None, audit: bool = True,
-          provenance: dict | None = None) -> StorefrontImage:
+          provenance: dict | None = None, prefer_webp: bool = False) -> StorefrontImage:
     """
     Lo mismo que `upload`, a partir de los bytes ya leídos.
 
@@ -185,8 +247,11 @@ def store(*, company, actor, raw: bytes, request=None, audit: bool = True,
     `provenance` (CATALOG-REFERENCE-01 · PR C): de dónde sale la imagen
     (`source_kind`, `license`, `source_url`, `attribution`), ya validado por
     quien llama (`finish_media.clean_provenance`). Sin él queda `unknown`.
+
+    `prefer_webp` (MEDIA-OPT-01, D-MED-2): sólo las galerías; un PNG se guarda
+    como WebP sin pérdida cuando pesa menos.
     """
-    processed = process(raw)
+    processed = process(raw, prefer_webp=prefer_webp, **company_encoding(company))
 
     public_id = uuid.uuid4().hex
     # La ruta la genera el servidor: un identificador aleatorio y nada del

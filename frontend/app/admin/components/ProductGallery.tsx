@@ -61,7 +61,7 @@ const ACCEPTED = new Set(PRODUCT_IMAGE_ACCEPT.split(","));
 
 /** Lo que no vale la pena enviar, con el motivo que leerá quien lo eligió. */
 export function rejectReason(file: File): string | null {
-  if (!ACCEPTED.has(file.type)) return "no es PNG, JPEG o WebP";
+  if (!ACCEPTED.has(file.type)) return "no es PNG, JPEG, WebP ni HEIC";
   if (file.size > PRODUCT_IMAGE_MAX_BYTES) return "pesa más de 8 MB";
   return null;
 }

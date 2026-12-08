@@ -30,6 +30,10 @@ class AdminStorefrontImageUploadView(APIView):
 
     Devuelve la dirección de la imagen. Esa dirección es lo que se guarda en el
     hueco que corresponda (hero, categoría, campaña); subir no coloca nada.
+
+    `purpose=web` (MEDIA-OPT-01, D-MED-2): la imagen es sólo para la web (hero,
+    categorías, campañas) y un PNG se guarda como WebP sin pérdida si pesa
+    menos. Sin él —el logotipo de los comprobantes— queda como llegó.
     """
 
     permission_classes = [permissions.IsAuthenticated]
@@ -50,6 +54,7 @@ class AdminStorefrontImageUploadView(APIView):
         try:
             image = storefront_media.upload(
                 company=company, actor=request.user, uploaded=uploaded, request=request,
+                prefer_webp=request.data.get('purpose') == 'web',
             )
         except storefront_media.StorefrontImageError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)

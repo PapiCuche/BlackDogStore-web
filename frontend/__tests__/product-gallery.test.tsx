@@ -85,7 +85,7 @@ describe('galería guardada', () => {
     expect(api.uploadProductImage).not.toHaveBeenCalled();
     const problems = screen.getByRole('alert');
     expect(problems).toHaveTextContent('manual.pdf');
-    expect(problems).toHaveTextContent('PNG, JPEG o WebP');
+    expect(problems).toHaveTextContent('PNG, JPEG, WebP ni HEIC');
     expect(problems).toHaveTextContent('enorme.png');
     expect(problems).toHaveTextContent('8 MB');
   });

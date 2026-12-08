@@ -832,7 +832,7 @@ export function ArticleRegistrationWizard({ access, companyId, branches, returnT
           <input id="reg-used-notes" value={u.public_notes} onChange={(e) => set({ public_notes: e.target.value })} className={inputCls} />
         </Field>
         <Field id="reg-used-photos" label="Fotos reales del equipo" hint="Se suben al registrar, a la ficha de este equipo.">
-          <input id="reg-used-photos" type="file" multiple accept="image/png,image/jpeg,image/webp"
+          <input id="reg-used-photos" type="file" multiple accept="image/png,image/jpeg,image/webp,image/heic,image/heif"
             onChange={(e) => setPhotos(Array.from(e.target.files ?? []))} className="text-sm" />
         </Field>
         {photos.length ? <p className="text-xs text-muted md:col-span-2">{photos.map((f) => f.name).join(", ")}</p> : null}

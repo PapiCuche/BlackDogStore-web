@@ -4167,6 +4167,14 @@ class CompanySettings(models.Model):
     # this column keeps inserting settings rows while `migrate` runs.
     publication_requires_image = models.BooleanField(default=False, db_default=False)
 
+    # MEDIA-OPT-01 (D-MED-3, docs/adr-media-retention.md §3) — how THIS company's public pictures are encoded: the
+    # JPEG/WebP quality and the longest side, inside the platform's bounds (70–95, 1200–2400 px; the database repeats
+    # them). NULL = the platform's (`storefront_media.DEFAULT_*`). Never an evidence: it has its own pipeline.
+    image_quality = models.PositiveSmallIntegerField(
+        null=True, blank=True, validators=[MinValueValidator(70), MaxValueValidator(95)])
+    image_max_edge = models.PositiveSmallIntegerField(
+        null=True, blank=True, validators=[MinValueValidator(1200), MaxValueValidator(2400)])
+
     # DEVICE-COMMERCE-01 — owner's decision of 2026-10-15: how long the web
     # holds a device is the company's, per channel. The values as created are
     # the ones every shop had (15 in the cart, 45 once checked out, never past
@@ -4247,6 +4255,15 @@ class CompanySettings(models.Model):
             models.CheckConstraint(
                 condition=models.Q(supplier_price_round_to__gte=1, supplier_price_round_to__lte=100000),
                 name='companysettings_supplier_round_to_positive',
+            ),
+            # MEDIA-OPT-01: the API's bounds, again in the database (NULL passes: the platform's encoding).
+            models.CheckConstraint(
+                condition=models.Q(image_quality__gte=70, image_quality__lte=95),
+                name='companysettings_image_quality_70_95',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(image_max_edge__gte=1200, image_max_edge__lte=2400),
+                name='companysettings_image_max_edge_1200_2400',
             ),
         ]
 

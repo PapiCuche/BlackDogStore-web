@@ -58,9 +58,25 @@ describe('hueco de imagen', () => {
     expect(((init.body as FormData).get('file') as File).name).toBe('recorte.png');
   });
 
+  it('una imagen de la tienda pide WebP sin pérdida; el logotipo de los comprobantes no (MEDIA-OPT-01)', async () => {
+    mockFetch.mockResolvedValue(reply(201, { url: URL_, has_alpha: true, width: 800, height: 600 }));
+    const web = setup();
+    await userEvent.upload(web.input, png());
+    await waitFor(() => expect(web.onChange).toHaveBeenCalled());
+    expect((mockFetch.mock.calls[0][1].body as FormData).get('purpose')).toBe('web');
+  });
+
+  it('el logotipo de los comprobantes (plain) se sube sin pedir WebP', async () => {
+    mockFetch.mockResolvedValue(reply(201, { url: URL_, has_alpha: true, width: 800, height: 600 }));
+    const logo = setup({ plain: true });
+    await userEvent.upload(logo.input, png());
+    await waitFor(() => expect(logo.onChange).toHaveBeenCalled());
+    expect((mockFetch.mock.calls[0][1].body as FormData).get('purpose')).toBeNull();
+  });
+
   it('sólo ofrece los formatos que el servidor acepta', () => {
     const { input } = setup();
-    expect(input.accept).toBe('image/png,image/jpeg,image/webp');
+    expect(input.accept).toBe('image/png,image/jpeg,image/webp,image/heic,image/heif');
   });
 
   it('dice el motivo cuando el servidor rechaza el archivo y no cambia el valor', async () => {
