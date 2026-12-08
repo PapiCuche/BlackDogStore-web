@@ -9,7 +9,8 @@ import { luhnCheckDigit, previewSupplierText } from "@/app/admin/lib/inventory-t
 import type { MatchResult } from "@/app/admin/lib/inventory-text-match";
 import { blankUnit, newLine, type DraftLine, type ReceiptProduct } from "@/app/admin/lib/inventory-receipts";
 import {
-  applyMatches, applyShared, commitRows, confirmDoubt, editRow, evaluateRows, rowSignature, stageRows, type StagedRow,
+  applyMatches, applyShared, commitRows, confirmDoubt, confirmTextCosts, editRow, evaluateRows, rowSignature, stageRows,
+  type StagedRow,
 } from "@/app/admin/lib/receive-list";
 import {
   cents, kardexPreview, needsAttention, REVIEW_LABEL, reviewProgress, reviewRow, type ReviewState,
@@ -66,10 +67,41 @@ describe("estados de revisión", () => {
     });
   });
 
-  it("un seminuevo completo con su variante exacta queda listo para registrar", () => {
-    const [x] = reviews(stage(USED_OK), () => exact(I13));
+  it("un seminuevo completo con su variante exacta queda listo para registrar cuando su costo está confirmado", () => {
+    const rows = stage(USED_OK);
+    const [x] = reviews(confirmDoubt(rows, rows[0].id, "cost"), () => exact(I13));
     expect(x.item.bucket).toBe("ready");
-    expect(x.review).toMatchObject({ state: "ready", missing: [], conflicts: [] });
+    expect(x.review).toMatchObject({ state: "ready", missing: [], conflicts: [], enters: true });
+  });
+
+  describe("el costo leído del texto nunca es autoritativo sin confirmación", () => {
+    it("queda por confirmar y no entra a la recepción", () => {
+      const rows = stage(USED_OK);
+      expect(rows[0].cost).toBe("1650");
+      expect(rows[0].doubts).toEqual(expect.arrayContaining([{ field: "cost", blocking: true, text: "Costo tomado del texto: confírmalo." }]));
+      const [x] = reviews(rows, () => exact(I13));
+      expect(x.item.bucket).not.toBe("ready");
+      expect(x.review).toMatchObject({ state: "to_confirm", enters: false });
+      expect(x.review.confirm).toContain("costo");
+      const linked = applyMatches(rows, { [rowSignature(rows[0])]: exact(I13) });
+      expect(commitRows(linked, [], { costs: true, prices: true }).committed).toEqual([]);
+    });
+
+    it("«Es correcto», corregirlo a mano o confirmar todos los del texto lo vuelven listo", () => {
+      const rows = stage(USED_OK);
+      expect(reviews(confirmDoubt(rows, rows[0].id, "cost"), () => exact(I13))[0].review.state).toBe("ready");
+      expect(reviews(editRow(rows, rows[0].id, { cost: "1600" }), () => exact(I13))[0].review.state).toBe("ready");
+      const confirmed = confirmTextCosts(rows, rows.map((r) => r.id));
+      expect(confirmed[0]).toMatchObject({ cost: "1650", corrected: ["cost"] });
+      expect(reviews(confirmed, () => exact(I13))[0].review.state).toBe("ready");
+      expect(confirmTextCosts(confirmed, confirmed.map((r) => r.id))).toBe(confirmed);
+    });
+
+    it("sin permiso de costos no se lee costo ni se pide confirmarlo", () => {
+      const [row] = stage(USED_OK, "used", { costs: false, prices: false });
+      expect(row.cost).toBe("");
+      expect((row.doubts ?? []).some((d) => d.field === "cost")).toBe(false);
+    });
   });
 
   it("un IMEI sin etiqueta queda reconocido (entra, pero nadie lo confirmó) hasta «Es correcto»", () => {
@@ -87,6 +119,11 @@ describe("estados de revisión", () => {
     expect(x.review.state).toBe("conflict");
     expect(x.review.conflicts.join(" ")).toMatch(/Varias variantes/);
     expect(needsAttention(x.review.state)).toBe(true);
+  });
+
+  it("el filtro de pendientes incluye lo que está por confirmar, no lo que entra", () => {
+    expect((["conflict", "incomplete", "to_confirm", "recognized", "ready"] as ReviewState[]).map(needsAttention))
+      .toEqual([true, true, true, false, false]);
   });
 
   it("una sugerencia del catálogo queda por confirmar", () => {
@@ -134,6 +171,16 @@ describe("estados de revisión", () => {
     expect(one.review.state).toBe("to_confirm");
   });
 
+  it("un artículo nuevo para una fila seminueva no es verde: queda por confirmar con el motivo (el aviso no bloquea)", () => {
+    const newOne = product(17, "iPhone 13 128 GB Azul", { condition_line: "new" });
+    const rows = stage(USED_OK);
+    const [x] = reviews(confirmDoubt(rows, rows[0].id, "cost"), () => exact(newOne));
+    expect(x.item.bucket).toBe("ready");
+    expect(x.review.state).toBe("to_confirm");
+    expect(x.review.confirm.join(" ")).toMatch(/artículo nuevo y esta fila es seminuevo/);
+    expect(x.review.enters).toBe(true);
+  });
+
   it("un artículo desactivado elegido para la fila es un conflicto", () => {
     const off = product(16, "iPhone 13 128 GB Azul Seminuevo", { is_active: false });
     const [x] = reviews(stage(USED_OK), () => exact(off));
@@ -142,18 +189,21 @@ describe("estados de revisión", () => {
 
   it("sólo lo reconocido y lo listo entra a la recepción", () => {
     const text = [USED_OK, "iPhone 13 128GB azul seminuevo"].join("\n\n");
-    const rows = applyMatches(stage(text), { [rowSignature(stage(text)[0])]: exact(I13) });
+    const staged = stage(text);
+    const rows = applyMatches(confirmTextCosts(staged, staged.map((r) => r.id)), { [rowSignature(staged[0])]: exact(I13) });
     const list = evaluateRows({ rows, lines: [], costs: true, prices: true }).map((item) => reviewRow(item, "exact"));
     const result = commitRows(rows, [], { costs: true, prices: true });
-    const entering = rows.filter((_, i) => list[i].state === "ready" || list[i].state === "recognized").map((r) => r.id);
+    const entering = rows.filter((_, i) => list[i].enters).map((r) => r.id);
     expect(result.committed).toEqual(entering);
+    expect(list.every((r) => r.enters === (r.state === "ready" || r.state === "recognized"))).toBe(true);
   });
 });
 
 describe("avance", () => {
   it("cuenta «N de M listos», los estados y los datos pendientes", () => {
     const text = [USED_OK, "iPhone 13 128GB azul seminuevo", USED_OK.replace("FAKEQA0001", "FAKEQA0011").replace(fakeImei(101), fakeImei(111))].join("\n\n");
-    const list = reviews(stage(text), () => exact(I13));
+    const rows = stage(text);
+    const list = reviews(confirmTextCosts(rows, rows.map((r) => r.id)), () => exact(I13));
     const progress = reviewProgress(list.map((x) => x.review));
     expect(progress).toMatchObject({ total: 3, ready: 2 });
     expect(progress.byState).toMatchObject({ ready: 2, incomplete: 1, conflict: 0 });
@@ -171,6 +221,14 @@ describe("varias cantidades: cada equipo es suyo", () => {
     expect(states(list)).toEqual(["incomplete", "incomplete", "incomplete"]);
   });
 
+  it("«x2» con una observación: no se copia a cada equipo y se dice", () => {
+    const rows = stage("iPhone 13 128GB azul seminuevo x2 (detalle en el marco)");
+    expect(rows).toHaveLength(2);
+    expect(rows.map((r) => r.notes)).toEqual(["", ""]);
+    expect(rows[0].hints.join(" ")).toMatch(/observación/);
+    expect(stage("iPhone 13 128GB azul seminuevo (detalle en el marco)\nNS: FAKEQA0090")[0].notes).not.toBe("");
+  });
+
   it("un solo equipo con batería la conserva", () => {
     expect(stage(USED_OK)[0].battery).toBe("91");
   });
@@ -179,6 +237,19 @@ describe("varias cantidades: cada equipo es suyo", () => {
 describe("«Usar para N equipos»: costo, precio y color, nunca identificadores", () => {
   const three = () => applyMatches(stage("iPhone 13 128GB azul seminuevo x3"), { [rowSignature(stage("iPhone 13 128GB azul seminuevo x3")[0])]: exact(I13) })
     .map((row, i) => ({ ...row, serial: `FAKEQA00${20 + i}`, imei: fakeImei(120 + i), battery: String(85 + i), grade: "31" }));
+
+  it("el costo común reemplaza el leído del texto sin confirmar, no el confirmado", () => {
+    const rows = three().map((row) => ({ ...row, cost: "1400", doubts: [{ field: "cost" as const, blocking: true, text: "Costo tomado del texto: confírmalo." }] }));
+    const mixed = confirmDoubt(rows, rows[1].id, "cost");
+    const result = applyShared(mixed, mixed.map((r) => r.id), { cost: "1500" });
+    expect(result.rows.map((r) => r.cost)).toEqual(["1500", "1400", "1500"]);
+    expect(result.kept).toEqual([rows[1].id]);
+    expect(result.rows.every((r) => !(r.doubts ?? []).some((d) => d.field === "cost"))).toBe(true);
+    // The same value as the text's, said by the person, confirms it.
+    const same = applyShared(rows, [rows[0].id], { cost: "1400" });
+    expect(same.applied).toEqual([rows[0].id]);
+    expect((same.rows[0].doubts ?? []).some((d) => d.field === "cost")).toBe(false);
+  });
 
   it("el costo llena las filas sin costo y respeta el que ya estaba", () => {
     const rows = three();

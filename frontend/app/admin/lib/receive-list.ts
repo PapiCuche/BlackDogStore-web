@@ -122,6 +122,9 @@ export function stageRows(preview: TextPreview, options: StageOptions, startId =
     // written as the cost by itself — it waits, with the other undecided amounts, for «Es el costo» (or «Son costos»).
     const lone = candidate.costFrom === "lone" ? [candidate.supplierCost] : [];
     const cost = options.costs && candidate.costFrom === "label" ? candidate.supplierCost : "";
+    // INV-TEXT-REVIEW-01: a cost read from a message is never authoritative by itself — the person who may see costs
+    // confirms it («Es correcto», «Confirmar los costos del texto») or types another one before the row can enter.
+    if (cost) doubts.push({ field: "cost", blocking: true, text: TEXT_COST_DOUBT });
     // A selling price only for a used device and only for who may set prices; never derived from the cost.
     const priceable = candidate.kind === "device" && line === "used" && prices;
     const price = priceable ? candidate.salePrice : "";
@@ -166,8 +169,14 @@ export function stageRows(preview: TextPreview, options: StageOptions, startId =
     // INV-TEXT-REVIEW-01: one battery or one grade for several devices is never copied onto each of them — every
     // device is measured and graded by itself. Said, so the person knows why the field is empty.
     const shared = copies > 1;
-    if (shared && line === "used" && (candidate.batteryPercent !== null || candidate.gradeText)) {
-      hints.push(`El texto da una batería o un estado para ${copies} equipos: no se copia a cada uno. Mide la batería y elige el estado de cada equipo.`);
+    const given = [
+      line === "used" && candidate.batteryPercent !== null ? "una batería" : "",
+      line === "used" && candidate.gradeText ? "un estado" : "",
+      candidate.notes.trim() ? "una observación" : "",
+    ].filter(Boolean);
+    if (shared && given.length) {
+      const said = given.length > 1 ? `${given.slice(0, -1).join(", ")} y ${given[given.length - 1]}` : given[0];
+      hints.push(`El texto da ${said} para ${copies} equipos: no se copia a cada uno. Revisa y escribe los de cada equipo.`);
     }
     if (!shared && candidate.kind === "device" && line === "used" && candidate.gradeFrom === "bare") {
       hints.push(`El texto dice «${candidate.gradeText}»: si es el estado estético, elígelo.`);
@@ -187,7 +196,7 @@ export function stageRows(preview: TextPreview, options: StageOptions, startId =
       condition: line === "used" ? "used" : "new",
       battery: shared || candidate.batteryPercent === null || line === "new" ? "" : String(candidate.batteryPercent),
       grade: "",
-      notes: candidate.notes.slice(0, UNIT_NOTES_MAX),
+      notes: shared ? "" : candidate.notes.slice(0, UNIT_NOTES_MAX),
       cost,
       price,
       publicNotes: "",
@@ -335,6 +344,22 @@ export function editRow(rows: StagedRow[], id: number, change: Partial<StagedRow
   });
 }
 
+/** INV-TEXT-REVIEW-01 · the doubt a cost read from the text carries until a person confirms or replaces it. */
+export const TEXT_COST_DOUBT = "Costo tomado del texto: confírmalo.";
+
+/** INV-TEXT-REVIEW-01 · the row's cost came from the text and nobody confirmed it yet. */
+export const textCostPending = (row: Pick<StagedRow, "doubts">): boolean => (row.doubts ?? []).some((d) => d.field === "cost");
+
+/**
+ * INV-TEXT-REVIEW-01 · «Confirmar los costos del texto»: the person who may see costs says the costs read from the
+ * text of these rows are right. Only those rows, only the cost; the SAME array when there is nothing to confirm.
+ */
+export function confirmTextCosts(rows: StagedRow[], ids: number[]): StagedRow[] {
+  const wanted = new Set(ids);
+  const pending = rows.filter((row) => wanted.has(row.id) && textCostPending(row));
+  return pending.reduce((all, row) => confirmDoubt(all, row.id, "cost"), rows);
+}
+
 /** INV-TEXT-03 · «Es correcto»: the doubt about that field goes, and the field shows as confirmed. Nothing else changes. */
 export function confirmDoubt(rows: StagedRow[], id: number, field: IssueField): StagedRow[] {
   return rows.map((row) => (row.id !== id || !(row.doubts ?? []).some((d) => d.field === field) ? row : {
@@ -424,8 +449,13 @@ export function applyShared(rows: StagedRow[], ids: number[], change: SharedChan
     if (!wanted.has(row.id)) continue;
     const update: Partial<StagedRow> = {};
     let held = false;
+    // A cost read from the text and not confirmed is not the person's: the shared cost replaces it (and, when it is
+    // the same amount, confirms it). A cost the person typed or confirmed is kept.
+    const fromText = cost !== undefined && textCostPending(row);
     if (cost !== undefined) {
-      if (row.cost.trim() && row.cost.trim() !== cost) held = true;
+      if (fromText) {
+        if (row.cost.trim() !== cost) update.cost = cost;
+      } else if (row.cost.trim() && row.cost.trim() !== cost) held = true;
       else if (!row.cost.trim()) update.cost = cost;
     }
     if (price !== undefined && takesUnitPrice(row)) {
@@ -434,9 +464,10 @@ export function applyShared(rows: StagedRow[], ids: number[], change: SharedChan
     }
     if (colour !== undefined && norm(row.colour) !== norm(colour)) update.colour = colour;
     if (held) kept.push(row.id);
-    if (!Object.keys(update).length) continue;
+    if (!Object.keys(update).length && !fromText) continue;
     applied.push(row.id);
-    next = editRow(next, row.id, update);
+    if (Object.keys(update).length) next = editRow(next, row.id, update);
+    if (fromText) next = confirmDoubt(next, row.id, "cost");
   }
   return { rows: applied.length ? next : rows, applied, kept };
 }

@@ -125,6 +125,16 @@ it('el paso de pegar dice que reconocer un mensaje no es una compra ni una recep
 
 it('cada fila dice su estado con palabras, el avance cuenta los listos y el filtro deja sólo lo que hay que resolver', async () => {
   const u = await paste(MESSAGE);
+  // The cost read from the text is «Por confirmar» and does not enter until confirmed (never authoritative by itself).
+  await waitFor(() => expect(document.querySelector('[data-review-state="to_confirm"]')).toHaveTextContent('Por confirmar'));
+  expect(screen.getByLabelText('Avance de la revisión')).toHaveTextContent('0 de 3 listos');
+  expect(screen.getByText('Costo S/ 1650 (del texto, por confirmar)')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Nada listo todavía' })).toBeDisabled();
+  // «Sólo pendientes» keeps what is to confirm too.
+  await u.click(screen.getByLabelText('Sólo pendientes (por confirmar, incompletos y conflictos)'));
+  expect(document.querySelectorAll('[data-review-state]')).toHaveLength(3);
+  await u.click(screen.getByLabelText('Sólo pendientes (por confirmar, incompletos y conflictos)'));
+  await u.click(screen.getByRole('button', { name: 'Confirmar el costo tomado del texto' }));
   await waitFor(() => expect(screen.getByLabelText('Avance de la revisión')).toHaveTextContent('1 de 3 listos'));
   expect(screen.getByLabelText('Avance de la revisión')).toHaveTextContent(/datos pendientes/);
   const byState = screen.getByRole('list', { name: 'Filas por estado de revisión' });
@@ -138,7 +148,7 @@ it('cada fila dice su estado con palabras, el avance cuenta los listos y el filt
   expect(screen.getByText('Falta: serie, IMEI')).toBeInTheDocument();
   expect(screen.getByText(/Varias variantes del catálogo coinciden/)).toBeInTheDocument();
 
-  await u.click(screen.getByLabelText('Sólo incompletos y conflictos'));
+  await u.click(screen.getByLabelText('Sólo pendientes (por confirmar, incompletos y conflictos)'));
   expect(document.querySelector('[data-review-state="ready"]')).toBeNull();
   expect(document.querySelectorAll('[data-review-state]')).toHaveLength(2);
   // Filtering changes nothing: the ready device is still added.
@@ -167,6 +177,7 @@ it('datos comunes del grupo: un costo para los tres equipos, nunca su serie, IME
 
 it('antes de confirmar se ve lo que quedará en el Kardex, calculado de las líneas', async () => {
   const u = await paste([COMPLETE(1), COMPLETE(2).replace('1650', '1700.50')].join('\n\n'));
+  await u.click(await screen.findByRole('button', { name: 'Confirmar los 2 costos tomados del texto' }));
   await waitFor(() => expect(screen.getByLabelText('Avance de la revisión')).toHaveTextContent('2 de 2 listos'));
   await u.click(screen.getByRole('button', { name: 'Agregar 2 equipos listos a la recepción' }));
   await u.click(screen.getByRole('button', { name: /Siguiente: revisar/ }));
@@ -180,6 +191,7 @@ it('antes de confirmar se ve lo que quedará en el Kardex, calculado de las lín
 it('un equipo vendido por la empresa es un conflicto con su camino a la devolución, y no se puede confirmar', async () => {
   soldFirst = true;
   const u = await paste(COMPLETE(1));
+  await u.click(await screen.findByRole('button', { name: 'Confirmar el costo tomado del texto' }));
   await waitFor(() => expect(screen.getByLabelText('Avance de la revisión')).toHaveTextContent('1 de 1 listos'));
   await u.click(screen.getByRole('button', { name: 'Agregar 1 equipo listo a la recepción' }));
   await u.click(screen.getByRole('button', { name: /Siguiente: revisar/ }));

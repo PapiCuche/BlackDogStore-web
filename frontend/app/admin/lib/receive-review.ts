@@ -12,7 +12,9 @@
  *   RECONOCIDO            ready to enter, but something the list filled on its own was never confirmed;
  *   LISTO PARA REGISTRAR  ready, nothing left to look at.
  *
- * Only RECONOCIDO and LISTO enter the receipt («Agregar … a la recepción» takes exactly the `ready` bucket).
+ * RECONOCIDO and LISTO enter the receipt («Agregar … a la recepción» takes exactly the `ready` bucket), and so does a
+ * POR CONFIRMAR whose only reason is a notice that never blocks (`Review.enters`). A cost read from the text is a
+ * blocking doubt until a person confirms it: never authoritative by itself.
  * `kardexPreview` reads the receipt's lines as the server will write them (one entry movement per line, in the
  * receipt's branch) — computed here, written by nobody until «Confirmar recepción».
  */
@@ -46,6 +48,11 @@ export type Review = {
   conflicts: string[];
   /** What waits for a «sí» (POR CONFIRMAR / RECONOCIDO). */
   confirm: string[];
+  /**
+   * Whether «Agregar … a la recepción» takes the row now (its bucket is `ready`). Always true for RECONOCIDO and LISTO;
+   * also true for a POR CONFIRMAR whose only reason is a notice that never blocks (an article of the other line).
+   */
+  enters: boolean;
 };
 
 const unique = (values: string[]) => [...new Set(values)];
@@ -79,7 +86,10 @@ export function reviewRow(item: RowEvaluation, match: MatchResult | MatchKind | 
       } else confirm.push(FIELD_NAME.amount);
     } else missing.push(FIELD_NAME[issue.field] ?? issue.field);
   }
-  const unconfirmed = issues.some((i) => i.kind === "warn" && (i.code === "doubt" || i.field === "product"));
+  // An article of the other line (new article, used row) is a notice that never blocks (owner's rule: said, never
+  // forced) — but it is not green: it waits for a look, with its reason.
+  for (const issue of issues) if (issue.kind === "warn" && issue.field === "product") confirm.push(issue.text);
+  const unconfirmed = issues.some((i) => i.kind === "warn" && i.code === "doubt");
   const state: ReviewState = conflicts.length ? "conflict"
     : missing.length ? "incomplete"
       : confirm.length || item.bucket !== "ready" ? "to_confirm"
@@ -87,15 +97,15 @@ export function reviewRow(item: RowEvaluation, match: MatchResult | MatchKind | 
   if (state === "recognized") {
     confirm.push(...issues.filter((i) => i.kind === "warn" && i.code === "doubt").map((i) => FIELD_NAME[i.field] ?? i.field));
   }
-  return { state, missing: unique(missing), conflicts: unique(conflicts), confirm: unique(confirm) };
+  return { state, missing: unique(missing), conflicts: unique(conflicts), confirm: unique(confirm), enters: item.bucket === "ready" };
 }
 
-/** A state that a person must act on before the row can be received at all. */
-export const needsAttention = (state: ReviewState): boolean => state === "conflict" || state === "incomplete";
+/** A state that still waits for a person: «Sólo pendientes» shows these (por confirmar, incompletos y conflictos). */
+export const needsAttention = (state: ReviewState): boolean => state === "conflict" || state === "incomplete" || state === "to_confirm";
 
 export type ReviewProgress = {
   total: number;
-  /** RECONOCIDO + LISTO: what «Agregar a la recepción» takes now. */
+  /** The rows «Agregar a la recepción» takes now (`enters`). */
   ready: number;
   byState: Record<ReviewState, number>;
   /** Missing or wrong fields plus conflicts, summed over the rows: «7 datos pendientes». */
@@ -105,13 +115,15 @@ export type ReviewProgress = {
 export function reviewProgress(reviews: Review[]): ReviewProgress {
   const byState: Record<ReviewState, number> = { conflict: 0, incomplete: 0, to_confirm: 0, recognized: 0, ready: 0 };
   let pendingFields = 0;
+  let ready = 0;
   for (const review of reviews) {
     byState[review.state] += 1;
+    if (review.enters) ready += 1;
     if (review.state !== "recognized" && review.state !== "ready") {
       pendingFields += review.missing.length + review.conflicts.length + review.confirm.length;
     }
   }
-  return { total: reviews.length, ready: byState.recognized + byState.ready, byState, pendingFields };
+  return { total: reviews.length, ready, byState, pendingFields };
 }
 
 // ── What «Confirmar recepción» will write ─────────────────────────────────

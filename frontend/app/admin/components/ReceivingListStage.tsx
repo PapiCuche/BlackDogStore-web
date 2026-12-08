@@ -25,7 +25,7 @@ import {
   applyChoice, applyGrades, applyMatches, chunk, classify, commitRows, confirmDoubt, editRow, evaluateRows, FIELD_LABEL, groupRows,
   MAX_STAGED, nextPending, nextRowId, nextScanTarget, leadIssue, optionToProduct, pendingItems, proposalRowsFor, resolveAmount,
   rowSignature, stageRows, summarize, withoutRepeats, forgetSources, mergeChoice, bulkTargets, applyPrice, priceSummary, takesUnitPrice, type Group, type IssueField, type MatchKind, type PasteState, type Pending,
-  type RowEvaluation, type StagedRow, applyShared, type SharedChange,
+  type RowEvaluation, type StagedRow, applyShared, type SharedChange, confirmTextCosts, textCostPending,
 } from "../lib/receive-list";
 import { needsAttention, REVIEW_LABEL, REVIEW_ORDER, reviewProgress, reviewRow, type Review, type ReviewState } from "../lib/receive-review";
 import type { CosmeticGradeRow } from "../lib/internal-api";
@@ -347,6 +347,14 @@ export function ReceivingListStage({ paste, onPaste, rows, onRows, lines, onLine
     setNotice(`Precio de venta S/ ${bulkPriceValue} puesto en ${plural(ids.length, "equipo", "equipos")}. Puedes corregir cada uno en su fila.`);
   }
 
+  /** INV-TEXT-REVIEW-01 · «Confirmar los costos del texto»: an explicit «sí» of who may see costs, for the rows on screen. */
+  function confirmCosts() {
+    const ids = textCosts.map((r) => r.id);
+    if (!ids.length) return;
+    onRows((current) => confirmTextCosts(current, ids));
+    setNotice(`Se confirmaron los costos tomados del texto de ${plural(ids.length, "fila", "filas")}. Puedes corregir cada uno en su fila.`);
+  }
+
   /** INV-TEXT-REVIEW-01 · «Usar para N equipos» of a group: cost, price or colour; never identifiers, battery or grade. */
   function applyToGroup(group: Group, change: SharedChange) {
     const ids = group.rows.filter((r) => !heldIds.has(r.id)).map((r) => r.id);
@@ -429,6 +437,8 @@ export function ReceivingListStage({ paste, onPaste, rows, onRows, lines, onLine
   const doubtCount = active.filter((r) => (r.doubts ?? []).length).length;
   const correctedCount = active.filter((r) => (r.corrected ?? []).length).length;
   const withAmounts = active.filter((r) => (r.amounts ?? []).length);
+  // INV-TEXT-REVIEW-01: costs read from the text wait for an explicit confirmation (never authoritative by themselves).
+  const textCosts = costs ? active.filter(textCostPending) : [];
   // INV-TEXT-03 review: the bulk decisions never overwrite a labelled cost or price; those rows are counted apart.
   const singleAmount = costs ? bulkTargets(active, "cost") : [];
   const priceable = prices ? bulkTargets(active, "price") : [];
@@ -584,10 +594,20 @@ export function ReceivingListStage({ paste, onPaste, rows, onRows, lines, onLine
               </ul>
               <label className="flex min-h-11 items-center gap-2 font-semibold text-foreground">
                 <input type="checkbox" checked={onlyAttention} onChange={(e) => setOnlyAttention(e.target.checked)} className="h-5 w-5" />
-                Sólo incompletos y conflictos
+                Sólo pendientes (por confirmar, incompletos y conflictos)
               </label>
-              {onlyAttention && progress.byState.conflict + progress.byState.incomplete === 0 ? (
-                <p role="status" className="text-muted">No hay filas incompletas ni en conflicto.</p>
+              {onlyAttention && progress.byState.conflict + progress.byState.incomplete + progress.byState.to_confirm === 0 ? (
+                <p role="status" className="text-muted">No hay filas por confirmar, incompletas ni en conflicto.</p>
+              ) : null}
+              {textCosts.length ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="text-foreground">
+                    {`${plural(textCosts.length, "fila tiene", "filas tienen")} un costo tomado del texto: no entra${textCosts.length === 1 ? "" : "n"} hasta que lo confirmes o lo corrijas.`}
+                  </p>
+                  <button type="button" className={BIG} onClick={confirmCosts}>
+                    {`Confirmar ${textCosts.length === 1 ? "el costo tomado" : `los ${textCosts.length} costos tomados`} del texto`}
+                  </button>
+                </div>
               ) : null}
             </div>
             <ul className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4" aria-label="Avance de la lista">
@@ -1122,7 +1142,11 @@ function RowItem({
           Open, the same price is the field of «Información comercial»: never two fields for one value. */}
       {!open && device && usedLine ? (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-bd-border px-3 py-2 text-xs">
-          {costs && row.cost.trim() ? <span className="text-muted">Costo S/ {row.cost.trim()}</span> : null}
+          {costs && row.cost.trim() ? (
+            <span className={textCostPending(row) ? "text-warning" : "text-muted"}>
+              Costo S/ {row.cost.trim()}{textCostPending(row) ? " (del texto, por confirmar)" : ""}
+            </span>
+          ) : null}
           {prices ? (
             <>
               <label className="flex items-center gap-2">
@@ -1173,7 +1197,7 @@ function SharedValues({ count, costs, price, colour, onApply }: {
     <details className="rounded-lg border border-bd-border p-3 text-xs">
       <summary className="min-h-11 cursor-pointer py-2 font-semibold text-foreground">{`Datos comunes para los ${each}`}</summary>
       <p className="text-muted">
-        Sólo se llenan las filas que no tienen ese dato. La serie, el IMEI, la batería y el estado de cada equipo se escriben uno por uno.
+        Sólo se llenan las filas que no tienen ese dato (un costo tomado del texto y sin confirmar se reemplaza). La serie, el IMEI, la batería y el estado de cada equipo se escriben uno por uno.
       </p>
       <div role="group" aria-label={`Datos comunes para los ${each}`} className="mt-2 grid gap-3 sm:grid-cols-3">
         {costs ? (

@@ -664,7 +664,8 @@ describe("INV-TEXT-03 · importes, dudas y correcciones en la lista de la recepc
 
   it("el precio de venta viaja sólo en un artículo seminuevo y sólo con permiso; nunca se copia del costo", () => {
     const [row] = stage("iPhone 11 128 negro sem\nCosto: 1200\nPrecio de venta: 1650\nNS: FAKE000124", { costs: true, prices: true });
-    const used = applyChoice([{ ...row, imei: IMEIS[4] }], groupRows([row])[0].key, I13);
+    // INV-TEXT-REVIEW-01: the cost read from the text enters only once confirmed.
+    const used = applyChoice(confirmDoubt([{ ...row, imei: IMEIS[4] }], row.id, "cost"), groupRows([row])[0].key, I13);
     const { lines } = commitRows(used, [], { costs: true, prices: true });
     const origin = { branch: 1, supplier: null, document_ref: "", notes: "" };
     expect(buildReceiptBody(origin, lines, { costs: true, prices: true }).body.lines[0]).toMatchObject({
