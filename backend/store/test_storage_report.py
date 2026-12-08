@@ -27,6 +27,7 @@ class StorageReportTest(RetentionBase):
 
     def test_the_simulation_says_what_would_happen_and_writes_nothing(self):
         before = (StorefrontImage.objects.count(), AdminAuditLog.objects.count(), UnitPhoto.objects.count())
+        files = {p.pk: (p.image_url, self.stored(p).storage_key) for p in (self.primary, self.back, self.defect)}
         res = self.get()
         self.assertEqual(res.status_code, 200, res.content)
         body = res.json()
@@ -37,6 +38,11 @@ class StorageReportTest(RetentionBase):
         self.assertEqual(before, (StorefrontImage.objects.count(), AdminAuditLog.objects.count(),
                                   UnitPhoto.objects.count()))
         self.assertFalse(MediaRetentionRun.objects.exists())
+        for photo in (self.primary, self.back, self.defect):
+            url, key = files[photo.pk]
+            photo.refresh_from_db()
+            self.assertEqual((photo.image_url, photo.retention_stage), (url, 'original'))
+            self.assertTrue(self.exists(key), 'the simulation must leave every file on disk')
 
     def test_after_a_pass_it_shows_the_saving_and_the_last_run(self):
         OrderUnit.objects.filter(unit=self.unit).update(left_at=timezone.now() - timedelta(days=10))
