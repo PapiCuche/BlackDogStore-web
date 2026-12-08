@@ -167,8 +167,22 @@ def held(unit) -> bool:
     return UnitEvidenceHold.objects.filter(unit=unit, released_at__isnull=True).exists()
 
 
-def decide(photo: UnitPhoto, *, now, policy: Policy) -> Decision:
-    """What the policy would do with `photo` now, and why not when it would do nothing."""
+def _unit_checks(unit) -> tuple[OrderUnit | None, tuple[str, ...]]:
+    """The device-level checks: its current sale (handover), a hold, an open service order."""
+    handed, reasons = _sale(unit)
+    if held(unit):
+        reasons.append('hold')
+    if _open_service(unit):
+        reasons.append('open_service')
+    return handed, tuple(reasons)
+
+
+def decide(photo: UnitPhoto, *, now, policy: Policy, unit_cache: dict | None = None) -> Decision:
+    """
+    What the policy would do with `photo` now, and why not when it would do nothing. `unit_cache` lets the
+    read-only simulation check each device once for all its photos (review of #530); the apply path never passes it,
+    so it always checks again under the device lock.
+    """
     unit = photo.unit
     decision = Decision(photo_id=photo.pk, unit_id=unit.pk, company_id=photo.company_id, action='keep')
     if storefront_media.managed_public_id(photo.image_url) is None:
@@ -180,13 +194,15 @@ def decide(photo: UnitPhoto, *, now, policy: Policy) -> Decision:
             photo.retention_stage == UnitPhoto.STAGE_COMPACT and policy.term is None):
         decision.reasons = ['done']
         return decision
-    handed, reasons = _sale(unit)
+    if unit_cache is None:
+        handed, unit_reasons = _unit_checks(unit)
+    else:
+        if unit.pk not in unit_cache:
+            unit_cache[unit.pk] = _unit_checks(unit)
+        handed, unit_reasons = unit_cache[unit.pk]
+    reasons = list(unit_reasons)
     if handed is not None:
         decision.sold_at = handed.left_at
-    if held(unit):
-        reasons.append('hold')
-    if _open_service(unit):
-        reasons.append('open_service')
     if photo.view == UnitPhoto.VIEW_DEFECT:
         reasons.append('evidence_defect')
     if not reasons and storefront_media.reference_count(storefront_media.managed_public_id(photo.image_url)) > 1:
@@ -242,10 +258,12 @@ def plan(*, company=None, now=None) -> list[Decision]:
     """Every decision, without writing anything: the simulation."""
     now = now or timezone.now()
     policies: dict[int, Policy] = {}
+    units: dict = {}
     out = []
     for photo in candidates(company):
-        policy = policies.setdefault(photo.company_id, policy_for(photo.company_id))
-        out.append(decide(photo, now=now, policy=policy))
+        if photo.company_id not in policies:
+            policies[photo.company_id] = policy_for(photo.company_id)
+        out.append(decide(photo, now=now, policy=policies[photo.company_id], unit_cache=units))
     return out
 
 

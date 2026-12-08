@@ -177,6 +177,24 @@ class CompactionTest(RetentionBase):
         self.assertEqual(self.apply()['done'], {})
 
 
+class PlanCostTest(RetentionBase):
+    def test_the_simulation_checks_each_device_once_not_each_photo(self):
+        # Review of #530: the storage panel runs the simulation on every read; the device-level checks (its sale,
+        # holds, service orders) must not be repeated for each of its photos.
+        with mock.patch.object(retention, '_sale', wraps=retention._sale) as sale, \
+                mock.patch.object(retention, '_open_service', wraps=retention._open_service) as service, \
+                mock.patch.object(retention, 'held', wraps=retention.held) as hold:
+            decided = retention.plan(company=self.company)
+        units = {d.unit_id for d in decided}
+        self.assertGreater(len(decided), len(units))
+        self.assertEqual((sale.call_count, service.call_count, hold.call_count), (len(units),) * 3)
+
+    def test_the_cache_never_leaks_one_photo_s_reasons_into_another(self):
+        decided = self.decisions()
+        self.assertEqual(decided[self.defect.pk].reasons, ['evidence_defect'])
+        self.assertNotIn('evidence_defect', decided[self.back.pk].reasons)
+
+
 class BlockedTest(RetentionBase):
     """Each failed check keeps every photo of the device and says why."""
 
