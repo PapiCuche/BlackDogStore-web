@@ -122,11 +122,23 @@ const NOTIFICATIONS: FieldProps[] = [
   }),
 ];
 
+// MEDIA-OPT-01 (D-MED-3) — how this company's public pictures are encoded, inside the platform's bounds.
+const IMAGES: FieldProps[] = [
+  FIELD("Calidad de las fotos (70–95)", "image_quality", {
+    placeholder: "Sin número: 88, la de la plataforma",
+    hint: "Calidad JPEG y WebP de las fotos que subes a partir de ahora. Más alta pesa más. No cambia las ya subidas ni las evidencias, y un PNG o un recorte no pierde nada.",
+  }),
+  FIELD("Lado mayor de las fotos (1200–2400 px)", "image_max_edge", {
+    placeholder: "Sin número: 2400 px, el de la plataforma",
+    hint: "Una foto más grande se reduce a este tamaño al subirla; una más pequeña nunca se amplía. La tienda sirve a cada pantalla la medida que necesita.",
+  }),
+];
+
 // No se pinta con el formulario genérico: es una imagen que se sube, no un texto.
 const DOCUMENTS: FieldProps[] = [FIELD("Logotipo de los comprobantes", "document_logo_url")];
 
 const ALL_FIELDS = [
-  ...GENERAL, ...CONTACT, ...BRANDING, ...POLICIES, ...NOTIFICATIONS, ...DOCUMENTS,
+  ...GENERAL, ...CONTACT, ...BRANDING, ...POLICIES, ...NOTIFICATIONS, ...IMAGES, ...DOCUMENTS,
 ];
 
 function draftFrom(config: CompanyConfiguration): Draft {
@@ -383,6 +395,7 @@ function SettingsContent({ user, ctx }: { user: InternalContext["user"]; ctx: In
     ["Branding", "Logo y paleta de la tienda pública.", BRANDING],
     ["Políticas", "Textos y enlaces que aparecen en tus documentos.", POLICIES],
     ["Notificaciones", "Avisos internos de esta empresa.", NOTIFICATIONS],
+    ["Imágenes", "Cómo se guardan las fotos que subes a la tienda.", IMAGES],
   ];
 
   return (

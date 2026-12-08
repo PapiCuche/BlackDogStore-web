@@ -190,7 +190,7 @@ def add_image(*, product, actor, uploaded, alt_text='', request=None) -> Product
         )
     raw = storefront_media.read_upload(uploaded)
     stored = storefront_media.store(
-        company=product.company, actor=actor, raw=raw, request=request,
+        company=product.company, actor=actor, raw=raw, request=request, prefer_webp=True,
     )
     try:
         with transaction.atomic():

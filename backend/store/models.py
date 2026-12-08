@@ -4167,6 +4167,24 @@ class CompanySettings(models.Model):
     # this column keeps inserting settings rows while `migrate` runs.
     publication_requires_image = models.BooleanField(default=False, db_default=False)
 
+    # MEDIA-OPT-01 (D-MED-3, docs/adr-media-retention.md §3) — how THIS company's public pictures are encoded: the
+    # JPEG/WebP quality and the longest side, inside the platform's bounds (70–95, 1200–2400 px; the database repeats
+    # them). NULL = the platform's (`storefront_media.DEFAULT_*`). Never an evidence: it has its own pipeline.
+    image_quality = models.PositiveSmallIntegerField(
+        null=True, blank=True, validators=[MinValueValidator(70), MaxValueValidator(95)])
+    image_max_edge = models.PositiveSmallIntegerField(
+        null=True, blank=True, validators=[MinValueValidator(1200), MaxValueValidator(2400)])
+    # MEDIA-OPT-01 · C+D (docs/adr-media-retention.md §4) — the COMMERCIAL photos of a used device once its sale
+    # concluded. Off and empty as created: nothing is compacted or removed until the company says so (the pilot
+    # writes 6 months in Configuración; never a platform value). `used_photo_legal_retention_months`: a legal or
+    # contractual term; the longer of the two prevails. Evidence (a «Defecto» photo, service evidence, trade-in
+    # photos, fiscal documents) is never touched by this policy.
+    used_photo_compact_after_sale = models.BooleanField(default=False, db_default=False)
+    used_photo_retention_months = models.PositiveSmallIntegerField(
+        null=True, blank=True, validators=[MinValueValidator(1), MaxValueValidator(120)])
+    used_photo_legal_retention_months = models.PositiveSmallIntegerField(
+        null=True, blank=True, validators=[MinValueValidator(1), MaxValueValidator(240)])
+
     # DEVICE-COMMERCE-01 — owner's decision of 2026-10-15: how long the web
     # holds a device is the company's, per channel. The values as created are
     # the ones every shop had (15 in the cart, 45 once checked out, never past
@@ -4247,6 +4265,24 @@ class CompanySettings(models.Model):
             models.CheckConstraint(
                 condition=models.Q(supplier_price_round_to__gte=1, supplier_price_round_to__lte=100000),
                 name='companysettings_supplier_round_to_positive',
+            ),
+            # MEDIA-OPT-01: the API's bounds, again in the database (NULL passes: the platform's encoding).
+            models.CheckConstraint(
+                condition=models.Q(image_quality__gte=70, image_quality__lte=95),
+                name='companysettings_image_quality_70_95',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(image_max_edge__gte=1200, image_max_edge__lte=2400),
+                name='companysettings_image_max_edge_1200_2400',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(used_photo_retention_months__gte=1, used_photo_retention_months__lte=120),
+                name='companysettings_used_photo_retention_1_120',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(used_photo_legal_retention_months__gte=1,
+                                   used_photo_legal_retention_months__lte=240),
+                name='companysettings_used_photo_legal_retention_1_240',
             ),
         ]
 
@@ -14263,6 +14299,16 @@ class UnitPhoto(models.Model):
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
     )
     created_at = models.DateTimeField(auto_now_add=True)
+    # MEDIA-OPT-01 · C+D — what the sold-device photo policy did to THIS photo's file (`used_photo_retention`): the
+    # file as uploaded, a compact copy after the sale, or the history thumbnail of the primary photo after the term.
+    STAGE_ORIGINAL = 'original'
+    STAGE_COMPACT = 'compact'
+    STAGE_THUMBNAIL = 'thumbnail'
+    STAGE_CHOICES = [(STAGE_ORIGINAL, 'Original'), (STAGE_COMPACT, 'Compacta'), (STAGE_THUMBNAIL, 'Miniatura')]
+    retention_stage = models.CharField(max_length=10, choices=STAGE_CHOICES, default=STAGE_ORIGINAL,
+                                       db_default=STAGE_ORIGINAL)
+    #: Bytes of the file as uploaded, written the first time the policy replaces it. NULL = never replaced.
+    original_byte_size = models.PositiveIntegerField(null=True, blank=True)
 
     class Meta:
         ordering = ['sort_order', 'pk']
@@ -15277,3 +15323,104 @@ class ExternalFiscalReceipt(models.Model):
     @property
     def is_live(self) -> bool:
         return self.status == self.STATUS_REGISTERED
+
+
+# ---------------------------------------------------------------------------
+# MEDIA-OPT-01 · C+D — sold used-device photos: holds and the record of what was done
+# ---------------------------------------------------------------------------
+
+class UnitEvidenceHold(models.Model):
+    """
+    A hold on ONE device's photos (docs/adr-media-retention.md §4, check 6): a dispute, a legal obligation, an open
+    warranty matter or an administrative decision. While it is active (`released_at` NULL) the sold-device photo
+    policy neither compacts nor removes any photo of the device. Placed and released with a reason, by somebody who
+    holds `inventory.units.evidence_hold` (an explicit grant), and audited. Never deleted: released.
+    """
+
+    KIND_DISPUTE = 'dispute'
+    KIND_LEGAL = 'legal'
+    KIND_WARRANTY = 'warranty'
+    KIND_ADMINISTRATIVE = 'administrative'
+    KIND_CHOICES = [(KIND_DISPUTE, 'Disputa o reclamo'), (KIND_LEGAL, 'Obligación legal'),
+                    (KIND_WARRANTY, 'Garantía'), (KIND_ADMINISTRATIVE, 'Retención administrativa')]
+
+    company = models.ForeignKey(Company, on_delete=models.PROTECT, related_name='+')
+    unit = models.ForeignKey('store.StockUnit', on_delete=models.PROTECT, related_name='evidence_holds')
+    kind = models.CharField(max_length=16, choices=KIND_CHOICES)
+    reason = models.CharField(max_length=300)
+    placed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                  related_name='+')
+    placed_at = models.DateTimeField(default=timezone.now)
+    release_reason = models.CharField(max_length=300, blank=True, default='', db_default='')
+    released_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                    related_name='+')
+    released_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-placed_at', '-pk']
+        constraints = [
+            models.UniqueConstraint(fields=['unit'], condition=models.Q(released_at__isnull=True),
+                                    name='unit_evidence_hold_one_active'),
+            models.CheckConstraint(condition=~models.Q(reason=''), name='unit_evidence_hold_has_reason'),
+            models.CheckConstraint(condition=models.Q(released_at__isnull=True) | ~models.Q(release_reason=''),
+                                   name='unit_evidence_hold_release_has_reason'),
+        ]
+
+    def save(self, *args, **kwargs):
+        if self.unit.company_id != self.company_id:
+            raise ValueError('La retención y el equipo son de empresas distintas.')
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValueError('Una retención no se borra: se libera, con motivo.')
+
+
+class MediaRetentionRun(models.Model):
+    """One APPLIED pass of the sold-device photo policy (a simulation writes nothing). `summary` per company id."""
+
+    started_at = models.DateTimeField(default=timezone.now)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    summary = models.JSONField(default=dict)
+    error = models.CharField(max_length=300, blank=True, default='')
+
+    class Meta:
+        ordering = ['-started_at', '-pk']
+
+
+class MediaRetentionEvent(models.Model):
+    """
+    What one pass did to one photo (docs/adr-media-retention.md §5): company, device, photo, the file before and
+    after, bytes before and after, the sale date, the eligibility date and the outcome. Never a private address, a
+    customer or an identifier of the device beyond its row.
+    """
+
+    ACTION_COMPACTED = 'compacted'
+    ACTION_THUMBNAIL = 'thumbnail'
+    ACTION_PURGED = 'purged'
+    ACTION_ERROR = 'error'
+    ACTION_CHOICES = [(ACTION_COMPACTED, 'Compactada'), (ACTION_THUMBNAIL, 'Miniatura de historial'),
+                      (ACTION_PURGED, 'Eliminada'), (ACTION_ERROR, 'Error')]
+
+    run = models.ForeignKey(MediaRetentionRun, on_delete=models.PROTECT, related_name='events')
+    company = models.ForeignKey(Company, on_delete=models.PROTECT, related_name='+')
+    unit = models.ForeignKey('store.StockUnit', on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    photo_id = models.PositiveBigIntegerField()
+    view = models.CharField(max_length=8, blank=True, default='')
+    action = models.CharField(max_length=10, choices=ACTION_CHOICES)
+    file_before = models.CharField(max_length=32, blank=True, default='')
+    file_after = models.CharField(max_length=32, blank=True, default='')
+    bytes_before = models.PositiveIntegerField(default=0)
+    bytes_after = models.PositiveIntegerField(default=0)
+    sold_at = models.DateTimeField(null=True, blank=True)
+    eligible_on = models.DateField(null=True, blank=True)
+    detail = models.CharField(max_length=300, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at', '-pk']
+        indexes = [models.Index(fields=['company', 'created_at'])]
+
+    @property
+    def bytes_freed(self) -> int:
+        return max(0, self.bytes_before - self.bytes_after)
+

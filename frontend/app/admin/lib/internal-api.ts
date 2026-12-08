@@ -361,6 +361,9 @@ export type CompanySettingsPayload = {
   warranty_policy_url: string;
   /** USED-READY-01: default warranty days of a used device; null = only the policy text. */
   used_warranty_days?: number | null;
+  /** MEDIA-OPT-01: JPEG/WebP quality (70–95) and longest side (1200–2400 px) of new public pictures; null = platform's. */
+  image_quality?: number | null;
+  image_max_edge?: number | null;
   terms_url: string;
   privacy_url: string;
   order_notification_email: string;
@@ -2234,13 +2237,16 @@ export type StorefrontImage = {
 };
 
 /** Lo que el servidor acepta. El tipo lo decide él al decodificar, no el nombre. */
-export const STOREFRONT_IMAGE_ACCEPT = "image/png,image/jpeg,image/webp";
+export const STOREFRONT_IMAGE_ACCEPT = "image/png,image/jpeg,image/webp,image/heic,image/heif";
 
 export async function uploadStorefrontImage(
-  file: File, companyId?: number | null,
+  file: File, companyId?: number | null, options: { webOnly?: boolean } = {},
 ): Promise<StorefrontImage> {
   const form = new FormData();
   form.append("file", file);
+  // MEDIA-OPT-01: a picture only the web shows (hero, categories, campaigns) may be stored as lossless WebP. The
+  // document logo never says it: it travels in e-mails and on paper.
+  if (options.webOnly) form.append("purpose", "web");
   // Sin `Content-Type`: con un `FormData` lo escribe el navegador, con el
   // boundary que separa las partes. Fijarlo a mano —aunque sea vacío— hace que
   // el servidor reciba un cuerpo que no sabe partir y responda 415.

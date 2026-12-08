@@ -1978,6 +1978,10 @@ class CompanySettingsSerializer(serializers.ModelSerializer):
             # INVENTORY-UNIFIED-01 — whether publishing in bulk asks for a
             # picture. Off as created; `company.manage`, like the rest.
             'publication_requires_image',
+            # MEDIA-OPT-01 (D-MED-3) — quality and longest side of the company's public pictures (empty = platform's).
+            'image_quality', 'image_max_edge',
+            # MEDIA-OPT-01 · C+D — the sold used-device photo policy (off / empty as created).
+            'used_photo_compact_after_sale', 'used_photo_retention_months', 'used_photo_legal_retention_months',
             # DEVICE-COMMERCE-01 (owner, 2026-10-15) — how long the web holds a
             # device, per channel, and whether the web may sell on order while
             # the shelf has it. Changing them takes `settings.manage` too.
@@ -2015,8 +2019,10 @@ class CompanySettingsSerializer(serializers.ModelSerializer):
         if hasattr(data, 'get') and isinstance(data.get('used_warranty_days'), str) \
                 and not data.get('used_warranty_days').strip():
             data = {**data, 'used_warranty_days': None}
-        # SUPPLY-MARGIN-01 — an empty margin or step is «none», like the warranty days above.
-        for field in SUPPLIER_PRICING_FIELDS:
+        # SUPPLY-MARGIN-01 — an empty margin or step is «none», like the warranty days above. MEDIA-OPT-01: the same
+        # for the image quality and longest side.
+        for field in (*SUPPLIER_PRICING_FIELDS, 'image_quality', 'image_max_edge', 'used_photo_retention_months',
+                      'used_photo_legal_retention_months'):
             if hasattr(data, 'get') and isinstance(data.get(field), str) and not data.get(field).strip():
                 data = {**data, field: None}
         return super().to_internal_value(data)

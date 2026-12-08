@@ -181,7 +181,7 @@ export type ProductImagePatch = {
 };
 
 /** Lo que el servidor acepta. Aquí sólo evita un viaje que acabaría en rechazo. */
-export const PRODUCT_IMAGE_ACCEPT = "image/png,image/jpeg,image/webp";
+export const PRODUCT_IMAGE_ACCEPT = "image/png,image/jpeg,image/webp,image/heic,image/heif";
 export const PRODUCT_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
 
 async function galleryError(res: Response, fallback: string): Promise<Error> {

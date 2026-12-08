@@ -326,10 +326,13 @@ def read_inside(root: Path, value: str) -> tuple[bytes, tuple[int, int]]:
     return raw, (info.st_dev, info.st_ino)
 
 
-def _hashes(raw: bytes) -> tuple[str, set[str]]:
-    """The source's sha256 and every hash its stored form may have: the source's and its re-encoding's."""
+def _hashes(raw: bytes, *, company=None) -> tuple[str, set[str]]:
+    """
+    The source's sha256 and every hash its stored form may have: the source's and its re-encoding's — with the
+    company's own quality and longest side (MEDIA-OPT-01, review of #528), as `storefront_media.store` encodes it.
+    """
     try:
-        processed = storefront_media.process(raw)
+        processed = storefront_media.process(raw, **storefront_media.company_encoding(company))
     except storefront_media.StorefrontImageError as exc:
         raise RowError(str(exc)) from None
     source = hashlib.sha256(raw).hexdigest()
@@ -421,7 +424,7 @@ def validate(company, rows: list[dict], root: Path) -> list[Row]:
             except finish_media.FinishMediaError as exc:
                 raise RowError(str(exc)) from None
             raw, row.identity = read_inside(root, _text(data.get('file')))
-            row.sha256, row.digests = _hashes(raw)
+            row.sha256, row.digests = _hashes(raw, company=company)
             del raw
 
             finish = (row.model.pk, row.colour.pk)
