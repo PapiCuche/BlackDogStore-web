@@ -10,6 +10,8 @@
   - el plazo de 6 meses.
 - Programar el comando requiere «GO alta limpieza fotos seminuevos vendidos prod-02».
 - Pendiente de implementar: la pantalla (y su API) para poner y liberar la retención de fotos de un equipo.
+- Pendiente del propietario: D-MED-9 (¿compactación reversible?), ADR §9.
+- Producción sigue en R21 `28921a70` (esquema 0213) hasta otra release con su GO.
 
 
 ## PRODUCCIÓN (prod-02) — R21 `28921a70` desde 2026-12-07 19:55 (Lima); esquema `0213_trade_in_evidence_hold`; sana

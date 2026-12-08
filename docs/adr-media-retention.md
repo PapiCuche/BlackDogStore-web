@@ -141,3 +141,28 @@ transparencia del piloto (12,6 MB) pesan 8,0 MB como WebP sin pérdida (−37 %)
 - Un plazo de garantía vacío bloquea toda eliminación (D-MED-7): es lo seguro; el propietario lo resuelve escribiendo
   los días de garantía de usados.
 - Las referencias son direcciones en campos de texto: la comprobación 8 usa el mismo recuento amplio que el barrido.
+
+## 9. Revisión independiente y cierre (2026-12-08)
+
+La revisión independiente encontró un defecto bloqueante, corregido en #529 con pruebas que fallan sin la corrección:
+
+- **Venta vigente, nunca una anterior.** Un equipo devuelto tras su entrega conserva la fila de esa entrega, y ese pedido
+  sigue pagado. Vendido otra vez, la venta anterior contaba como concluida antes de entregar la nueva. Ahora sólo cuenta
+  la entrega del pedido actual del equipo (`StockUnit.order`). Un equipo vendido sin pedido se conserva.
+
+Pruebas añadidas por la lista del propietario: reventa abierta (se conserva todo), reventa entregada (el plazo cuenta
+desde la nueva entrega), devolución recibida (bloquea), y una devolución o una reventa que llega entre la simulación y la
+aplicación (gana: la aplicación vuelve a decidir con el equipo bloqueado).
+
+Otras correcciones: el hash de las fotos de la carga por color usa los ajustes de la empresa; un HEIC con transparencia
+queda en PNG salvo en huecos web; sustituir una foto reinicia su etapa; un fallo a mitad de la compactación borra la
+copia; el panel no repite comprobaciones en fotos terminadas y comprueba cada equipo una vez, no una vez por foto.
+
+Aceptado sin cambio: una devolución registrada en el mismo instante en que se confirma la compactación de una foto
+puede dejarla compacta. Compactar no elimina, y la siguiente pasada ya ve la devolución.
+
+**D-MED-9 · Pendiente del propietario: ¿compactación reversible?** Hoy compactar re-codifica la foto a 1600 px y
+libera el original cuando nada más lo nombra: ahorra espacio en cuanto se entrega el equipo, pero no se puede deshacer.
+Las tres operaciones están separadas (compactar, eliminar fotos comerciales, y nunca evidencias), y compactar está
+apagado por omisión. Si se quiere reversible, la alternativa es conservar el original durante un periodo de gracia
+(por ejemplo, hasta la eliminación o N días) a costa de no ahorrar hasta entonces. No se cambia sin decisión.
