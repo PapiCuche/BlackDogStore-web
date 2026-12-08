@@ -132,11 +132,17 @@ def policy_for(company_id: int) -> Policy:
 
 
 def _sale(unit) -> tuple[OrderUnit | None, list[str]]:
-    """The handover of a concluded sale of `unit`, or why there is none."""
+    """
+    The handover of the CURRENT sale of `unit` (its `order`), or why there is none. Never an earlier one (review of
+    #529): a device returned after its handover keeps that row and that order stays paid; sold again, it is `sold`
+    with the new order and no handover row until it leaves — the old sale must not stand for it.
+    """
     if unit.status != StockUnit.Status.SOLD:
         return None, ['not_sold']
-    handed = (OrderUnit.objects.filter(unit=unit, left_at__isnull=False).select_related('order')
-              .order_by('-left_at', '-pk').first())
+    if unit.order_id is None:
+        return None, ['not_delivered']
+    handed = (OrderUnit.objects.filter(unit=unit, order_id=unit.order_id, left_at__isnull=False)
+              .select_related('order').order_by('-left_at', '-pk').first())
     if handed is None:
         return None, ['not_delivered']
     reasons = []
@@ -167,6 +173,12 @@ def decide(photo: UnitPhoto, *, now, policy: Policy) -> Decision:
     decision = Decision(photo_id=photo.pk, unit_id=unit.pk, company_id=photo.company_id, action='keep')
     if storefront_media.managed_public_id(photo.image_url) is None:
         decision.reasons = ['not_managed']
+        return decision
+    # Nothing left to do: a thumbnail is final, and a compact non-primary photo only waits for a removal the company
+    # has not set. Answered before the costly checks (review of #529: the panel runs this for every sold device).
+    if photo.retention_stage == UnitPhoto.STAGE_THUMBNAIL or (
+            photo.retention_stage == UnitPhoto.STAGE_COMPACT and policy.term is None):
+        decision.reasons = ['done']
         return decision
     handed, reasons = _sale(unit)
     if handed is not None:
@@ -284,6 +296,8 @@ def _reencode(photo, stored: StorefrontImage, *, edge: int, quality: int) -> Sto
                   'license_verified_at': stored.license_verified_at}
     copy = storefront_media.store(company=photo.company, actor=None, raw=raw, audit=False, provenance=provenance,
                                   prefer_webp=True, quality=quality, max_edge=edge)
+    # The file is written now; its row lives only if the photo's transaction commits (review of #529).
+    _ON_ROLLBACK.append(copy.storage_key)
     if copy.byte_size >= stored.byte_size:
         key = copy.storage_key
         copy.delete()
@@ -301,8 +315,24 @@ def _event(run, photo, decision, action, *, before=None, after=None, detail=''):
         sold_at=decision.sold_at, eligible_on=decision.eligible_on, detail=detail[:300])
 
 
+#: Files written inside the current photo's transaction: removed if it rolls back (their rows never existed).
+_ON_ROLLBACK: list[str] = []
+
+
 def _apply_one(run, photo_id, *, now, policies) -> str | None:
     """One photo, under its device's lock, decided again there. Returns the action taken (None = nothing)."""
+    _ON_ROLLBACK.clear()
+    try:
+        return _apply_one_locked(run, photo_id, now=now, policies=policies)
+    except Exception:
+        for key in _ON_ROLLBACK:
+            storage.delete_quietly(key)
+        raise
+    finally:
+        _ON_ROLLBACK.clear()
+
+
+def _apply_one_locked(run, photo_id, *, now, policies) -> str | None:
     with transaction.atomic():
         unit_id = UnitPhoto.objects.filter(pk=photo_id).values_list('unit_id', flat=True).first()
         if unit_id is None:

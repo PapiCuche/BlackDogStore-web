@@ -221,6 +221,22 @@ class BlockedTest(RetentionBase):
         self.assertTrue(other.pk)
         self.assert_kept('shared_file')
 
+    def test_an_earlier_sale_never_stands_for_the_current_one(self):
+        # Review of #529: a device returned after its handover keeps that OrderUnit row (by design) and its old order
+        # stays paid. Sold again, it is `sold` with the NEW order and no handover row yet: the old sale must not count.
+        first = self.order
+        res = _client(host=self.host).post('/api/cart/add/', {'session_key': 'carrito-b', 'product': self.new128.pk},
+                                           format='json')
+        self.assertEqual(res.status_code, 200, res.content)
+        second = self.checkout(session='carrito-b')
+        StockUnit.objects.filter(pk=self.unit.pk).update(order=second)
+        self.assertEqual(OrderUnit.objects.get(unit=self.unit).order_id, first.pk)
+        self.assert_kept('not_delivered')
+
+    def test_a_sold_device_without_its_order_is_kept(self):
+        StockUnit.objects.filter(pk=self.unit.pk).update(order=None)
+        self.assert_kept('not_delivered')
+
     def test_a_device_that_went_back_on_the_shelf(self):
         StockUnit.objects.filter(pk=self.unit.pk).update(status='available')
         self.assertEqual(retention.plan(company=self.company), [])
@@ -296,6 +312,39 @@ class RobustnessTest(RetentionBase):
         self.assertEqual(self.primary.retention_stage, 'original')
         # The next pass retries it.
         self.assertEqual(self.apply()['done'], {'thumbnail': 1})
+
+    def test_a_failure_after_the_copy_leaves_no_file_behind(self):
+        # Review of #529: the compact copy is written before its transaction commits; a later failure removes it.
+        OrderUnit.objects.filter(unit=self.unit).update(left_at=timezone.now() - timedelta(days=10))
+        keys_before = set(StorefrontImage.objects.values_list('storage_key', flat=True))
+        written = []
+        real_store = storefront_media.store
+
+        def spy(**kwargs):
+            image = real_store(**kwargs)
+            written.append(image.storage_key)
+            return image
+
+        with mock.patch.object(storefront_media, 'store', side_effect=spy), \
+                mock.patch.object(retention, '_event', side_effect=RuntimeError('registro')):
+            result = self.apply()
+        self.assertEqual(result['errors'], 2)
+        self.assertTrue(written)
+        for key in written:
+            self.assertFalse(self.exists(key), 'an orphan copy stayed in the storage')
+        self.assertEqual(set(StorefrontImage.objects.values_list('storage_key', flat=True)), keys_before)
+        self.assertEqual(UnitPhoto.objects.filter(unit=self.unit, retention_stage='original').count(), 3)
+
+    def test_a_replaced_file_starts_the_policy_over(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from store import unit_media
+
+        photo = UnitPhoto.objects.filter(unit=self.used_b).first()
+        UnitPhoto.objects.filter(pk=photo.pk).update(retention_stage='compact', original_byte_size=999)
+        unit_media.replace_photo(unit=self.used_b, photo_id=photo.pk, actor=self.staff,
+                                 uploaded=SimpleUploadedFile('nueva.jpg', photo_bytes((800, 600)), 'image/jpeg'))
+        photo.refresh_from_db()
+        self.assertEqual((photo.retention_stage, photo.original_byte_size), ('original', None))
 
     def test_a_hold_placed_during_the_pass_wins(self):
         decided = retention.plan(company=self.company)
