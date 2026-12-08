@@ -1,5 +1,6 @@
 import { expect, type APIRequestContext, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import { RUN, TAG, apiBase, shell } from "./inventory-first-support";
+import { watchPageErrors } from "./webkit-cancelled-fetch";
 
 /**
  * USED-DEVICES-FLOW — apoyo de `used-devices-flow.spec.ts` (docs/auditoria-seminuevos-2026-12.md).
@@ -291,14 +292,10 @@ export async function served(context: BrowserContext, url: string): Promise<{ st
   return { status: res.status(), type: res.headers()["content-type"] ?? "", nosniff: res.headers()["x-content-type-options"] ?? "", body: await res.body() };
 }
 
-const CANCELLED_PREFETCH = /\?_rsc=[\w-]+ due to access control checks\.$/;
-
-/** Una página que deja constancia de cualquier error de JavaScript (salvo la precarga cancelada de WebKit). */
+/** Una página que deja constancia de cualquier error de JavaScript (salvo los `fetch` cancelados que WebKit informa). */
 export async function pageOf(context: BrowserContext, errors: string[], who: string): Promise<Page> {
   const page = await context.newPage();
-  page.on("pageerror", (error) => {
-    if (!CANCELLED_PREFETCH.test(error.message)) errors.push(`${who}: ${error.message}`);
-  });
+  watchPageErrors(page, errors, who, BASE_URL);
   return page;
 }
 

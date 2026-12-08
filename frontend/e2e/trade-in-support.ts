@@ -1,5 +1,6 @@
 import { expect, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import { RUN, TAG, apiBase, shell } from "./inventory-first-support";
+import { watchPageErrors } from "./webkit-cancelled-fetch";
 
 /**
  * TRADE-IN VALUATION PRO · fase 8 — apoyo de `trade-in.spec.ts` (docs/adr-trade-in-valuation.md §11 fila 8).
@@ -256,18 +257,13 @@ export async function login(browser: Browser, who: Who, viewport = DESKTOP): Pro
 }
 
 /**
- * WebKit, con el build de producción, informa como error de la página cada precarga RSC de un enlace de Next
- * (`…?_rsc=…`) que una navegación cancela («… due to access control checks.»). Es del enrutador de Next al salir de
- * una página, no de estas pantallas, y Chromium no lo hace: sólo ESE mensaje exacto se deja fuera.
+ * Una página nueva que deja constancia de cualquier error de JavaScript de la pantalla. Lo único que se deja fuera son
+ * los `fetch` que una navegación cancela y WebKit informa como error («… due to access control checks.»): la precarga
+ * RSC de Next y el GET de la pantalla al API del mismo origen. Forma exacta y límites en `webkit-cancelled-fetch.ts`.
  */
-const CANCELLED_PREFETCH = /\?_rsc=[\w-]+ due to access control checks\.$/;
-
-/** Una página nueva que deja constancia de cualquier error de JavaScript de la pantalla. */
 export async function pageOf(context: BrowserContext, errors: string[], who: string): Promise<Page> {
   const page = await context.newPage();
-  page.on("pageerror", (error) => {
-    if (!CANCELLED_PREFETCH.test(error.message)) errors.push(`${who}: ${error.message}`);
-  });
+  watchPageErrors(page, errors, who, BASE_URL);
   return page;
 }
 

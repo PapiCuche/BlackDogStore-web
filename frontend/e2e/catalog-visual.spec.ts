@@ -1,6 +1,7 @@
 import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
 import { apiBase } from "./inventory-first-support";
 import { expectNoPageOverflow } from "./trade-in-support";
+import { watchPageErrors } from "./webkit-cancelled-fetch";
 import {
   BASE_URL, COLOURS, EMPTY_MODEL_NAME, MODEL_NAME, STORE_SLUG, api, apiLogin, finishRoute, limpiarCatalogoVisual, png,
   publicId, sembrarCatalogoVisual, storedFiles, testPicture, type CatvisSeed, type Who,
@@ -253,9 +254,6 @@ async function framesSinceMark(page: Page, colour: string) {
   return { wrong, seen };
 }
 
-/** A WebKit page error that is only Next cancelling a link prefetch (see its use). */
-const CANCELLED_PREFETCH = /\?_rsc=[\w-]+ due to access control checks\.$/;
-
 /**
  * The stage has settled: one picture, loaded (`data-ready`), the cross-fade over — or no picture at all. Waiting for this
  * replaces fixed pauses: after it nothing more is drawn for the current choice.
@@ -294,13 +292,9 @@ test("C · escritorio: Negro → Plata → Azul con sus fotos, capacidad, SIM y 
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const page = await context.newPage();
   const errors: string[] = [];
-  page.on("pageerror", (error) => {
-    // WebKit, with the production build, reports every RSC prefetch of a Next link that a navigation cancels as a page
-    // error («… ?_rsc=… due to access control checks.»). It is Next's router leaving a page, not this one; Chromium never
-    // does it. Only THAT exact message, and only in WebKit, is left out (as in `trade-in-support.ts`).
-    if (browser.browserType().name() === "webkit" && CANCELLED_PREFETCH.test(error.message)) return;
-    errors.push(error.message);
-  });
+  // WebKit reports a fetch that a navigation cancels (Next's RSC prefetch, a same-origin API GET) as a page error; only
+  // those exact shapes, only in WebKit, are left out (`webkit-cancelled-fetch.ts`, shared with `trade-in-support.ts`).
+  watchPageErrors(page, errors, "C", BASE_URL);
   await openModel(page, seed.v.n128.slug);
   const { colour, capacity, sim, region } = seed.names;
 
