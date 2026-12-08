@@ -292,6 +292,9 @@ describe('el texto pegado no se pierde ni se duplica', () => {
     const a = fakeImei(912345);
     const spaced = `${a.slice(0, 2)} ${a.slice(2, 8)} ${a.slice(8, 14)} ${a.slice(14)}`;
     await paste(['iPhone 12 64gb blanco sem', `NS: ${fakeSerial(20)}`, `IMEI: ${spaced}`, 'Costo: 1500'].join('\n'));
+    // INV-TEXT-REVIEW-01: the cost read from the text waits for its confirmation.
+    await waitFor(() => expect(summary()).toMatch(/1 con datos por confirmar/));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar el costo tomado del texto' }));
     await waitFor(() => expect(summary()).toMatch(/1 fila completa/));
     expect(screen.queryByRole('group', { name: /Importe/ })).not.toBeInTheDocument();
     expect(document.body.textContent).not.toContain(spaced);

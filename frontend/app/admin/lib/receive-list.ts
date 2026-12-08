@@ -122,6 +122,9 @@ export function stageRows(preview: TextPreview, options: StageOptions, startId =
     // written as the cost by itself — it waits, with the other undecided amounts, for «Es el costo» (or «Son costos»).
     const lone = candidate.costFrom === "lone" ? [candidate.supplierCost] : [];
     const cost = options.costs && candidate.costFrom === "label" ? candidate.supplierCost : "";
+    // INV-TEXT-REVIEW-01: a cost read from a message is never authoritative by itself — the person who may see costs
+    // confirms it («Es correcto», «Confirmar los costos del texto») or types another one before the row can enter.
+    if (cost) doubts.push({ field: "cost", blocking: true, text: TEXT_COST_DOUBT });
     // A selling price only for a used device and only for who may set prices; never derived from the cost.
     const priceable = candidate.kind === "device" && line === "used" && prices;
     const price = priceable ? candidate.salePrice : "";
@@ -163,7 +166,19 @@ export function stageRows(preview: TextPreview, options: StageOptions, startId =
         hints.push(`El texto dice ${said} unidades: se preparó una fila por equipo.`);
       }
     }
-    if (candidate.kind === "device" && line === "used" && candidate.gradeFrom === "bare") {
+    // INV-TEXT-REVIEW-01: one battery or one grade for several devices is never copied onto each of them — every
+    // device is measured and graded by itself. Said, so the person knows why the field is empty.
+    const shared = copies > 1;
+    const given = [
+      line === "used" && candidate.batteryPercent !== null ? "una batería" : "",
+      line === "used" && candidate.gradeText ? "un estado" : "",
+      candidate.notes.trim() ? "una observación" : "",
+    ].filter(Boolean);
+    if (shared && given.length) {
+      const said = given.length > 1 ? `${given.slice(0, -1).join(", ")} y ${given[given.length - 1]}` : given[0];
+      hints.push(`El texto da ${said} para ${copies} equipos: no se copia a cada uno. Revisa y escribe los de cada equipo.`);
+    }
+    if (!shared && candidate.kind === "device" && line === "used" && candidate.gradeFrom === "bare") {
       hints.push(`El texto dice «${candidate.gradeText}»: si es el estado estético, elígelo.`);
     }
     const row: Omit<StagedRow, "id"> = {
@@ -179,9 +194,9 @@ export function stageRows(preview: TextPreview, options: StageOptions, startId =
       imei: candidate.imei,
       imei2: candidate.imei2,
       condition: line === "used" ? "used" : "new",
-      battery: candidate.batteryPercent === null || line === "new" ? "" : String(candidate.batteryPercent),
+      battery: shared || candidate.batteryPercent === null || line === "new" ? "" : String(candidate.batteryPercent),
       grade: "",
-      notes: candidate.notes.slice(0, UNIT_NOTES_MAX),
+      notes: shared ? "" : candidate.notes.slice(0, UNIT_NOTES_MAX),
       cost,
       price,
       publicNotes: "",
@@ -193,7 +208,7 @@ export function stageRows(preview: TextPreview, options: StageOptions, startId =
       doubts,
       corrected: [],
       // Only a grade after «estado»/«grado» is linked by itself; a bare «9/10» is said, for a person to choose.
-      gradeText: candidate.kind === "device" && line === "used" && candidate.gradeFrom === "label" ? candidate.gradeText : "",
+      gradeText: !shared && candidate.kind === "device" && line === "used" && candidate.gradeFrom === "label" ? candidate.gradeText : "",
       merge: "",
     };
     return Array.from({ length: copies }, () => ({ ...row, hints: [...hints], doubts: [...doubts], amounts: [...amounts] }));
@@ -329,6 +344,22 @@ export function editRow(rows: StagedRow[], id: number, change: Partial<StagedRow
   });
 }
 
+/** INV-TEXT-REVIEW-01 · the doubt a cost read from the text carries until a person confirms or replaces it. */
+export const TEXT_COST_DOUBT = "Costo tomado del texto: confírmalo.";
+
+/** INV-TEXT-REVIEW-01 · the row's cost came from the text and nobody confirmed it yet. */
+export const textCostPending = (row: Pick<StagedRow, "doubts">): boolean => (row.doubts ?? []).some((d) => d.field === "cost");
+
+/**
+ * INV-TEXT-REVIEW-01 · «Confirmar los costos del texto»: the person who may see costs says the costs read from the
+ * text of these rows are right. Only those rows, only the cost; the SAME array when there is nothing to confirm.
+ */
+export function confirmTextCosts(rows: StagedRow[], ids: number[]): StagedRow[] {
+  const wanted = new Set(ids);
+  const pending = rows.filter((row) => wanted.has(row.id) && textCostPending(row));
+  return pending.reduce((all, row) => confirmDoubt(all, row.id, "cost"), rows);
+}
+
 /** INV-TEXT-03 · «Es correcto»: the doubt about that field goes, and the field shows as confirmed. Nothing else changes. */
 export function confirmDoubt(rows: StagedRow[], id: number, field: IssueField): StagedRow[] {
   return rows.map((row) => (row.id !== id || !(row.doubts ?? []).some((d) => d.field === field) ? row : {
@@ -389,6 +420,56 @@ export function applyPrice(rows: StagedRow[], ids: number[], value: string): Sta
     return { ...row, price, corrected: [...new Set([...(row.corrected ?? []), "price"])] };
   });
   return changed ? next : rows;
+}
+
+/** INV-TEXT-REVIEW-01 · what «Usar para N equipos» may share across the rows of one group, and only this. */
+export type SharedChange = { cost?: string; price?: string; colour?: string };
+export type SharedResult = { rows: StagedRow[]; applied: number[]; kept: number[] };
+
+/**
+ * INV-TEXT-REVIEW-01 · one value for the rows a person chose in a group (usually all of its devices): the cost, the
+ * selling price of a used device, or the colour. Never an identifier, a battery, a grade, a state or notes — those are
+ * each device's own and are never copied. Cost and price fill only the rows that have none (a value already there,
+ * typed or read from the text, is kept and counted in `kept`); the colour moves every chosen row (it decides the
+ * variant, so their article is released and searched again, as a correction by hand does). An invalid amount or an
+ * empty colour changes nothing (the SAME array comes back).
+ */
+export function applyShared(rows: StagedRow[], ids: number[], change: SharedChange): SharedResult {
+  const wanted = new Set(ids);
+  const cost = change.cost?.trim();
+  const price = change.price?.trim();
+  const colour = change.colour?.trim();
+  if ((cost !== undefined && !costIsValid(cost)) || (price !== undefined && !priceIsValid(price)) || colour === "") {
+    return { rows, applied: [], kept: [] };
+  }
+  const applied: number[] = [];
+  const kept: number[] = [];
+  let next = rows;
+  for (const row of rows) {
+    if (!wanted.has(row.id)) continue;
+    const update: Partial<StagedRow> = {};
+    let held = false;
+    // A cost read from the text and not confirmed is not the person's: the shared cost replaces it (and, when it is
+    // the same amount, confirms it). A cost the person typed or confirmed is kept.
+    const fromText = cost !== undefined && textCostPending(row);
+    if (cost !== undefined) {
+      if (fromText) {
+        if (row.cost.trim() !== cost) update.cost = cost;
+      } else if (row.cost.trim() && row.cost.trim() !== cost) held = true;
+      else if (!row.cost.trim()) update.cost = cost;
+    }
+    if (price !== undefined && takesUnitPrice(row)) {
+      if (row.price.trim() && row.price.trim() !== price) held = true;
+      else if (!row.price.trim()) update.price = price;
+    }
+    if (colour !== undefined && norm(row.colour) !== norm(colour)) update.colour = colour;
+    if (held) kept.push(row.id);
+    if (!Object.keys(update).length && !fromText) continue;
+    applied.push(row.id);
+    if (Object.keys(update).length) next = editRow(next, row.id, update);
+    if (fromText) next = confirmDoubt(next, row.id, "cost");
+  }
+  return { rows: applied.length ? next : rows, applied, kept };
 }
 
 export type PriceSummary = { priceable: number; priced: number; pending: number };
@@ -457,7 +538,12 @@ export function proposalRowsFor(rows: StagedRow[]): StagedRow[] {
 export type IssueKind = "catalog" | "info" | "invalid" | "warn";
 export type IssueField = "product" | "serial" | "imei" | "imei2" | "quantity" | "battery" | "cost" | "notes" | "price" | "publicNotes"
   | "line" | "amount" | "merge";
-export type RowIssue = { kind: IssueKind; field: IssueField; text: string };
+/**
+ * INV-TEXT-REVIEW-01 · `code` tells apart two issues of the same field that read alike: «repeated» (the identifier is
+ * twice in this reception) and «doubt» (what the recognizer filled on its own, to confirm), so the review state of a
+ * row (`receive-review`) is never decided from the wording.
+ */
+export type RowIssue = { kind: IssueKind; field: IssueField; text: string; code?: "repeated" | "doubt" };
 /** A row is ready, or it waits for the catalogue, for a missing datum, or it is blocked. A `warn` never blocks. */
 export type Bucket = "ready" | "catalog" | "info" | "invalid";
 /**
@@ -510,7 +596,8 @@ export function evaluateRows(input: { rows: StagedRow[]; lines: DraftLine[]; cos
   return rows.map((row): RowEvaluation => {
     const issues: RowIssue[] = [];
     let merge: MergeContext | undefined;
-    const add = (kind: IssueKind, field: IssueField, text: string) => issues.push({ kind, field, text });
+    const add = (kind: IssueKind, field: IssueField, text: string, code?: RowIssue["code"]) =>
+      issues.push(code ? { kind, field, text, code } : { kind, field, text });
     const product = row.product;
     if (!product) add("catalog", "product", "Falta asociar el artículo del catálogo.");
 
@@ -530,19 +617,19 @@ export function evaluateRows(input: { rows: StagedRow[]; lines: DraftLine[]; cos
       if (!serial) {
         if (!(product?.requires_imei && row.imei.trim())) add("info", "serial", "Falta el número de serie.");
       } else if (!ASCII.test(serial)) add("invalid", "serial", NOT_ASCII);
-      else if (repeated(serialKey(owner(row), serial))) add("invalid", "serial", "Este número de serie está repetido en la recepción.");
+      else if (repeated(serialKey(owner(row), serial))) add("invalid", "serial", "Este número de serie está repetido en la recepción.", "repeated");
 
       const imei = row.imei.trim();
       const imei2 = row.imei2.trim();
       if (!imei) {
         if (product?.requires_imei) add("info", "imei", "Falta el IMEI: este equipo lo necesita.");
       } else if (!imeiIsValid(imei)) add("invalid", "imei", "El IMEI no tiene 15 dígitos o no supera su dígito de control: revisa que esté bien copiado.");
-      else if (repeated(imeiKey(imei))) add("invalid", "imei", "Este IMEI está repetido en la recepción.");
+      else if (repeated(imeiKey(imei))) add("invalid", "imei", "Este IMEI está repetido en la recepción.", "repeated");
       if (imei2) {
         if (!imei) add("invalid", "imei2", "El IMEI 2 acompaña al IMEI 1: escribe primero el principal.");
         else if (digits(imei2) === digits(imei)) add("invalid", "imei2", "El IMEI 2 debe ser distinto del IMEI 1.");
         else if (!imeiIsValid(imei2)) add("invalid", "imei2", "El IMEI 2 no tiene 15 dígitos o no supera su dígito de control.");
-        else if (repeated(imeiKey(imei2))) add("invalid", "imei2", "Este IMEI 2 está repetido en la recepción.");
+        else if (repeated(imeiKey(imei2))) add("invalid", "imei2", "Este IMEI 2 está repetido en la recepción.", "repeated");
       }
       if (row.condition !== "new" && row.battery.trim() && batteryValue(row.battery) === null) add("invalid", "battery", "La batería se indica en % entero, de 0 a 100.");
       if (row.notes.trim().length > UNIT_NOTES_MAX) add("invalid", "notes", `Las observaciones admiten hasta ${UNIT_NOTES_MAX} caracteres.`);
@@ -590,7 +677,7 @@ export function evaluateRows(input: { rows: StagedRow[]; lines: DraftLine[]; cos
     }
     // What the recognizer filled on its own is shown on its field until somebody confirms or corrects it; a blocking one
     // (the line the row states against the list's) holds the row until then.
-    for (const doubt of row.doubts ?? []) add(doubt.blocking ? "info" : "warn", doubt.field, doubt.text);
+    for (const doubt of row.doubts ?? []) add(doubt.blocking ? "info" : "warn", doubt.field, doubt.text, "doubt");
 
     const bucket: Bucket = issues.some((i) => i.kind === "catalog") ? "catalog"
       : issues.some((i) => i.kind === "invalid") ? "invalid"

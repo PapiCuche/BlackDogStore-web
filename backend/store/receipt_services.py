@@ -553,20 +553,23 @@ def _code(entry, code):
         entry['codes'].append(code)
 
 
-def _issue(entry, unit_index, field, text, kind, code=''):
+def _issue(entry, unit_index, field, text, kind, code='', return_url=''):
     message = f'Equipo {unit_index + 1}: {text}'
     entry['duplicates' if kind == 'duplicate' else 'errors'].append(message)
     issue = {'unit': unit_index, 'field': field or '', 'kind': kind, 'message': message}
     if code:
         issue['code'] = code
         _code(entry, code)
+    if return_url:
+        issue['return_url'] = return_url
     entry['unit_issues'].append(issue)
 
 
-def check(company, resolved: Resolved, normalised: dict) -> list[dict]:
+def check(company, resolved: Resolved, normalised: dict, *, actor=None) -> list[dict]:
     """
     A verdict for every line. Nothing is written: the cleaning is `stock_unit_services.clean_unit`, the
-    conflicts are those `receive_units` will find again (and decide) under its lock.
+    conflicts are those `receive_units` will find again (and decide) under its lock. `actor` decides only how much a
+    conflict may tell (INV-TEXT-REVIEW-01: «vendido» only for a device in a branch the caller reaches).
     """
     codes = _codes(resolved.products.values())
     copies = Counter(line['product'] for line in normalised['lines'])
@@ -649,7 +652,7 @@ def check(company, resolved: Resolved, normalised: dict) -> list[dict]:
                         f'Este ingreso pasa «{product.name}» a control por equipo (serie o IMEI): desde ahora se '
                         'recibe y se vende equipo por equipo.')
                 for n, row in enumerate(line['units']):
-                    _check_unit(company, product, row, n, entry, seen_serials, seen_imeis)
+                    _check_unit(company, product, row, n, entry, seen_serials, seen_imeis, actor=actor)
             amount = len(line['units'])
 
         if entry['commercial']['units_unpriced']:
@@ -670,7 +673,7 @@ def check(company, resolved: Resolved, normalised: dict) -> list[dict]:
     return verdicts
 
 
-def _check_unit(company, product, row, n, entry, seen_serials, seen_imeis):
+def _check_unit(company, product, row, n, entry, seen_serials, seen_imeis, *, actor=None):
     if not _is_used(product):
         # Only a used device is priced and described one by one; the others sell at the product's price.
         for key, text in (('sale_price', 'el precio propio sólo se indica en equipos seminuevos: los nuevos '
@@ -718,7 +721,15 @@ def _check_unit(company, product, row, n, entry, seen_serials, seen_imeis):
                                               for pk, serial in seen_serials):
             entry['warnings'].append(
                 f'Equipo {n + 1}: ese número de serie aparece también en otro producto de esta recepción.')
-    if why in (units_service.SERIAL_IS_AN_IMEI, units_service.IMEI_IS_A_SERIAL):
+    from . import scan_intake     # the scan door's classification; imported here, it imports the till's services
+
+    standing = scan_intake.receipt_standing(company, product, cleaned, where, actor=actor) if where else None
+    if standing is not None:
+        # INV-TEXT-REVIEW-01: a device the company sold (or wrote off) is a return, not a reception — its own code
+        # and words (SCAN-TO-STOCK-01's), and where a sold one goes back in. Never the identifier.
+        _issue(entry, n, where, standing['detail'], 'duplicate', code=standing['code'],
+               return_url=standing.get('return_url', ''))
+    elif why in (units_service.SERIAL_IS_AN_IMEI, units_service.IMEI_IS_A_SERIAL):
         # Review R1: its own words (they carry no identifier).
         _issue(entry, n, where, why[0].lower() + why[1:], 'duplicate')
     elif where == 'serial_number':
@@ -738,8 +749,8 @@ def _named(row):
     return None if row is None else {'id': row.pk, 'name': row.name}
 
 
-def preview(company, resolved: Resolved, normalised: dict) -> dict:
-    verdicts = check(company, resolved, normalised)
+def preview(company, resolved: Resolved, normalised: dict, *, actor=None) -> dict:
+    verdicts = check(company, resolved, normalised, actor=actor)
     return {
         'ok': all(v['status'] == 'ok' for v in verdicts),
         'branch': _named(resolved.branch), 'supplier': _named(resolved.supplier),
@@ -783,9 +794,9 @@ def confirm(*, company, resolved: Resolved, normalised: dict, actor, request=Non
     if normalised.get('entry_kind') == ENTRY_OPENING:
         # INV-LOAD-01 review — the shelves first, so the opening check below is decided under their locks.
         lock_shelves((resolved.branch, product) for product in resolved.products.values())
-    verdicts = check(company, resolved, normalised)
+    verdicts = check(company, resolved, normalised, actor=actor)
     if not all(v['status'] == 'ok' for v in verdicts):
-        raise ReceiptInvalid(preview(company, resolved, normalised))
+        raise ReceiptInvalid(preview(company, resolved, normalised, actor=actor))
 
     branch = resolved.branch
     reason = reason_for(normalised['document_ref'], resolved.supplier.name if resolved.supplier else '',

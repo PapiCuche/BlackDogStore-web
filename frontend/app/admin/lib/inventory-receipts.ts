@@ -494,8 +494,11 @@ export type ReceiptPreview = {
     commercial?: Commercial;
     status: "ok" | "error";
     errors: string[];
-    /** A problem pinned to one device: `unit` is its 0-based position among the devices sent. */
-    unit_issues?: { unit: number; field: string; kind: "error" | "duplicate"; message: string; code?: string }[];
+    /**
+     * A problem pinned to one device: `unit` is its 0-based position among the devices sent. INV-TEXT-REVIEW-01 ·
+     * `code` «unit_sold» carries `return_url`: where a device the company sold goes back in.
+     */
+    unit_issues?: { unit: number; field: string; kind: "error" | "duplicate"; message: string; code?: string; return_url?: string }[];
     /**
      * INV-INTAKE-GUARD-01 · what the server decided, by code: `used_requires_units` and `condition_line_mismatch`
      * (errors), `quantity_locks_tracking` (a warning that must not be missed). Absent from an older server.

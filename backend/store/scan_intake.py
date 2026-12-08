@@ -187,6 +187,60 @@ def check(*, company, user, code, product_id=None, choice=None, expected='') -> 
     return answer
 
 
+#: INV-TEXT-REVIEW-01 — the codes «Recibir mercadería» gives a device it refuses because the company already sold it or
+#: wrote it off (the generic «ya registrado» stays for every other holder).
+RECEIPT_SOLD, RECEIPT_WRITTEN_OFF = 'unit_sold', 'unit_written_off'
+RETURNS_URL = '/admin/orders'
+_RECEIPT_STANDING = {
+    'sold': (RECEIPT_SOLD, 'Equipo vendido: registrar como devolución. Ese identificador es de un equipo que la '
+                           'empresa ya vendió: si el cliente lo devolvió, entra con la devolución de su pedido, no con '
+                           'una recepción.'),
+    'written_off': (RECEIPT_WRITTEN_OFF, 'Equipo dado de baja: la baja no libera su IMEI ni su serie. Si vuelve a la '
+                                         'tienda, se resuelve en su ficha, no con una recepción.'),
+}
+
+
+def _holder(company, product, value, field):
+    """The live device of `company` that holds `value` the way `_Occupancy.conflict` found it, or None."""
+    live = (StockUnit.objects.filter(company=company).exclude(status=StockUnit.Status.VOIDED)
+            .select_related('product', 'branch'))
+    by_imei = live.filter(Q(imei=value) | Q(imei2=value)).order_by('pk')
+    if field == 'serial_number':
+        return live.filter(product=product, serial_number=value).order_by('pk').first() or by_imei.first()
+    return by_imei.first() or live.filter(serial_number=value).order_by('pk').first()
+
+
+def receipt_standing(company, product, cleaned: dict, field: str, *, actor) -> dict | None:
+    """
+    INV-TEXT-REVIEW-01 — why a reception's device cannot enter, told as the scan door tells it (`_standing`), for the
+    one case the reception words differently: a device the company SOLD (a return, not a reception) or WROTE OFF.
+    `{'code', 'detail', 'return_url'?}` or None (any other holder: the reception keeps its generic message).
+
+    Same isolation as `check`: only the caller's company is read, and a device in a branch the caller does not reach is
+    never said to be sold (None: «ya registrado», as before).
+    """
+    value = cleaned.get(field) or ''
+    if not value or field not in ('serial_number', 'imei', 'imei2'):
+        return None
+    unit = _holder(company, product, value, field)
+    if unit is None:
+        return None
+    reach = quick.reachable_branch_ids(company, actor)
+    brief = _unit_brief(unit, reach if reach is not None else _AllBranches())
+    if brief['standing'] not in _RECEIPT_STANDING:
+        return None
+    code, detail = _RECEIPT_STANDING[brief['standing']]
+    answer = {'code': code, 'detail': detail}
+    if code == RECEIPT_SOLD:
+        from .models import OrderUnit
+
+        # The order that sold it, when the sale identified the device (SERIAL-PICK-01); else the orders list.
+        order_id = (OrderUnit.objects.filter(company=company, unit=unit).order_by('-identified_at', '-pk')
+                    .values_list('order_id', flat=True).first())
+        answer['return_url'] = f'{RETURNS_URL}/{order_id}' if order_id else RETURNS_URL
+    return answer
+
+
 # ---------------------------------------------------------------------------
 # What the screen offers for a model's USED devices
 # ---------------------------------------------------------------------------

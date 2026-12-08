@@ -137,6 +137,9 @@ async function handOff(page: Page, env: Env, list: Device[], secrets: string[]) 
     await expect(page.getByRole("heading", { name: "¿Qué llegó?" })).toBeVisible({ timeout: 30_000 });
     await expect(pageText(page, new RegExp(`Reconocimos ${list.length} equipos y 0 accesorios`)).first()).toBeVisible({ timeout: 30_000 });
     await expect(page.getByText("Buscando en el catálogo…").first()).toHaveCount(0, { timeout: 60_000 });
+    // INV-TEXT-REVIEW-01: a cost read from the text enters only after who sees costs confirms it.
+    const textCosts = page.getByRole("button", { name: /^Confirmar (el costo tomado|los \d+ costos tomados) del texto$/ });
+    if (await textCosts.count()) await press(textCosts, env.touch);
     await expect(page.getByRole("list", { name: "Avance de la lista" }).locator("li").first().locator("strong"))
       .toHaveText(String(list.length), { timeout: 30_000 });
     await expectNoTraces(page, secrets, `${env.name} lista analizada`);

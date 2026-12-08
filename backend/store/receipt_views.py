@@ -104,7 +104,8 @@ class InventoryReceiptPreviewView(_ReceiptView):
         try:
             branch = _branch(request, company, normalised['branch'])
             resolved = receipts.resolve(company, normalised, branch=branch)
-            return Response(receipts.preview(company, resolved, normalised), status=status.HTTP_200_OK)
+            answer = receipts.preview(company, resolved, normalised, actor=request.user)
+            return Response(answer, status=status.HTTP_200_OK)
         except receipts.ReceiptError as exc:
             return _refusal(exc)
 

@@ -127,6 +127,9 @@ async function pasteEight(u: ReturnType<typeof userEvent.setup>) {
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Analizar y preparar' })); });
   await screen.findByText(/Reconocimos 8 equipos/);
   await waitFor(() => expect(screen.getAllByText('Asociado automáticamente')).toHaveLength(8));
+  // INV-TEXT-REVIEW-01: who sees costs confirms the ones read from the text before the devices can enter.
+  const costs = screen.queryByRole('button', { name: 'Confirmar los 8 costos tomados del texto' });
+  if (costs) await u.click(costs);
 }
 
 const priceInput = (n: number) => screen.getByLabelText(`Precio de venta del equipo ${n} (S/)`) as HTMLInputElement;
