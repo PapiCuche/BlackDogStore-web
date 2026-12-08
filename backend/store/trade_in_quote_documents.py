@@ -5,9 +5,13 @@ TRADE-IN VALUATION PRO · Phase 5b — the papers of a trade-in quote: A4, 80 mm
     «COTIZACIÓN DE RECEPCIÓN DE EQUIPO USADO», its number and revision, the exact validity (shown in the company's
     time zone), the device (IMEI or serial MASKED), its verdict as printed (APTO / APTO CON DESCUENTOS — never
     «requiere aprobación»: only an issued quote prints), the value offered, the difference when it is a part-exchange,
-    the company's conditions — and the owner's legend: a referential quote, subject to the final check of the
-    device, «No constituye aceptación definitiva ni comprobante de pago». With the default 96 h it reads «válida
-    durante cuatro días» word for word and the paper adds «Válido por 4 días»; another validity names its exact end.
+    the company's conditions — and the owner's legend (TRADE-IN-TICKET-01), the same sentence whatever the validity:
+    «Cotización referencial sujeta a inspección y aprobación final. No constituye comprobante de pago ni aceptación
+    definitiva del equipo.» The validity is the exact instants; with the default 96 h the paper adds «Válido por 4
+    días». TRADE-IN-TICKET-01 also prints the colour chosen in «Configuración» on the device line (its label only) and,
+    for a current issued or accepted revision before its instant, «Estado: VIGENTE hasta …». The colour label is
+    frozen with the revision (`device_colour`) and the legend when it is issued (`legend_text`): a renamed option, a
+    moved colour role or a new legend never changes an old reprint.
 
 FROM THE FROZEN SNAPSHOT, ALWAYS. `build_context` reads the REVISION's own columns (the values, the printable verdict,
 the conditions copied when it was written) and the company's identity; it never recalculates. A reprint is the same
@@ -33,14 +37,14 @@ from decimal import Decimal
 
 from django.utils import timezone
 
+from . import document_legends as legends
 from . import document_style as style
 from .document_legends import (
     TRADE_IN_DIFFERENCE_NOTE,
-    TRADE_IN_RECEPTION_LEGEND,
-    TRADE_IN_RECEPTION_LEGEND_HOURS,
-    TRADE_IN_RECEPTION_LEGEND_UNTIL,
     TRADE_IN_RECEPTION_TITLE,
+    TRADE_IN_RECEPTION_VALID_STATUS,
     TRADE_IN_RECEPTION_VALIDITY_LINE,
+    TRADE_IN_RECEPTION_VALIDITY_LINE_HOURS,
 )
 
 CONDITIONS_HEADING = 'CONDICIONES'
@@ -51,6 +55,8 @@ QR_SIDE_MM = 28
 #: The statuses whose paper may be printed: the quote was handed to the customer at some point.
 PRINTABLE = frozenset({'issued', 'accepted', 'declined', 'expired', 'superseded'})
 STAMPS = {'expired': 'VENCIDA', 'superseded': 'REEMPLAZADA', 'declined': 'NO ACEPTADA'}
+#: TRADE-IN-TICKET-01: the states whose current revision prints «Estado: VIGENTE hasta …» before its instant.
+VALID_STATUSES = frozenset({'issued', 'accepted'})
 VERDICTS = {'eligible': 'APTO', 'eligible_with_deductions': 'APTO CON DESCUENTOS'}
 
 
@@ -110,6 +116,9 @@ def build_context(quote, *, show_price: bool = False) -> dict:
     check = assessment.device_check
     device = ' '.join(part for part in (assessment.brand, assessment.model_name, assessment.capacity,
                                          assessment.sim, assessment.region) if part)
+    colour = quote.device_colour          # frozen with the revision (TRADE-IN-TICKET-01): never the live option
+    if colour:
+        device = f'{device} - {colour}' if device else colour
     identifiers = [label for label in (
         f'IMEI {_masked(check.imei_last4)}' if check.imei_last4 else '',
         f'IMEI 2 {_masked(check.imei2_last4)}' if check.imei2_last4 else '',
@@ -119,7 +128,8 @@ def build_context(quote, *, show_price: bool = False) -> dict:
     trading = show_price and quote.target_price is not None
     valid_until = _local(company, quote.valid_until)
     owner_validity = (quote.valid_until - quote.issued_at
-                      == timedelta(hours=TRADE_IN_RECEPTION_LEGEND_HOURS))
+                      == timedelta(hours=TRADE_IN_RECEPTION_VALIDITY_LINE_HOURS))
+    holds = status in VALID_STATUSES and timezone.now() < quote.valid_until
     public_url = public.url_for(quote)
     return {
         'logo_png': fiscal_logo.current_png(company),
@@ -134,9 +144,10 @@ def build_context(quote, *, show_price: bool = False) -> dict:
         'issued_at': _local(company, quote.issued_at),
         'valid_until': valid_until,
         'validity_line': TRADE_IN_RECEPTION_VALIDITY_LINE if owner_validity else '',
-        'legend': (TRADE_IN_RECEPTION_LEGEND if owner_validity
-                   else TRADE_IN_RECEPTION_LEGEND_UNTIL.format(valid_until=valid_until)),
-        'device': device, 'identifiers': identifiers,
+        'status_line': TRADE_IN_RECEPTION_VALID_STATUS.format(valid_until=valid_until) if holds else '',
+        # Frozen when issued; a revision issued before 0216 has none and reads the code's current legend.
+        'legend': quote.legend_text or legends.TRADE_IN_RECEPTION_LEGEND,
+        'device': device, 'colour': colour, 'identifiers': identifiers,
         'verdict': VERDICTS.get(quote.printable_eligibility, ''),
         'symbol': symbol, 'currency': quote.currency,
         'offered': quote.offered_value,
@@ -169,7 +180,7 @@ def quote_document(ctx: dict) -> dict:
         'title': TRADE_IN_RECEPTION_TITLE,
         'stamp': ctx.get('stamp') or '',
         'number': ctx['number'],
-        'number_note': f"Válida hasta el {ctx['valid_until']}",
+        'number_note': ctx.get('status_line') or f"Válida hasta el {ctx['valid_until']}",
         'pdf_title': f"{ctx['number']} — {TRADE_IN_RECEPTION_TITLE} — {ctx['store_name']}".rstrip(' —'),
         'author': ctx['store_name'] or '',
         'logo_png': ctx['logo_png'],
@@ -234,6 +245,8 @@ def _lay_out(pdf, ctx: dict, content: float, margin: float, page_height: float) 
     if ctx.get('stamp'):
         cur.line(ctx['stamp'], size=11, bold=True, align='center')
     cur.line(ctx['number'], size=12, bold=True, align='center')
+    if ctx.get('status_line'):
+        cur.line(ctx['status_line'], size=7.5, bold=True, align='center')
     cur.gap(2)
     cur.row('Emitida:', ctx['issued_at'], size=7)
     cur.row('Válida hasta:', ctx['valid_until'], size=7, bold=True)
@@ -326,6 +339,8 @@ def escpos_from_ctx(ctx: dict, *, paper_width_mm: int = 80, encoding: str = 'cp8
     if ctx.get('stamp'):
         r.line(ctx['stamp'], align='center', bold=True, large=True)
     r.line(ctx['number'], align='center', bold=True, large=True)
+    if ctx.get('status_line'):
+        r.line(ctx['status_line'], align='center', bold=True)
     r.row('Emitida:', ctx['issued_at'])
     r.row('Válida hasta:', ctx['valid_until'], bold=True)
     if ctx['validity_line']:

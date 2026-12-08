@@ -3,7 +3,9 @@
 /**
  * Paso 5 · Revisión (docs/adr-trade-in-valuation.md §5.1, §5.3, §8 punto 4.5).
  *
- * Todo lo escrito ya está guardado en el servidor (cada paso guarda): «Guardar y salir» sólo vuelve a la lista.
+ * Todo lo escrito ya está guardado en el servidor (cada paso guarda): «Guardar borrador» sólo vuelve a la lista
+ * (TRADE-IN-TICKET-01: el nombre no se confunde con «Emitir cotización», «Imprimir» ni con una recepción, que aquí
+ * no existe).
  * Desde aquí, según las `actions` del servidor: aprobar la valorización (quien no participó en ella, o con
  * `approve_own` y motivo), generar la cotización (si requiere aprobación, sale «pendiente de aprobación»: eso es
  * solicitarla), anular la evaluación. Con la cotización generada: aprobar / no aprobar, emitir e imprimir.
@@ -120,7 +122,7 @@ export function ReviewStep({ assessment, check, onCheck, quote, onAssessment, on
                 Anular la evaluación
               </button>
             ) : null}
-            <button type="button" className={internalButtonClass} onClick={onExit}>Guardar y salir</button>
+            <button type="button" className={internalButtonClass} onClick={onExit}>Guardar borrador</button>
           </div>
           {needsApproval && actions.quote ? (
             <p className="text-xs text-muted">Requiere aprobación: la cotización queda pendiente hasta que otra persona con permiso la apruebe.</p>

@@ -75,6 +75,7 @@ export function TradeInQuoteDetail({ quote, onChange }: { quote: Quote; onChange
         {quote.approval_kind ? <Fact term="Aprobación">{`${APPROVAL_TEXT[quote.approval_kind] ?? quote.approval_kind}${quote.approved_by ? ` · ${quote.approved_by}` : ""}`}</Fact> : null}
         {quote.issued_by ? <Fact term="Emitida por">{quote.issued_by}</Fact> : null}
         {quote.decided_by ? <Fact term="Decisión registrada por">{`${quote.decided_by}${quote.decision_note ? ` · ${quote.decision_note}` : ""}`}</Fact> : null}
+        {quote.decision_channel ? <Fact term="Canal de la respuesta">{quote.decision_channel_label || quote.decision_channel}</Fact> : null}
         {quote.revision_reason ? <Fact term="Motivo de la revisión">{quote.revision_reason}</Fact> : null}
         {quote.target_price !== null ? (
           <>

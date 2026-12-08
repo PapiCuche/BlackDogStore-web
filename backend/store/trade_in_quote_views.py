@@ -96,6 +96,11 @@ def quote_payload(user, company, q, *, full=True) -> dict:
         'approval_kind': q.approval_kind, 'approved_by': _person(q.approved_by), 'approved_at': q.approved_at,
         'issued_by': _person(q.issued_by), 'decided_by': _person(q.decided_by), 'decided_at': q.decided_at,
         'decision_note': q.decision_note, 'created_by': _person(q.created_by),
+        # TRADE-IN-TICKET-01: how the customer answered (staff only: never printed, never on the public page).
+        'decision_channel': q.decision_channel,
+        'decision_channel_label': dict(TradeInQuote.DECISION_CHANNEL_CHOICES).get(q.decision_channel, ''),
+        # TRADE-IN-TICKET-01: the newest ticket of THIS revision (automatic or manual), for the panel to follow.
+        'latest_print_job': latest_print_job(company, q),
         # Each sibling's EFFECTIVE status: an issued revision past its instant says «Vencida» before the cron too.
         'revisions': [{'id': r.pk, 'revision': r.revision, 'status': r.effective_status}
                       for r in TradeInQuote.objects.filter(company=company, number=q.number).order_by('revision')],
@@ -119,6 +124,24 @@ def quote_payload(user, company, q, *, full=True) -> dict:
         body['internal'] = {'refurbishment_cost': _money(q.refurbishment_cost), 'resale_value': _money(q.resale_value),
                             'target_margin': _money(q.target_margin)}
     return body
+
+
+def print_job_payload(job) -> dict:
+    """A ticket of a revision as the panel follows it (`state`: pending, printed or failed)."""
+    from .models import PrintJob
+
+    return {'id': job.pk, 'status': job.status, 'status_label': job.get_status_display(),
+            'state': quotes.print_state(job), 'auto': job.reason == PrintJob.Reason.AUTO,
+            'printer_name': job.printer.name, 'created_at': job.created_at, 'printed_at': job.printed_at}
+
+
+def latest_print_job(company, q):
+    """The newest print job of this revision (automatic or manual), or None."""
+    from .models import PrintJob
+
+    job = (PrintJob.objects.filter(company=company, trade_in_quote=q).select_related('printer')
+           .order_by('-pk').first())
+    return None if job is None else print_job_payload(job)
 
 
 class _Base(APIView):
@@ -232,21 +255,37 @@ class AdminTradeInQuoteRejectView(_Base):
 
 
 class AdminTradeInQuoteIssueView(_Base):
+    """POST — issue; then (TRADE-IN-TICKET-01) its ticket on the branch's automatic printer, once per revision. The
+    answer carries `print` {status, job_id, reason, printer_name}; a queue that fails never undoes the issue."""
+
     def post(self, request, pk):
-        return _act(request, pk, quotes.CAP_VALUE, lambda c, q: quotes.issue(
-            actor=request.user, company=c, quote=q, request=request))
+        printed = {}
+
+        def issue(company, quote):
+            issued = quotes.issue(actor=request.user, company=company, quote=quote, request=request)
+            printed.update(quotes.auto_print_issued(actor=request.user, company=company, quote=issued,
+                                                    request=request))
+            return issued
+
+        response = _act(request, pk, quotes.CAP_VALUE, issue)
+        if printed and response.status_code == status.HTTP_200_OK:
+            # The payload was read after the job was enqueued: its `latest_print_job` already names it.
+            response.data['print'] = printed
+        return response
 
 
 class AdminTradeInQuoteAcceptView(_Base):
     def post(self, request, pk):
         return _act(request, pk, quotes.CAP_VALUE, lambda c, q: quotes.decide(
-            actor=request.user, company=c, quote=q, accepted=True, note=_body(request).get('note'), request=request))
+            actor=request.user, company=c, quote=q, accepted=True, note=_body(request).get('note'),
+            channel=_body(request).get('decision_channel'), request=request))
 
 
 class AdminTradeInQuoteDeclineView(_Base):
     def post(self, request, pk):
         return _act(request, pk, quotes.CAP_VALUE, lambda c, q: quotes.decide(
-            actor=request.user, company=c, quote=q, accepted=False, note=_body(request).get('note'), request=request))
+            actor=request.user, company=c, quote=q, accepted=False, note=_body(request).get('note'),
+            channel=_body(request).get('decision_channel'), request=request))
 
 
 class AdminTradeInQuoteCancelView(_Base):
@@ -353,9 +392,29 @@ class AdminTradeInQuotePrintView(APIView):
                               target_id=job.pk, metadata={'company_id': company.pk, 'quote_id': found.pk,
                                                           'printer_id': printer.pk},
                               request=request, company=company)
-        return Response({'id': job.pk, 'status': job.status, 'printer': printer.pk, 'printer_name': printer.name,
-                         'trade_in_quote': found.pk},
+        return Response({'id': job.pk, 'status': job.status, 'state': quotes.print_state(job),
+                         'printer': printer.pk, 'printer_name': printer.name, 'trade_in_quote': found.pk},
                         status=status.HTTP_200_OK if existed else status.HTTP_201_CREATED)
+
+
+class AdminTradeInQuotePrintJobView(_Base):
+    """GET /<pk>/print-jobs/<job>/ — TRADE-IN-TICKET-01: ONE ticket of this revision, so the panel follows the job it
+    asked for (not whichever is newer). Same reach as reading the quote; another revision's job does not exist."""
+
+    def get(self, request, pk, job_pk):
+        from .models import PrintJob
+
+        company, error = _company(request, quotes.CAP_VIEW)
+        if error:
+            return error
+        found = _quotes(request.user, company).filter(pk=pk).first()
+        if found is None:
+            return _not_found()
+        job = (PrintJob.objects.filter(company=company, trade_in_quote=found, pk=job_pk).select_related('printer')
+               .first())
+        if job is None:
+            return _not_found()
+        return Response(print_job_payload(job))
 
 
 # =============================================================================

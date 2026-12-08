@@ -467,6 +467,39 @@ export type QuoteRow = {
   created_at: string;
 } & StageFields;
 
+/** TRADE-IN-TICKET-01 — how the customer answered (staff only: never printed, never public). */
+export type DecisionChannel = "presencial" | "whatsapp" | "telefono" | "correo" | "otro";
+
+export const DECISION_CHANNELS: { value: DecisionChannel; label: string }[] = [
+  { value: "presencial", label: "Presencial" },
+  { value: "whatsapp", label: "WhatsApp" },
+  { value: "telefono", label: "Teléfono" },
+  { value: "correo", label: "Correo" },
+  { value: "otro", label: "Otro" },
+];
+
+/** TRADE-IN-TICKET-01 — a ticket as the panel follows it: en cola, impreso o falló. */
+export type PrintState = "pending" | "printed" | "failed";
+
+export type QuotePrintJob = {
+  id: number;
+  status: string;
+  status_label: string;
+  state: PrintState;
+  auto: boolean;
+  printer_name: string;
+  created_at: string;
+  printed_at: string | null;
+};
+
+/** What issuing did with the automatic ticket (`none`: no default printer, or nobody may print). */
+export type IssuePrint = {
+  status: "none" | PrintState;
+  job_id: number | null;
+  reason: "" | "no_printer" | "no_permission" | "not_issued" | "agent_offline" | "enqueue_error";
+  printer_name: string;
+};
+
 export type QuoteActions = { approve: boolean; reject: boolean; issue: boolean; decide: boolean; cancel: boolean; revise: boolean };
 
 export type Quote = QuoteRow & {
@@ -488,6 +521,13 @@ export type Quote = QuoteRow & {
   decided_by: string | null;
   decided_at: string | null;
   decision_note: string;
+  /** TRADE-IN-TICKET-01: '' when nothing was recorded (declined without it, or before the field existed). */
+  decision_channel?: DecisionChannel | "";
+  decision_channel_label?: string;
+  /** TRADE-IN-TICKET-01: the newest ticket of this revision, automatic or manual. */
+  latest_print_job?: QuotePrintJob | null;
+  /** Only in the answer of «issue»: what the automatic ticket did. */
+  print?: IssuePrint;
   created_by: string | null;
   revisions: { id: number; revision: number; status: QuoteStatus }[];
   public_url: string | null;
@@ -548,7 +588,12 @@ export function newPrintKey(): string {
   return `cre-${random}`.slice(0, 64);
 }
 
-export function printTradeInQuote(id: number, key: string): Promise<{ id: number; status: string; printer_name: string }> {
+/** TRADE-IN-TICKET-01 — ONE ticket of this revision, by its id (the panel follows the job it asked for). */
+export function fetchTradeInQuotePrintJob(id: number, jobId: number): Promise<QuotePrintJob> {
+  return json(`${BASE}quotes/${id}/print-jobs/${jobId}/`, undefined, "No se pudo consultar el ticket.");
+}
+
+export function printTradeInQuote(id: number, key: string): Promise<{ id: number; status: string; state?: PrintState; printer_name: string }> {
   return json(`${BASE}quotes/${id}/print/`, {
     method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": key }, body: "{}",
   }, "No se pudo enviar a la impresora.");

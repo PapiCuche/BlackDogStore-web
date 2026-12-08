@@ -63,13 +63,25 @@ export const fieldClass = `${internalInputClass} mt-1`;
 /**
  * A note or a reason and its confirm button. Required: refused here before asking the server, which still decides
  * (a self-approval without a reason comes back as `reason_required` and is shown on the same field).
+ *
+ * TRADE-IN-TICKET-01, optional: `choice`, a list to pick from before the note (the channel of the customer's answer);
+ * `choice.required` refuses here without a pick. `onSubmit` receives the pick second ('' when none).
  */
+export type DecisionChoice = {
+  label: string;
+  placeholder: string;
+  options: { value: string; label: string }[];
+  required?: boolean;
+  requiredMessage?: string;
+};
+
 export function DecisionForm({
   confirmLabel,
   noteLabel,
   required = false,
   requiredMessage = "Indica el motivo.",
   danger = false,
+  choice,
   onSubmit,
   onCancel,
 }: {
@@ -78,11 +90,14 @@ export function DecisionForm({
   required?: boolean;
   requiredMessage?: string;
   danger?: boolean;
-  onSubmit: (note: string) => Promise<void>;
+  choice?: DecisionChoice;
+  onSubmit: (note: string, picked: string) => Promise<void>;
   onCancel: () => void;
 }) {
   const id = useId();
   const [note, setNote] = useState("");
+  const [picked, setPicked] = useState("");
+  const [choiceInvalid, setChoiceInvalid] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [invalid, setInvalid] = useState(false);
@@ -90,6 +105,12 @@ export function DecisionForm({
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     const text = note.trim();
+    if (choice?.required && !picked) {
+      setError(choice.requiredMessage ?? "Elige una opción.");
+      setChoiceInvalid(true);
+      return;
+    }
+    setChoiceInvalid(false);
     if (required && !text) {
       setError(requiredMessage);
       setInvalid(true);
@@ -99,7 +120,7 @@ export function DecisionForm({
     setError(null);
     setInvalid(false);
     try {
-      await onSubmit(text);
+      await onSubmit(text, picked);
     } catch (err) {
       setError(errorMessage(err, "No se pudo completar la acción."));
       const field = errorField(err);
@@ -111,6 +132,22 @@ export function DecisionForm({
 
   return (
     <form onSubmit={submit} className="space-y-3 rounded-lg border border-bd-border bg-background p-4">
+      {choice ? (
+        <div>
+          <label htmlFor={`${id}-choice`} className={labelClass}>{choice.label}</label>
+          <select
+            id={`${id}-choice`}
+            value={picked}
+            onChange={(event) => { setPicked(event.target.value); setChoiceInvalid(false); }}
+            aria-invalid={choiceInvalid ? "true" : undefined}
+            aria-describedby={error && choiceInvalid ? `${id}-error` : undefined}
+            className={fieldClass}
+          >
+            <option value="">{choice.placeholder}</option>
+            {choice.options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+          </select>
+        </div>
+      ) : null}
       <label htmlFor={`${id}-note`} className={labelClass}>{noteLabel}</label>
       <textarea
         id={`${id}-note`}

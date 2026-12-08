@@ -7091,11 +7091,11 @@ class TradeInQuote(models.Model):
         'computed_value', 'offered_value', 'adjustment_reason',
         'max_reception_value', 'target_price', 'difference', 'refurbishment_cost', 'resale_value', 'target_margin',
         'currency', 'conditions', 'public_uid', 'revision_reason', 'created_by', 'created_by_id',
-        'customer_asking_price',
+        'customer_asking_price', 'device_colour',
     })
 
     APPROVAL_FIELDS = frozenset({'approval_kind', 'approved_by', 'approved_by_id', 'approved_at', 'approval_note'})
-    ISSUE_FIELDS = frozenset({'issued_by', 'issued_by_id', 'issued_at', 'valid_until'})
+    ISSUE_FIELDS = frozenset({'issued_by', 'issued_by_id', 'issued_at', 'valid_until', 'legend_text'})
 
     APPROVAL_APPROVER = 'approver'
     APPROVAL_SELF = 'self'
@@ -7104,6 +7104,17 @@ class TradeInQuote(models.Model):
     APPROVAL_KIND_CHOICES = [
         (APPROVAL_APPROVER, 'Aprobación de otra persona'), (APPROVAL_SELF, 'Aprobación propia'),
         (APPROVAL_ASSESSMENT, 'Aprobada en la evaluación'), (APPROVAL_NOT_NEEDED, 'No necesitaba aprobación'),
+    ]
+    #: TRADE-IN-TICKET-01: how the customer gave their answer. Part of the DECISION (with `decided_by`/`decided_at`),
+    #: not of the offer: never in the snapshot, never printed, never public.
+    CHANNEL_IN_PERSON = 'presencial'
+    CHANNEL_WHATSAPP = 'whatsapp'
+    CHANNEL_PHONE = 'telefono'
+    CHANNEL_EMAIL = 'correo'
+    CHANNEL_OTHER = 'otro'
+    DECISION_CHANNEL_CHOICES = [
+        (CHANNEL_IN_PERSON, 'Presencial'), (CHANNEL_WHATSAPP, 'WhatsApp'), (CHANNEL_PHONE, 'Teléfono'),
+        (CHANNEL_EMAIL, 'Correo'), (CHANNEL_OTHER, 'Otro'),
     ]
 
     company = models.ForeignKey(Company, on_delete=models.PROTECT, related_name='trade_in_quotes')
@@ -7141,6 +7152,9 @@ class TradeInQuote(models.Model):
     target_margin = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
     #: The company's conditions as they were when this revision was written.
     conditions = models.TextField(max_length=2000, blank=True, default='')
+    #: TRADE-IN-TICKET-01 (0216): the label of the colour chosen in «Configuración» when this revision was written,
+    #: frozen so a renamed option or a moved colour role never changes its reprint. '' = none (or written before 0216).
+    device_colour = models.CharField(max_length=60, blank=True, default='', db_default='')
     #: One per revision; the public token is this plus a MAC (phase 5c), never stored.
     public_uid = models.CharField(max_length=32, unique=True)
     # --- lifecycle -------------------------------------------------------------------------------------------
@@ -7154,10 +7168,17 @@ class TradeInQuote(models.Model):
     issued_at = models.DateTimeField(null=True, blank=True)
     #: An absolute instant: issued_at + the company's validity hours (96 by default). The zone only displays it.
     valid_until = models.DateTimeField(null=True, blank=True)
+    #: TRADE-IN-TICKET-01 (0216): the legend printed on this revision, frozen when it is issued (with the instants), so
+    #: a later legend never changes an old reprint. '' = issued before 0216: the paper reads the code's current legend.
+    legend_text = models.TextField(blank=True, default='', db_default='')
     decided_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
     decided_at = models.DateTimeField(null=True, blank=True)
     decision_note = models.CharField(max_length=300, blank=True, default='')
+    #: TRADE-IN-TICKET-01 (0216): required to accept, optional to decline; '' before 0216 and for any other decision.
+    #: `db_default`: the code before 0216 still writes quotes on the new schema (a rollback of the code alone).
+    decision_channel = models.CharField(max_length=12, choices=DECISION_CHANNEL_CHOICES, blank=True, default='',
+                                        db_default='')
     expired_at = models.DateTimeField(null=True, blank=True)
     superseded_at = models.DateTimeField(null=True, blank=True)
     created_by = models.ForeignKey(
