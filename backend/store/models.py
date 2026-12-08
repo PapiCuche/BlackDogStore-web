@@ -7105,6 +7105,17 @@ class TradeInQuote(models.Model):
         (APPROVAL_APPROVER, 'Aprobación de otra persona'), (APPROVAL_SELF, 'Aprobación propia'),
         (APPROVAL_ASSESSMENT, 'Aprobada en la evaluación'), (APPROVAL_NOT_NEEDED, 'No necesitaba aprobación'),
     ]
+    #: TRADE-IN-TICKET-01: how the customer gave their answer. Part of the DECISION (with `decided_by`/`decided_at`),
+    #: not of the offer: never in the snapshot, never printed, never public.
+    CHANNEL_IN_PERSON = 'presencial'
+    CHANNEL_WHATSAPP = 'whatsapp'
+    CHANNEL_PHONE = 'telefono'
+    CHANNEL_EMAIL = 'correo'
+    CHANNEL_OTHER = 'otro'
+    DECISION_CHANNEL_CHOICES = [
+        (CHANNEL_IN_PERSON, 'Presencial'), (CHANNEL_WHATSAPP, 'WhatsApp'), (CHANNEL_PHONE, 'Teléfono'),
+        (CHANNEL_EMAIL, 'Correo'), (CHANNEL_OTHER, 'Otro'),
+    ]
 
     company = models.ForeignKey(Company, on_delete=models.PROTECT, related_name='trade_in_quotes')
     branch = models.ForeignKey(Branch, on_delete=models.PROTECT, related_name='trade_in_quotes')
@@ -7158,6 +7169,10 @@ class TradeInQuote(models.Model):
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
     decided_at = models.DateTimeField(null=True, blank=True)
     decision_note = models.CharField(max_length=300, blank=True, default='')
+    #: TRADE-IN-TICKET-01 (0216): required to accept, optional to decline; '' before 0216 and for any other decision.
+    #: `db_default`: the code before 0216 still writes quotes on the new schema (a rollback of the code alone).
+    decision_channel = models.CharField(max_length=12, choices=DECISION_CHANNEL_CHOICES, blank=True, default='',
+                                        db_default='')
     expired_at = models.DateTimeField(null=True, blank=True)
     superseded_at = models.DateTimeField(null=True, blank=True)
     created_by = models.ForeignKey(

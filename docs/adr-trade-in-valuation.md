@@ -568,10 +568,22 @@ Implementado en la fase 5b:
 - **Precio del equipo que compra y diferencia**: con la regla de la API de la 5a. Si la evaluación está enlazada a una
   cotización de venta, sólo salen para quien tiene `sales.quotes.manage`. En el PDF cuenta quien descarga; en la cola,
   quien pidió la impresión (`requested_by`).
-- **Leyenda del propietario**, literal: «Cotización referencial válida durante cuatro días desde su emisión, sujeta a la
-  verificación final del estado, identidad y procedencia del equipo. No constituye aceptación definitiva ni comprobante
-  de pago.», con la línea «Válido por 4 días». Si la política de la empresa da otra vigencia, la frase nombra el final
-  exacto («válida hasta el <fecha hora>») y no hay línea de días. El ESC/POS conserva las tildes (cp858).
+- **Leyenda del propietario** (TRADE-IN-TICKET-01, decisión del propietario), literal y la misma con cualquier
+  vigencia: «Cotización referencial sujeta a inspección y aprobación final. No constituye comprobante de pago ni
+  aceptación definitiva del equipo.» La vigencia la dicen los instantes exactos impresos («Emitida», «Válida hasta» y,
+  en una revisión vigente emitida o aceptada, «Estado: VIGENTE hasta <fecha hora>» en la zona de la empresa); con las
+  96 h por defecto se añade la línea «Válido por 4 días». La leyenda sale del código, no de la instantánea: una
+  reimpresión de una revisión antigua imprime ya esta frase (antes: «Cotización referencial válida durante cuatro días
+  desde su emisión…»). La línea del equipo lleva el color elegido en «Configuración» (sólo su nombre). El ESC/POS
+  conserva las tildes (cp858).
+- **Ticket al emitir** (TRADE-IN-TICKET-01): al emitir, si la sede tiene una impresora de tickets activa con «imprimir
+  sola» y su agente está conectado (`printing.agent_online`), se encola UN trabajo con clave `auto:tradein:<id de la
+  revisión>` (un reintento o una segunda llamada encuentran el mismo). Sin impresora, con el agente desconectado o con
+  la cola caída, la emisión se mantiene y la respuesta lo dice (`print`: none/pending/printed/failed). Imprimir sigue
+  el permiso de la impresión manual (`sales.tradein.view`); sólo emitir imprime solo.
+- **Canal de la respuesta** (TRADE-IN-TICKET-01, 0216): aceptar exige `decision_channel` (presencial, whatsapp,
+  telefono, correo, otro), que se guarda con quién y cuándo decidió; no aceptar lo admite sin exigirlo. Es de la
+  decisión, no de la instantánea: no se imprime ni sale en la página pública.
 - **Sin QR todavía**: el enlace público es de la 5c; cuando llegue, el QR se añade al mismo contexto (hecho en la 5c,
   abajo).
 - API: `GET quotes/<id>/pdf/?format=a4|ticket80` y `POST quotes/<id>/print/` con `Idempotency-Key`, ambos con

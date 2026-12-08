@@ -215,7 +215,7 @@ test.describe("parte de pago de punta a punta", () => {
     const quoteBox = page.getByRole("region", { name: /^Cotización CRE-/ });
     await expect(quoteBox).toContainText("Pendiente de aprobación", { timeout: 30_000 });
     await expect(quoteBox.getByRole("button", { name: "Aprobar", exact: true })).toHaveCount(0);
-    await expect(quoteBox.getByRole("button", { name: "Emitir" })).toHaveCount(0);
+    await expect(quoteBox.getByRole("button", { name: "Emitir cotización" })).toHaveCount(0);
     const href = await quoteBox.getByRole("link", { name: "Ver el detalle de la cotización" }).getAttribute("href");
     const id = Number(href?.split("/").pop());
     expect(id).toBeGreaterThan(0);
@@ -234,7 +234,7 @@ test.describe("parte de pago de punta a punta", () => {
     await approver.goto(`/admin/trade-in/quotes/${id}`, { waitUntil: "domcontentloaded" });
     await expect(approver.getByRole("heading", { name: number })).toBeVisible({ timeout: 60_000 });
     await expect(approver.getByLabel("Estimados internos")).toContainText(`S/ ${INTERNAL.refurbishment}`);
-    await expect(approver.getByRole("button", { name: "Emitir" })).toHaveCount(0);
+    await expect(approver.getByRole("button", { name: "Emitir cotización" })).toHaveCount(0);
     await approver.getByRole("button", { name: "Aprobar", exact: true }).click();
     await approver.locator("form").getByRole("button", { name: "Aprobar", exact: true }).click();
     await expect(approver.getByText("Aprobada", { exact: true }).first()).toBeVisible({ timeout: 30_000 });
@@ -242,7 +242,7 @@ test.describe("parte de pago de punta a punta", () => {
 
     // Quien valoriza la emite: vigencia exacta y el enlace público de ESTA revisión.
     await page.reload({ waitUntil: "domcontentloaded" });
-    await page.getByRole("button", { name: "Emitir" }).click();
+    await page.getByRole("button", { name: "Emitir cotización" }).click();
     await expect(page.getByText("Emitida", { exact: true }).first()).toBeVisible({ timeout: 30_000 });
     const validity = (await page.getByText(/^Válida hasta el \d{2}\/\d{2}\/\d{4} \d{2}:\d{2}$/).first().textContent()) ?? "";
     expect(validity).not.toBe("");
@@ -268,7 +268,7 @@ test.describe("parte de pago de punta a punta", () => {
 
     // The paper of the revision: the button downloads it, and a reprint is the same bytes (it never recalculates).
     const download = page.waitForEvent("download");
-    await page.getByRole("button", { name: "PDF A4" }).click();
+    await page.getByRole("button", { name: "Descargar PDF A4" }).click();
     expect((await download).suggestedFilename()).toMatch(/\.pdf$/);
     for (const format of ["a4", "ticket80"]) {
       const one = await api("valuer").get(`${apiBase()}/admin/trade-in/quotes/${id}/pdf/?format=${format}`);
@@ -413,7 +413,7 @@ test.describe("parte de pago de punta a punta", () => {
 
     await reader.goto(`/admin/trade-in/quotes/${seed.expired.quote}`, { waitUntil: "domcontentloaded" });
     await expect(reader.getByRole("heading", { name: seed.expired.number })).toBeVisible({ timeout: 60_000 });
-    for (const name of ["Aprobar", "No aprobar", "Emitir", "El cliente acepta", "El cliente no acepta", "Revisar", "Anular"]) {
+    for (const name of ["Aprobar", "No aprobar", "Emitir cotización", "El cliente acepta", "El cliente no acepta", "Revisar", "Anular"]) {
       await expect(reader.getByRole("button", { name, exact: true }), `«${name}» para quien sólo ve`).toHaveCount(0);
     }
     // Reprinting the exact revision is a `view` right (§4): the button, and the server accepts it. That also proves
@@ -510,7 +510,7 @@ test.describe("parte de pago de punta a punta", () => {
     await expect(quoteBox).toContainText("Aprobada", { timeout: 30_000 });
     // The quote shows first and the assessment is read again after it: wait for that re-read before clicking.
     await expect(stepSection(page)).toContainText("· Cotizada");
-    await quoteBox.getByRole("button", { name: "Emitir" }).click();
+    await quoteBox.getByRole("button", { name: "Emitir cotización" }).click();
     await expect(quoteBox).toContainText("Emitida", { timeout: 30_000 });
     await expect(quoteBox.getByRole("button", { name: "Imprimir ticket" })).toBeVisible();
     await expectNoPageOverflow(page, "evaluación · cotización emitida");

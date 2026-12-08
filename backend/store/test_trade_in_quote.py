@@ -184,7 +184,8 @@ class IssueAndExpiryTest(QuoteBase):
         created = self.quote()
         self.act(created['id'], 'accept', expect=409)
         self.act(created['id'], 'issue')
-        self.assertEqual(self.act(created['id'], 'accept', note='Trae el equipo mañana')['status'], 'accepted')
+        self.assertEqual(self.act(created['id'], 'accept', note='Trae el equipo mañana',
+                                  decision_channel='presencial')['status'], 'accepted')
         self.assertEqual(self.act(created['id'], 'cancel', reason='x', expect=409)['code'], 'not_cancellable')
         other = self.quote()
         self.assertEqual(self.act(other['id'], 'cancel', reason='Se arrepintió')['status'], 'cancelled')
@@ -207,7 +208,7 @@ class RevisionTest(QuoteBase):
     def test_revising_an_accepted_quote_needs_a_reason(self):
         created = self.quote()
         self.act(created['id'], 'issue')
-        self.act(created['id'], 'accept')
+        self.act(created['id'], 'accept', decision_channel='presencial')
         self.assertEqual(self.act(created['id'], 'revise', expect=400)['code'], 'reason_required')
         revised = self.act(created['id'], 'revise', revision_reason='El cliente pidió revisar la batería')
         self.assertEqual(revised['revision_reason'], 'El cliente pidió revisar la batería')
@@ -261,7 +262,7 @@ class GuardsTest(QuoteBase):
                   PaymentTransaction.objects.count(), Obligation.objects.count(), FiscalDocument.objects.count())
         created = self.quote()
         self.act(created['id'], 'issue')
-        self.act(created['id'], 'accept')
+        self.act(created['id'], 'accept', decision_channel='presencial')
         self.assertEqual(counts, (Order.objects.count(), StockMovement.objects.count(), StockUnit.objects.count(),
                                   PaymentTransaction.objects.count(), Obligation.objects.count(),
                                   FiscalDocument.objects.count()))
@@ -396,7 +397,7 @@ class ReviewFindingsTest(QuoteBase):
                          'identifier_in_text')
         self.act(created['id'], 'approve', user=self.approver, note='Revisado en mostrador')
         self.act(created['id'], 'issue')
-        self.act(created['id'], 'accept', note='Trae caja y cargador')
+        self.act(created['id'], 'accept', note='Trae caja y cargador', decision_channel='whatsapp')
         self.assertEqual(self.act(created['id'], 'revise', revision_reason=f'serie {full}', expect=400)['code'],
                          'identifier_in_text')
         texts = json.dumps(list(AdminAuditLog.objects.filter(company=self.company).values_list('metadata',

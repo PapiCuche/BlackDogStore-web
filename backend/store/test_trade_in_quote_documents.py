@@ -28,9 +28,9 @@ from store.test_document_design import text_of
 from store.test_trade_in_quote import QuoteBase
 
 URL = '/api/admin/trade-in/'
-OWNER_LEGEND = ('Cotización referencial válida durante cuatro días desde su emisión, sujeta a la verificación final '
-                'del estado, identidad y procedencia del equipo. No constituye aceptación definitiva ni comprobante '
-                'de pago.')
+# TRADE-IN-TICKET-01: the owner's sentence (the validity is the exact instants printed next to it).
+OWNER_LEGEND = ('Cotización referencial sujeta a inspección y aprobación final. No constituye comprobante de pago ni '
+                'aceptación definitiva del equipo.')
 
 
 def flat(text: str) -> str:
@@ -115,7 +115,7 @@ class PaperTest(DocumentsBase):
             with self.subTest(kind=kind):
                 text = readable(kind, paper)
                 self.assertIn(issued['valid_until_display'], text)
-                self.assertIn('No constituye aceptación definitiva ni comprobante de pago.', text)
+                self.assertIn(OWNER_LEGEND, text)
                 for wrong in ('cuatro días', '4 días'):
                     self.assertNotIn(wrong, text)
 

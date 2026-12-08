@@ -120,7 +120,7 @@ class PublicStatusTest(PublicBase):
 
     def test_the_customers_answer_is_shown_as_a_state(self):
         accepted, declined = self.issued(), self.issued()
-        self.act(accepted['id'], 'accept')
+        self.act(accepted['id'], 'accept', decision_channel='presencial')
         self.act(declined['id'], 'decline')
         for quote_id, expected in ((accepted['id'], ('accepted', 'Aceptada')),
                                    (declined['id'], ('declined', 'No aceptada'))):

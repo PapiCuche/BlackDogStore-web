@@ -272,8 +272,83 @@ def issue(*, actor, company, quote, request=None, now=None) -> TradeInQuote:
     return quote
 
 
-def decide(*, actor, company, quote, accepted: bool, note='', request=None) -> TradeInQuote:
-    """The customer's answer, as staff recorded it. An expired quote is refused even before the cron passes."""
+#: TRADE-IN-TICKET-01 — what `auto_print_issued` answers, as the panel reads it.
+PRINT_NONE, PRINT_PENDING, PRINT_PRINTED, PRINT_FAILED = 'none', 'pending', 'printed', 'failed'
+
+
+def print_state(job) -> str:
+    """A print job's status as the panel says it: en cola (pending, printing), impreso, falló (failed, cancelled)."""
+    from .models import PrintJob
+
+    if job.status == PrintJob.Status.PRINTED:
+        return PRINT_PRINTED
+    if job.status in (PrintJob.Status.PENDING, PrintJob.Status.PRINTING):
+        return PRINT_PENDING
+    return PRINT_FAILED
+
+
+def auto_print_issued(*, actor, company, quote, request=None) -> dict:
+    """
+    TRADE-IN-TICKET-01 — the ticket of a quote that was JUST ISSUED, on its branch's automatic ticket printer (active,
+    `auto_print`) when the branch's print agent is connected and serves it (`printing.agent_online`). ONE job per
+    revision: its key is the revision's (`auto:tradein:<pk>`), so a retried or repeated call finds the job it made.
+
+    Never raises and never undoes the issue: called AFTER the issue committed. The answer says what happened:
+    `{status: none|pending|printed|failed, job_id, reason, printer_name}`. Printing follows the manual print's
+    permission (`sales.tradein.view`). Nothing but an issued revision prints by itself.
+    """
+    import logging
+
+    from .models import AdminAuditLog, PrintJob
+    from .printing import services as printing
+
+    outcome = {'status': PRINT_NONE, 'job_id': None, 'reason': '', 'printer_name': ''}
+    try:
+        if quote.status != TradeInQuote.STATUS_ISSUED or quote.company_id != company.pk:
+            return {**outcome, 'reason': 'not_issued'}
+        if not has_capability(actor, company, CAP_VIEW):
+            return {**outcome, 'reason': 'no_permission'}
+        printer = printing.auto_printer(quote.branch)
+        if printer is None:
+            return {**outcome, 'reason': 'no_printer'}
+        outcome['printer_name'] = printer.name
+        if not printing.agent_online(quote.branch, printer=printer):
+            return {**outcome, 'status': PRINT_FAILED, 'reason': 'agent_offline'}
+        key = printing.trade_in_auto_key(quote)
+        # A savepoint: a database error here rolls back the ticket only, never a caller's transaction.
+        with transaction.atomic():
+            existed = PrintJob.objects.filter(company=company, idempotency_key=key).exists()
+            job = printing.enqueue_trade_in_quote_auto(quote=quote, printer=printer, actor=actor)
+            if not existed:
+                AdminAuditLog.log(actor=actor if getattr(actor, 'is_authenticated', False) else None,
+                                  action='trade_in_quote_print_requested', target_type='print_job', target_id=job.pk,
+                                  metadata={'company_id': company.pk, 'quote_id': quote.pk, 'printer_id': printer.pk,
+                                            'auto': True},
+                                  request=request, company=company)
+        return {**outcome, 'status': print_state(job), 'job_id': job.pk}
+    except Exception:       # noqa: BLE001 — the quote is issued whatever the queue does; the answer says it failed.
+        logging.getLogger(__name__).exception('trade-in quote %s: the automatic ticket could not be enqueued', quote.pk)
+        return {**outcome, 'status': PRINT_FAILED, 'job_id': None, 'reason': 'enqueue_error'}
+
+
+def _channel(raw, *, required: bool) -> str:
+    """TRADE-IN-TICKET-01 — the channel of the customer's answer: one of `DECISION_CHANNEL_CHOICES`; required to
+    accept."""
+    value = str(raw or '').strip().lower()
+    if not value:
+        if required:
+            raise TariffError('Indica por qué canal aceptó el cliente (presencial, WhatsApp, teléfono, correo u otro).',
+                              code='channel_required', field='decision_channel')
+        return ''
+    if value not in dict(TradeInQuote.DECISION_CHANNEL_CHOICES):
+        raise TariffError('Canal no reconocido: presencial, WhatsApp, teléfono, correo u otro.',
+                          code='invalid_channel', field='decision_channel')
+    return value
+
+
+def decide(*, actor, company, quote, accepted: bool, note='', channel='', request=None) -> TradeInQuote:
+    """The customer's answer, as staff recorded it, and the channel it came through (required to accept). An expired
+    quote is refused even before the cron passes; the state is checked before the channel is asked."""
     _require(actor, company, CAP_VALUE, 'No tienes permiso para cotizar equipos usados.')
     if quote.company_id != company.pk:
         raise TariffError('No encontrado.', code='not_found')
@@ -284,11 +359,14 @@ def decide(*, actor, company, quote, accepted: bool, note='', request=None) -> T
             raise TariffStateError('Sólo se responde una cotización emitida.', code='not_issued')
         if quote.is_expired:
             raise TariffStateError('La cotización venció: revísala para ofrecer otra.', code='expired')
+        channel = _channel(channel, required=accepted)
         quote.status = TradeInQuote.STATUS_ACCEPTED if accepted else TradeInQuote.STATUS_DECLINED
         quote.decided_by, quote.decided_at, quote.decision_note = actor, timezone.now(), note
-        quote.save(update_fields=['status', 'decided_by', 'decided_at', 'decision_note', 'updated_at'])
+        quote.decision_channel = channel
+        quote.save(update_fields=['status', 'decided_by', 'decided_at', 'decision_note', 'decision_channel',
+                                  'updated_at'])
         _audit(actor=actor, company=company, action=f'trade_in_quote_{"accepted" if accepted else "declined"}',
-               quote=quote, request=request, has_note=bool(note))
+               quote=quote, request=request, has_note=bool(note), channel=channel)
     return quote
 
 

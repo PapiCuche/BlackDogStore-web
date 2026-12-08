@@ -691,7 +691,7 @@ describe('5 · Revisión', () => {
     expect(screen.queryByRole('button', { name: /Generar la cotización/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Aprobar la valorización' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Anular la evaluación' })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Guardar y salir' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Guardar borrador' })).toBeInTheDocument();
   });
 
   it('lo que requiere aprobación se envía a aprobar al generar la cotización', async () => {
@@ -751,7 +751,7 @@ describe('Cotizaciones de recepción', () => {
     render(<TradeInQuoteDetail quote={quote()} onChange={onChange} />);
     expect(screen.queryByRole('button', { name: 'Imprimir ticket' })).not.toBeInTheDocument();
     expect(screen.queryByText('Enlace público de esta revisión')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Emitir' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Emitir cotización' }));
     await waitFor(() => expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ status: 'issued' })));
   });
 
@@ -793,6 +793,7 @@ describe('Cotizaciones de recepción', () => {
     route({ 'POST trade-in/quotes/41/accept/': () => reply(409, { code: 'expired', detail: 'La cotización venció: revísala para ofrecer otra.' }) });
     render(<TradeInQuoteDetail quote={quote(ISSUED)} onChange={jest.fn()} />);
     fireEvent.click(screen.getByRole('button', { name: 'El cliente acepta' }));
+    fireEvent.change(screen.getByLabelText('Canal de la respuesta'), { target: { value: 'presencial' } });
     fireEvent.click(screen.getByRole('button', { name: 'Registrar que acepta' }));
     expect(await screen.findByText(/revísala para ofrecer otra con lo que está en vigor hoy/)).toBeInTheDocument();
   });

@@ -137,17 +137,16 @@ TRADE_IN_QUOTE_LEGEND = ('Valorización referencial sujeta a inspección; no es 
 #: TRADE-IN VALUATION PRO · 5b — the trade-in quote's papers: what the shop OFFERS for a used device. Not a purchase,
 #: not a receipt, not a credit (D1-D12); the value holds subject to checking the device when it is received.
 TRADE_IN_RECEPTION_TITLE = 'COTIZACIÓN DE RECEPCIÓN DE EQUIPO USADO'
-#: The owner's sentence, word for word, for the default validity (96 h = four days).
-TRADE_IN_RECEPTION_LEGEND = ('Cotización referencial válida durante cuatro días desde su emisión, sujeta a la '
-                             'verificación final del estado, identidad y procedencia del equipo. No constituye '
-                             'aceptación definitiva ni comprobante de pago.')
-#: The validity the owner's sentence names, in hours, and the line that says it on the paper.
-TRADE_IN_RECEPTION_LEGEND_HOURS = 96
+#: TRADE-IN-TICKET-01 — the owner's sentence, word for word (owner decision, not negotiable), whatever the validity:
+#: the paper says the validity by its exact instants («Emitida», «Válida hasta», «Estado: VIGENTE hasta …»), never by
+#: the legend. Rendered from code, not stored in the snapshot: a reprint of an older revision prints this sentence too.
+TRADE_IN_RECEPTION_LEGEND = ('Cotización referencial sujeta a inspección y aprobación final. No constituye '
+                             'comprobante de pago ni aceptación definitiva del equipo.')
+#: The default validity, in hours, and the line that says it on the paper (only with exactly that validity).
+TRADE_IN_RECEPTION_VALIDITY_LINE_HOURS = 96
 TRADE_IN_RECEPTION_VALIDITY_LINE = 'Válido por 4 días'
-#: A company whose policy gives another validity: the same sentence, naming the exact end instead of «cuatro días».
-TRADE_IN_RECEPTION_LEGEND_UNTIL = ('Cotización referencial válida hasta el {valid_until}, sujeta a la verificación '
-                                   'final del estado, identidad y procedencia del equipo. No constituye aceptación '
-                                   'definitiva ni comprobante de pago.')
+#: The status line of a current revision that still holds (issued or accepted, before its instant).
+TRADE_IN_RECEPTION_VALID_STATUS = 'Estado: VIGENTE hasta {valid_until}'
 TRADE_IN_DIFFERENCE_NOTE = 'La diferencia es referencial: no es un descuento ni un crédito.'
 
 

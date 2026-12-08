@@ -382,6 +382,35 @@ def enqueue_trade_in_quote_ticket(*, quote, printer, key: str, actor):
     return job
 
 
+def trade_in_auto_key(quote) -> str:
+    """TRADE-IN-TICKET-01 — the key of a revision's automatic ticket: derived from the revision, never from the
+    request (a manual print's key is `tradein:<Idempotency-Key>`, so the two never meet)."""
+    return f'auto:tradein:{quote.pk}'
+
+
+def enqueue_trade_in_quote_auto(*, quote, printer, actor=None):
+    """
+    TRADE-IN-TICKET-01 — the 80 mm roll of a trade-in quote revision when it is ISSUED, on the branch's automatic
+    ticket printer. Idempotent by revision: issuing, a retry or a second call find the same job.
+    """
+    if quote.status != quote.STATUS_ISSUED:
+        raise PrintError('Sólo se imprime sola una cotización recién emitida.')
+    if printer.company_id != quote.company_id or not printer.is_active or not printer.auto_print:
+        raise PrintError('Esa impresora no está disponible.')
+    if printer.role != Printer.Role.TICKET:
+        raise PrintError('Esa impresora es de etiquetas: un ticket va a una impresora de tickets.')
+    if quote.branch_id != printer.branch_id:
+        raise PrintError('Esa impresora es de otro local.')
+    job = _get_or_create(
+        key=trade_in_auto_key(quote), company=quote.company, branch=printer.branch, printer=printer,
+        kind=PrintJob.Kind.TRADE_IN_QUOTE_TICKET, reason=PrintJob.Reason.AUTO, trade_in_quote=quote,
+        requested_by=actor if getattr(actor, 'is_authenticated', False) else None,
+    )
+    if job.kind != PrintJob.Kind.TRADE_IN_QUOTE_TICKET or job.trade_in_quote_id != quote.pk:
+        raise PrintConflict('Esa clave ya se usó para otra impresión.')
+    return job
+
+
 # -- etiquetas (LABEL-04) ----------------------------------------------------------
 
 def _label_key(prefix: str, size: str, part: int) -> str:
