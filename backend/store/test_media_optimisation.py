@@ -108,6 +108,33 @@ class HeicUploadTest(MediaOptBase):
         self.assertEqual(image.mime_type, 'image/jpeg')
 
 
+class ReviewFixesTest(MediaOptBase):
+    def test_a_transparent_heic_is_png_unless_webp_is_asked(self):
+        # Review of #528: the document logo (no `prefer_webp`) never becomes WebP, even from a HEIC with alpha.
+        import pillow_heif
+
+        image = Image.new('RGBA', (120, 80), (0, 0, 0, 0))
+        image.paste((200, 30, 30, 255), (30, 20, 90, 60))
+        out = io.BytesIO()
+        pillow_heif.from_pillow(image).save(out, format='HEIF', quality=-1)
+        plain = storefront_media.process(out.getvalue())
+        self.assertEqual((plain.mime_type, plain.has_alpha), ('image/png', True))
+        self.assertEqual(storefront_media.process(out.getvalue(), prefer_webp=True).mime_type, 'image/webp')
+
+    def test_the_finish_import_hashes_what_the_company_stores(self):
+        # Review of #528: with a company quality, the stored form differs from the platform's; the duplicate check
+        # of the colour-image import must know the stored form's hash.
+        import hashlib
+
+        from store import finish_manifest
+
+        self.settings_row(image_quality=70)
+        raw = noisy_jpeg()
+        stored = storefront_media.store(company=self.company, actor=None, raw=raw, audit=False)
+        _source, digests = finish_manifest._hashes(raw, company=self.company)
+        self.assertIn(hashlib.sha256(self.stored_bytes(stored)).hexdigest(), digests)
+
+
 class LosslessWebpTest(MediaOptBase):
     def test_a_gallery_png_cut_out_is_stored_as_lossless_webp_with_the_same_pixels(self):
         raw = png_with_transparency((300, 200))
