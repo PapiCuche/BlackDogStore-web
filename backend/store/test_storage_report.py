@@ -1,0 +1,59 @@
+"""MEDIA-OPT-01 · E — Configuración › Almacenamiento: the company's own figures, read-only, `company.manage` only."""
+from datetime import timedelta
+
+from django.test import override_settings
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from store import used_photo_retention as retention
+from store.models import AdminAuditLog, MediaRetentionRun, OrderUnit, StorefrontImage, UnitPhoto
+from store.test_used_photo_retention import _ROOT, RetentionBase
+from store.tests import _p2d_member, _p3_company
+
+URL = '/api/admin/storage/'
+
+
+@override_settings(EVIDENCE_STORAGE_BACKEND='filesystem', EVIDENCE_STORAGE_ROOT=_ROOT,
+                   ALLOWED_HOSTS=['.tienda.pe', 'testserver'])
+class StorageReportTest(RetentionBase):
+    def setUp(self):
+        super().setUp()
+        self.manager, _ = _p2d_member(self.company, 'stor_admin', ['company.view', 'company.manage'])
+
+    def get(self, user=None, company=None):
+        client = APIClient()
+        client.force_authenticate(user or self.manager)
+        return client.get(f'{URL}?company={(company or self.company).pk}')
+
+    def test_the_simulation_says_what_would_happen_and_writes_nothing(self):
+        before = (StorefrontImage.objects.count(), AdminAuditLog.objects.count(), UnitPhoto.objects.count())
+        res = self.get()
+        self.assertEqual(res.status_code, 200, res.content)
+        body = res.json()
+        self.assertEqual((body['simulation']['purge'], body['simulation']['thumbnail']), (1, 1))
+        self.assertIn('evidence_defect', [row['code'] for row in body['simulation']['kept_by_reason']])
+        self.assertGreater(body['storage']['commercial']['bytes'], 0)
+        self.assertIsNone(body['last_run'])
+        self.assertEqual(before, (StorefrontImage.objects.count(), AdminAuditLog.objects.count(),
+                                  UnitPhoto.objects.count()))
+        self.assertFalse(MediaRetentionRun.objects.exists())
+
+    def test_after_a_pass_it_shows_the_saving_and_the_last_run(self):
+        OrderUnit.objects.filter(unit=self.unit).update(left_at=timezone.now() - timedelta(days=10))
+        with self.captureOnCommitCallbacks(execute=True):
+            retention.run(apply=True, company=self.company)
+        body = self.get().json()
+        self.assertEqual(body['optimised']['photos'], 2)
+        self.assertGreater(body['optimised']['bytes_saved'], 0)
+        self.assertEqual(body['last_run']['done'], {'compacted': 2})
+        self.assertEqual(body['last_run']['errors'], 0)
+
+    def test_only_a_manager_of_the_company_reads_it(self):
+        reader, _ = _p2d_member(self.company, 'stor_reader', ['company.view'])
+        self.assertEqual(self.get(reader).status_code, 403)
+        other = _p3_company('stor-otra', 'Otra')
+        stranger, _ = _p2d_member(other, 'stor_stranger', ['company.view', 'company.manage'])
+        body = self.get(stranger, company=other).json()
+        self.assertEqual(body['storage']['commercial'], {'count': 0, 'bytes': 0})
+        self.assertEqual(body['simulation']['purge'], 0)
+        self.assertNotEqual(self.get(stranger).status_code, 200)

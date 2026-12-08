@@ -364,6 +364,10 @@ export type CompanySettingsPayload = {
   /** MEDIA-OPT-01: JPEG/WebP quality (70–95) and longest side (1200–2400 px) of new public pictures; null = platform's. */
   image_quality?: number | null;
   image_max_edge?: number | null;
+  /** MEDIA-OPT-01 · C+D: sold used-device photos (compact after sale; removal term; a longer legal term). */
+  used_photo_compact_after_sale?: boolean;
+  used_photo_retention_months?: number | null;
+  used_photo_legal_retention_months?: number | null;
   terms_url: string;
   privacy_url: string;
   order_notification_email: string;
@@ -4223,4 +4227,38 @@ export async function resendFiscalCopy(companyId: number | null | undefined, res
   const detail = await readDetail(res, res.ok ? "Copia enviada." : "No se pudo reenviar la copia.");
   if (!res.ok) throw new Error(detail);
   return detail;
+}
+
+// ---------------------------------------------------------------------------
+// MEDIA-OPT-01 · E — Configuración › Almacenamiento (read-only, `company.manage`)
+// ---------------------------------------------------------------------------
+
+export type StorageTotal = { count: number; bytes: number };
+
+export type StorageReport = {
+  storage: { commercial: StorageTotal; evidence: { service: StorageTotal; trade_in: StorageTotal } };
+  optimised: { photos: number; bytes_saved: number };
+  policy: {
+    compact_after_sale: boolean;
+    retention_months: number | null;
+    legal_retention_months: number | null;
+    used_warranty_days: number | null;
+  };
+  simulation: {
+    compact: number; thumbnail: number; purge: number; kept: number;
+    kept_by_reason: { code: string; label: string; count: number }[];
+  };
+  last_run: null | {
+    started_at: string; finished_at: string | null; done: Record<string, number>; errors: number; bytes_freed: number;
+  };
+  recent_errors: { at: string; photo_id: number; detail: string }[];
+};
+
+export async function fetchStorageReport(companyId?: number | null): Promise<StorageReport> {
+  const res = await fetchWithAuth(`${API_BASE}/admin/storage/${companyQuery(companyId)}`);
+  if (res.status === 403) {
+    throw new NoInternalAccessError(await readDetail(res, "No tienes permisos sobre el almacenamiento."));
+  }
+  if (!res.ok) throw new Error(await readDetail(res, "No se pudo cargar el almacenamiento."));
+  return res.json();
 }
