@@ -425,3 +425,88 @@ class HoldServiceTest(RetentionBase):
 
         self.assertIn('inventory.units.evidence_hold', EXPLICIT_GRANT_CODES)
         self.assertNotIn('inventory.units.evidence_hold', DEFAULT_ADMIN_CAPABILITY_CODES)
+
+
+class ConsecutiveSalesAndRacesTest(RetentionBase):
+    """Owner's checklist for #529: resale, returns, devices without an order, and a pass racing a sale or a return."""
+
+    def resell(self, *, paid=True, left_at=None):
+        """The device back from its first buyer and sold again on a second order (handed over at `left_at`)."""
+        res = _client(host=self.host).post('/api/cart/add/', {'session_key': 'carrito-b', 'product': self.new128.pk},
+                                           format='json')
+        self.assertEqual(res.status_code, 200, res.content)
+        second = self.checkout(session='carrito-b')
+        if paid:
+            Order.objects.filter(pk=second.pk).update(status=Order.Status.PAID)
+        StockUnit.objects.filter(pk=self.unit.pk).update(order=second, status='sold')
+        if left_at is not None:
+            OrderUnit.objects.create(company=self.company, order=second, product_id=self.unit.product_id,
+                                     unit=self.unit, left_at=left_at)
+        return second
+
+    def test_a_received_return_also_blocks(self):
+        OrderReturn.objects.create(company=self.company, order=self.order, status=OrderReturn.STATUS_RECEIVED,
+                                   reason='Pantalla', requested_by=self.staff, received_at=timezone.now(),
+                                   receiving_branch=self.branch)
+        decision = self.decisions()[self.back.pk]
+        self.assertEqual(decision.action, 'keep')
+        self.assertIn('open_return', decision.reasons)
+
+    def test_a_resale_still_open_keeps_every_photo(self):
+        self.resell(paid=False)
+        before = {p.pk: self.stored(p).public_id for p in (self.primary, self.back)}
+        self.assertEqual(self.apply()['done'], {})
+        for photo in (self.primary, self.back):
+            self.assertEqual(self.stored(photo).public_id, before[photo.pk])
+            self.assertEqual(photo.retention_stage, 'original')
+
+    def test_a_resale_handed_over_counts_from_the_new_handover(self):
+        recent = timezone.now() - timedelta(days=10)
+        self.resell(left_at=recent)
+        decision = self.decisions()[self.back.pk]
+        self.assertEqual(decision.sold_at, recent)
+        # Six months from the SECOND handover are not up: the photo is only compacted, never purged.
+        self.assertNotEqual(decision.action, 'purge')
+        self.apply()
+        self.assertTrue(UnitPhoto.objects.filter(pk=self.back.pk).exists())
+
+    def test_a_return_opened_during_the_pass_wins(self):
+        decided = retention.plan(company=self.company)
+        self.assertTrue(any(d.action == 'purge' for d in decided))
+
+        def late_plan(**kwargs):
+            OrderReturn.objects.create(company=self.company, order=self.order, status=OrderReturn.STATUS_REQUESTED,
+                                       reason='Reclamo', requested_by=self.staff)
+            return decided
+
+        with mock.patch.object(retention, 'plan', side_effect=late_plan):
+            result = self.apply()
+        self.assertEqual(result['done'], {})
+        self.assertTrue(UnitPhoto.objects.filter(pk=self.back.pk, retention_stage='original').exists())
+
+    def test_a_resale_during_the_pass_wins(self):
+        decided = retention.plan(company=self.company)
+
+        def late_plan(**kwargs):
+            self.resell(paid=False)
+            return decided
+
+        with mock.patch.object(retention, 'plan', side_effect=late_plan):
+            result = self.apply()
+        self.assertEqual(result['done'], {})
+        self.assertTrue(UnitPhoto.objects.filter(pk=self.back.pk, retention_stage='original').exists())
+
+    def test_compaction_only_also_rechecks_a_late_return(self):
+        self.set_policy(compact=True, months=None, warranty=90)
+        decided = retention.plan(company=self.company)
+        self.assertTrue(any(d.action == 'compact' for d in decided))
+
+        def late_plan(**kwargs):
+            OrderReturn.objects.create(company=self.company, order=self.order, status=OrderReturn.STATUS_REQUESTED,
+                                       reason='Reclamo', requested_by=self.staff)
+            return decided
+
+        with mock.patch.object(retention, 'plan', side_effect=late_plan):
+            result = self.apply()
+        self.assertEqual(result['done'], {})
+        self.assertTrue(UnitPhoto.objects.filter(pk=self.back.pk, retention_stage='original').exists())
