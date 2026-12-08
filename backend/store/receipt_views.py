@@ -145,7 +145,7 @@ class InventoryReceiptConfirmView(_ReceiptView):
                     resolved = receipts.resolve(company, normalised, branch=branch)
                     record, trail = receipts.confirm(
                         company=company, resolved=resolved, normalised=normalised, actor=request.user,
-                        request=request, key=key, stamp=stamp)
+                        request=request, key=key, stamp=stamp, may_set_warranty=may_manage_products(request))
                 # INV-DRAFT-01: the reception is made (now or by the earlier attempt this one replays), so the
                 # author's draft has served its purpose. Same transaction: a refused receipt keeps it.
                 drafts.discard(company=company, user=request.user)

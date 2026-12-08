@@ -15,7 +15,8 @@
 import { groupedImeiOf, imeiIsValid } from "./inventory-text-preview";
 import { maskedSource } from "./inventory-text-match";
 import {
-  batteryValue, blankUnit, costIsValid, MAX_QUANTITY, priceIsValid, type DraftLine, type DraftUnit,
+  batteryValue, blankUnit, costIsValid, INSPECTION_FIELDS, MAX_QUANTITY, priceIsValid, type DraftLine, type DraftUnit,
+  type InspectionKey,
 } from "./inventory-receipts";
 
 /** At most this many codes in one paste: more asks to paste a part (nothing is cut silently). */
@@ -196,7 +197,8 @@ const baseConditionOf = (line: DraftLine) => (line.product.condition_line === "u
 /** A row nobody touched: nothing typed and the line's own state. */
 const pristine = (u: DraftUnit, base: string) =>
   !u.serial_number.trim() && !u.imei.trim() && !u.imei2.trim() && !u.cost.trim() && !u.battery.trim() && !u.grade.trim()
-  && !u.notes.trim() && !u.price.trim() && !u.publicNotes.trim() && u.condition === base;
+  && !u.notes.trim() && !u.price.trim() && !u.publicNotes.trim() && u.condition === base
+  && (Object.keys(INSPECTION_FIELDS) as InspectionKey[]).every((key) => !u[key].trim());
 
 /** The line's devices with the pasted ones added at the end; untouched blank rows are dropped (they are never sent). */
 export function mergePastedUnits(line: DraftLine, pasted: PastedUnit[]): DraftUnit[] {

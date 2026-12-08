@@ -25,6 +25,7 @@ import type { CosmeticGradeRow } from "../lib/internal-api";
 import { internalButtonClass, internalInputClass } from "./internal-ui";
 import { ProductPicker, type PickerProduct } from "./ProductPicker";
 import { UnitsBulkTools } from "./ReceivingUnitsBulk";
+import { UnitInspectionSection } from "./UnitInspectionFields";
 import { addOneMore, rescanRefused } from "../lib/receive-bulk";
 
 export const toReceiptProduct = (p: PickerProduct): ReceiptProduct => ({
@@ -304,6 +305,13 @@ function UnitsEditor({
                     onChange={(notes) => setUnit(unit.key, { notes })} error={p.notes}
                   />
                 </div>
+                {/* USED-INTAKE-01: THIS device's inspection, part by part; never copied from another device. */}
+                {used ? (
+                  <UnitInspectionSection
+                    unit={unit} index={index + 1} problems={p} canPrice={canPrice}
+                    onChange={(patch) => setUnit(unit.key, patch)}
+                  />
+                ) : null}
               </>}
               commercial={<>
                 {canCosts ? (

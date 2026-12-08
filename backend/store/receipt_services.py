@@ -245,7 +245,42 @@ def _unit(raw, where: str, *, may_view_costs: bool, may_set_prices: bool = False
     public_notes = _text(raw.get('public_notes'), f'{where}.public_notes', limit=MAX_PUBLIC_NOTES)
     if public_notes:
         row['public_notes'] = public_notes
+    row.update(_used_details(raw, where, may_set_prices=may_set_prices))
     return row
+
+
+_USED_TEXT_LIMITS = {'defects': units_service.MAX_DEFECTS, 'accessories': units_service.MAX_ACCESSORIES,
+                     'repairs_detail': units_service.MAX_REPAIRS_DETAIL}
+
+
+def _used_details(raw: dict, where: str, *, may_set_prices: bool) -> dict:
+    """
+    USED-INTAKE-01 — what the shop states about ONE used device beyond battery and grade: its functional state,
+    defects, accessories, own warranty and the inspection part by part (screen, Face ID / Touch ID, cameras, repairs).
+    Each is cleaned by the very cleaner of the device sheet (`stock_unit_services`) into its canonical value, so two
+    bodies that say the same thing in other words («Funciona» / «works») have one fingerprint; an empty one is not
+    stated and is left out (a body of the release before reads exactly as it did). The warranty is a promise to the
+    buyer: the price's authority (403 `prices_forbidden`, like `sale_price`). Whether the device's line takes them is
+    the check's (`_check_unit`): a new device refuses them there, naming the device.
+    """
+    out = {}
+    for name in units_service.USED_ONLY_FIELDS:
+        value = raw.get(name)
+        field = f'{where}.{name}'
+        if isinstance(value, str) and name != 'warranty_days':
+            # Control characters and lone surrogates are refused here, as in every text of the body.
+            value = _text(value, field, limit=_USED_TEXT_LIMITS.get(name, 60))
+        try:
+            cleaned = units_service._USED_CLEANERS[name](value)
+        except InventoryError as exc:
+            raise ReceiptError(str(exc), field=field) from None
+        if cleaned in (None, ''):
+            continue
+        if name == 'warranty_days' and not may_set_prices:
+            raise ReceiptError(units_service.WARRANTY_FORBIDDEN, status=403, code=cost_services.PRICES_FORBIDDEN,
+                               field=field)
+        out[name] = cleaned
+    return out
 
 
 #: INV-OPENING-01 — what the entry IS in the Kardex. A purchase from a supplier (the default, as before) or the stock
@@ -678,7 +713,10 @@ def _check_unit(company, product, row, n, entry, seen_serials, seen_imeis, *, ac
         # Only a used device is priced and described one by one; the others sell at the product's price.
         for key, text in (('sale_price', 'el precio propio sólo se indica en equipos seminuevos: los nuevos '
                                          'se venden al precio del producto, que una recepción no cambia.'),
-                          ('public_notes', 'los detalles para el comprador sólo se indican en equipos seminuevos.')):
+                          ('public_notes', 'los detalles para el comprador sólo se indican en equipos seminuevos.'),
+                          *((name, 'la garantía propia, el estado funcional, los defectos, los accesorios y la '
+                                   'inspección por partes sólo se indican en equipos seminuevos.')
+                            for name in units_service.USED_ONLY_FIELDS)):
             if key in row:
                 _issue(entry, n, key, text, 'error')
                 return
@@ -780,9 +818,14 @@ def reason_for(document_ref: str, supplier_name: str, notes: str, *, opening: bo
     return text
 
 
-def confirm(*, company, resolved: Resolved, normalised: dict, actor, request=None, key: str, stamp: str):
+def confirm(*, company, resolved: Resolved, normalised: dict, actor, request=None, key: str, stamp: str,
+            may_set_warranty: bool = False):
     """
     Receive every line. ALL OF IT OR NONE: the caller runs this inside one transaction and an error leaves it.
+
+    `may_set_warranty` (USED-INTAKE-01): whether the caller holds the price's authority, which a device's own
+    warranty needs. `normalise` already refused a warranty without it; `receive_units` asks again (a door that
+    forgets to say never stores one).
 
     Returns `(record, trail)` — the record is ids and counts, never an identifier or an amount.
     """
@@ -835,7 +878,7 @@ def confirm(*, company, resolved: Resolved, normalised: dict, actor, request=Non
                     branch=branch, product=product, units=line['units'], actor=actor, reason=reason,
                     request=request, movement_type=movement_type_for(normalised),
                     supplier=resolved.supplier,     # D-F-3 (PR F): each device keeps its supplier
-                    metadata=marks)
+                    metadata=marks, may_set_warranty=may_set_warranty)
                 movement = created.movement
                 batch = label_batches.create_for_movement(movement, units=created, actor=actor)
                 received = count = len(created)
