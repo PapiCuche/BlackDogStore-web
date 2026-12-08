@@ -464,7 +464,10 @@ def replace_photo(*, unit, photo_id, actor, uploaded, request=None) -> UnitPhoto
             photo.image_url, photo.width, photo.height = stored.url, stored.width, stored.height
             photo.uploaded_by = actor
             photo.attested_by, photo.attested_at = None, None
-            photo.save(update_fields=['image_url', 'width', 'height', 'uploaded_by', 'attested_by', 'attested_at'])
+            # MEDIA-OPT-01 (review of #529): a new file starts the sold-device photo policy over.
+            photo.retention_stage, photo.original_byte_size = UnitPhoto.STAGE_ORIGINAL, None
+            photo.save(update_fields=['image_url', 'width', 'height', 'uploaded_by', 'attested_by', 'attested_at',
+                                      'retention_stage', 'original_byte_size'])
             released = was_attested and _release_if_not_ready(locked)
             _audit(action='unit_photo_replaced', unit=locked, actor=actor, request=request, photo_id=photo.pk,
                    previous_address=previous_address, address=stored.url, was_attested=was_attested,

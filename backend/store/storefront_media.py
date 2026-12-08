@@ -232,7 +232,8 @@ def upload(*, company, actor, uploaded, request=None, prefer_webp: bool = False)
 
 
 def store(*, company, actor, raw: bytes, request=None, audit: bool = True,
-          provenance: dict | None = None, prefer_webp: bool = False) -> StorefrontImage:
+          provenance: dict | None = None, prefer_webp: bool = False,
+          quality: int | None = None, max_edge: int | None = None) -> StorefrontImage:
     """
     Lo mismo que `upload`, a partir de los bytes ya leídos.
 
@@ -248,7 +249,13 @@ def store(*, company, actor, raw: bytes, request=None, audit: bool = True,
     `prefer_webp` (MEDIA-OPT-01, D-MED-2): sólo las galerías; un PNG se guarda
     como WebP sin pérdida cuando pesa menos.
     """
-    processed = process(raw, prefer_webp=prefer_webp, **company_encoding(company))
+    encoding = company_encoding(company)
+    # MEDIA-OPT-01 · C: the compact copy of a sold device's photo asks for its own size and quality.
+    if quality is not None:
+        encoding['quality'] = quality
+    if max_edge is not None:
+        encoding['max_edge'] = max_edge
+    processed = process(raw, prefer_webp=prefer_webp, **encoding)
 
     public_id = uuid.uuid4().hex
     # La ruta la genera el servidor: un identificador aleatorio y nada del
