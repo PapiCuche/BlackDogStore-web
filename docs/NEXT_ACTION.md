@@ -1,6 +1,13 @@
-# NEXT ACTION — 2026-12-08
+# NEXT ACTION — 2026-12-10
 
-## R23 — candidata siguiente (nada desplegado; producción sigue en R21 `28921a70`, esquema 0213)
+## R23 — candidata lista (nada desplegado; producción sigue en R21 `28921a70`, esquema 0213)
+- **R23 `4deacd48`** (#528–#535, 0214–0217): kit `release-r23` fijado, compilado y ensayado en copia aislada
+  (`R23_REHEARSAL_DONE fails=0`), preflights de despliegue, vuelta atrás y esquema `OK`. Espera «GO despliegue 4deacd4
+  prod-02». Excluye R22: si se despliega R22 primero, el kit de R23 se vuelve a fijar.
+- **Fusionado después de R23 (sin desplegar, sin migración):** #536 UNIT-HOLD-01 (`b88f719e`): API y pantallas para
+  retener y liberar las fotos de un seminuevo (`inventory.units.evidence_hold`, permiso explícito que ningún perfil
+  tiene) y `GET /api/admin/inventory/units/<id>/`. Va en la release siguiente (R24) o en una R23 re-fijada con su
+  propio ensayo y GO; nunca bajo el GO de `4deacd4`.
 - **R22 `0526f041`** (MEDIA-OPT-01, #528–#531, 0214–0215): kit ensayado en copias aisladas (`fails=0`) y preflights
   `OK`. Espera «GO despliegue 0526f04 prod-02». La limpieza de fotos de seminuevos vendidos no está activada.
 - **Fusionados después de R22 (sin desplegar):**
@@ -17,7 +24,7 @@
   - Estado «en camino» de la orden de compra al proveedor.
   - Respuestas de parte de pago hacia la inspección del equipo.
   - Carga y exportación masivas de la inspección.
-  - D-MED-9 y la pantalla `UnitEvidenceHold`.
+  - D-MED-9 (la pantalla `UnitEvidenceHold` quedó hecha en #536).
 
 ## MEDIA-OPT-01 — imágenes y fotos de seminuevos vendidos (fusionado en `master`, sin desplegar)
 - Fusionados el 2026-12-08: #528 (A, 0214, `1246ca04`), #529 (C+D, 0215, `33cb70ef`), #530 (E, `e91cda9b`). CI verde

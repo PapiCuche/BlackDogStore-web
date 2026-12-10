@@ -3,6 +3,15 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-10 — Retención de fotos de un seminuevo (#536; sin desplegar)
+
+- #536 UNIT-HOLD-01 (sin migración): panel «Retención de fotos» en la ficha del seminuevo y pantalla «Retenciones de
+  fotos de equipos». Retener y liberar piden motivo y el permiso explícito `inventory.units.evidence_hold`; auditado;
+  aislado por empresa; sólo seminuevos; liberación desde la lista también para equipos de una sucursal desactivada.
+- Nuevo `GET /api/admin/inventory/units/<id>/` (mismo alcance y contenido que la fila de la lista) para abrir la ficha
+  desde un enlace.
+- CI verde; dos revisiones independientes sin P0/P1, con sus P2 corregidos. Producción sigue en R21 `28921a70`.
+
 ## 2026-12-08 — Ticket de parte de pago, revisión de la lista pegada e inspección de seminuevos fusionados (#532, #533, #534; sin desplegar)
 
 - #532 TRADE-IN-TICKET-01 (0216): leyenda literal del propietario, color y «VIGENTE hasta» en el ticket, color y

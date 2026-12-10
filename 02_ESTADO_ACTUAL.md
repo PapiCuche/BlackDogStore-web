@@ -3,6 +3,19 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-10 — Retención de fotos de un seminuevo (fusionado en `master`, sin desplegar)
+
+- **Producción:** sigue R21 `28921a70` (esquema `0213_trade_in_evidence_hold`), comprobado en lectura el 2026-12-10.
+- **R23 candidata `4deacd48`** (0214–0217): kit ensayado (`fails=0`) y preflights `OK`; espera «GO despliegue 4deacd4
+  prod-02».
+- **#536 UNIT-HOLD-01** (merge `b88f719e`, sin migración), fuera de R23:
+  - Ficha del seminuevo: retención activa (tipo, motivo, quién, cuándo) o «Sin retención», historial, retener y liberar
+    con motivo y confirmación sólo con `inventory.units.evidence_hold`.
+  - Pantalla «Retenciones de fotos de equipos» (Más herramientas), con filtro por estado y liberación desde la lista.
+  - Empresa siempre de la sesión; un equipo ajeno o fuera de alcance responde 404; sólo los 4 últimos dígitos del IMEI.
+  - `GET /api/admin/inventory/units/<id>/` para abrir la ficha desde un enlace.
+  - Nadie tiene el permiso todavía: concederlo es decisión del propietario.
+
 ## 2026-12-08 — Fusionado después de R22: ticket de parte de pago, revisión de la lista pegada e inspección de seminuevos (fusionado en `master`, sin desplegar)
 
 - **Producción:** sigue R21 `28921a70` (esquema `0213_trade_in_evidence_hold`). **Nada de lo que sigue está desplegado.**
@@ -36,7 +49,7 @@ documentación real, sin reemplazar su historial.
   - El estado «en camino» de una orden de compra al proveedor no está modelado.
   - Llevar las respuestas de parte de pago a la inspección del equipo.
   - Carga y exportación masivas de los campos de inspección.
-  - D-MED-9 y la pantalla de retención de fotos de un equipo (`UnitEvidenceHold`).
+  - D-MED-9. (La pantalla de retención de fotos de un equipo quedó hecha en #536.)
 - **Siguiente:** R23 candidata = `master` con #534 y este PR; necesita su propio kit, ensayo y GO. Si R22 no se
   despliega antes, R23 lleva 0214–0217.
 
