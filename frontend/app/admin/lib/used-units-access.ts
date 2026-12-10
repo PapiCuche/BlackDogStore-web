@@ -34,6 +34,12 @@ export function usedUnitsLinkFilters(search: string): { product: string; priced:
   };
 }
 
+/** UNIT-HOLD-01 — the device whose ficha a link opens (`?unit=<id>`, from «Retenciones de fotos de equipos»). */
+export function usedUnitLinkUnit(search: string): string {
+  const unit = (new URLSearchParams(search).get("unit") ?? "").trim();
+  return /^\d{1,10}$/.test(unit) ? unit : "";
+}
+
 /** The link to the devices of one article, optionally only those without a price. */
 export const usedUnitsHref = (productId: number, onlyUnpriced = false) =>
   `/admin/inventory/used?product=${productId}${onlyUnpriced ? "&precio=sin" : ""}`;

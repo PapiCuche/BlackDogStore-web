@@ -56111,6 +56111,9 @@ class H412bFrontendLegacyRoleParityTest(TestCase):
         # TRADE-IN PHOTO RETENTION (owner, 2026-12-07) — «Retención de evidencia» (`trade_in_evidence_views`): list,
         # place and release with `sales.tradein.evidence_hold` alone, an explicit grant, no legacy bridge.
         'trade-in/evidence/page.tsx': ('sales.tradein.evidence_hold', frozenset()),
+        # UNIT-HOLD-01 — «Retenciones de fotos de equipos» (`unit_evidence_views`): the company list with
+        # `inventory.units.evidence_hold` alone, an explicit grant, no legacy bridge.
+        'inventory/evidence-holds/page.tsx': ('inventory.units.evidence_hold', frozenset()),
     }
 
     _GUARD = _h412b_re.compile(

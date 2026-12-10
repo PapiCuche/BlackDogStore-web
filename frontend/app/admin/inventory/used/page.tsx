@@ -9,6 +9,7 @@
  * inspección con `inventory.units.inspect` (USED-READY-01); el costo sólo con `costs.view`.
  *
  * `?product=<id>&precio=sin` llega desde el resumen de una recepción: los equipos de ese artículo sin precio.
+ * `?product=<id>&unit=<id>` llega desde «Retenciones de fotos de equipos»: abre la ficha de ese equipo.
  */
 
 import { useState } from "react";
@@ -20,13 +21,15 @@ import { ErrorBox, Spinner } from "../../components/InventoryUi";
 import { PageHeader } from "../../components/internal-ui";
 import { UsedUnitsPanel } from "../../components/UsedUnitsPanel";
 import type { InternalAccess } from "../../lib/internal-access";
-import { usedUnitsAccess, usedUnitsLinkFilters } from "../../lib/used-units-access";
+import { usedUnitLinkUnit, usedUnitsAccess, usedUnitsLinkFilters } from "../../lib/used-units-access";
 import { useBranchScope } from "../../lib/use-branch-scope";
 import type { AuthUser } from "../../../lib/auth";
 
 function UsedContent({ user, access }: { user: AuthUser; access: InternalAccess }) {
   const scope = useBranchScope({ preferAggregate: true });
   const [filters] = useState(() => usedUnitsLinkFilters(typeof window === "undefined" ? "" : window.location.search));
+  // UNIT-HOLD-01 — «Retenciones de fotos de equipos» links a device: its ficha opens when the list brings it.
+  const [linkedUnit] = useState(() => usedUnitLinkUnit(typeof window === "undefined" ? "" : window.location.search));
   const can = usedUnitsAccess(access);
 
   return (
@@ -57,6 +60,7 @@ function UsedContent({ user, access }: { user: AuthUser; access: InternalAccess 
             canInspect={can.canInspect}
             initialProduct={filters.product}
             initialPriced={filters.priced}
+            initialUnit={linkedUnit}
           />
         ) : null}
       </div>

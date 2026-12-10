@@ -83,7 +83,8 @@ describe('el menú de Catálogo e Inventario', () => {
   it('el menú tiene menos de la mitad de los enlaces de primer nivel que antes', () => {
     // Antes de NAV-UX-02 (que añade la página «Más herramientas») eran 25 enlaces planos. P2 · F4 añadió
     // después «Imágenes por reemplazar», y NAV-SALES-01 «Lista semanal» y «Colores», que no estaban entre ellos.
-    const later = ['inventory.tools', 'products.images', 'products.supplier_list', 'products.colors'];
+    // UNIT-HOLD-01 añadió «Retención de fotos» dentro de «Más herramientas».
+    const later = ['inventory.tools', 'products.images', 'products.supplier_list', 'products.colors', 'inventory.evidence_holds'];
     const before = navigableModules(FULL).filter((m) => (m.group === 'products' || m.group === 'inventory') && !later.includes(m.id)).length;
     const after = labels(FULL, 'products').length + labels(FULL, 'inventory').length;
     expect(before).toBe(25);
@@ -138,9 +139,11 @@ describe('el menú de Catálogo e Inventario', () => {
     expect(tools.tabs).toBe(false);
     expect(tools.children.map((c) => c.href)).toEqual([
       '/admin/inventory/bulk', '/admin/products/import', '/admin/inventory/costs', '/admin/inventory/reports',
-      '/admin/inventory/replenishment',
+      '/admin/inventory/replenishment', '/admin/inventory/evidence-holds',
     ]);
-    expect(tools.children.filter((c) => c.caption).map((c) => c.caption)).toEqual(['Cargas y exportaciones', 'Análisis']);
+    expect(tools.children.filter((c) => c.caption).map((c) => c.caption)).toEqual(
+      ['Cargas y exportaciones', 'Análisis', 'Conservación de fotos'],
+    );
   });
 
   it('las demás secciones no cambian: un enlace por pantalla', () => {

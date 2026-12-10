@@ -45,6 +45,13 @@ export const TOOL_GROUPS: ToolGroup[] = [
     hint: "Qué pedir según el mínimo y el objetivo de cada sucursal.",
     tools: [{ id: "inventory.replenishment", gloss: "Sugerencias de reposición por sucursal." }],
   },
+  {
+    // UNIT-HOLD-01 — only with `inventory.units.evidence_hold` (an explicit grant).
+    id: "photos",
+    title: "Conservación de fotos",
+    hint: "Qué equipos conservan sus fotos por una disputa, una obligación legal, una garantía o una decisión administrativa.",
+    tools: [{ id: "inventory.evidence_holds", gloss: "Retenciones activas y liberadas; cada una se abre en la ficha de su equipo." }],
+  },
 ];
 
 export function visibleToolGroups(ctx: ModuleAccessContext) {

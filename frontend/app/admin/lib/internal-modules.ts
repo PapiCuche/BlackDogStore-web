@@ -752,6 +752,18 @@ export const INTERNAL_MODULES: InternalModule[] = [
     anyCapabilities: ["products.manage", "inventory.adjust", "inventory.view", "products.view", "inventory.reports", "costs.view"],
     status: "implemented",
   },
+  {
+    // UNIT-HOLD-01 — the photo holds of the company's devices (MEDIA-OPT-01 `UnitEvidenceHold`): the list behind
+    // `inventory.units.evidence_hold` (an explicit grant no preset holds), no legacy bridge. Placing and releasing
+    // happen on each device's ficha; every row links to it.
+    id: "inventory.evidence_holds",
+    group: "inventory",
+    label: "Retenciones de fotos de equipos",
+    description: "Equipos cuyas fotos se conservan por una disputa, una obligación legal, una garantía o una decisión administrativa.",
+    href: "/admin/inventory/evidence-holds",
+    requiredCapabilities: ["inventory.units.evidence_hold"],
+    status: "implemented",
+  },
 
   // ── Servicio Técnico ─────────────────────────────────────────────────────
   // SVC-NAV-01. Each stage has its own route. They all used to point at
@@ -1218,6 +1230,7 @@ const SIDEBAR_DESTINATIONS: Partial<Record<ModuleGroupId, Destination[]>> = {
         m("inventory.costs", undefined, "Análisis"),
         m("inventory.reports", undefined, "Análisis"),
         m("inventory.replenishment", undefined, "Análisis"),
+        m("inventory.evidence_holds", "Retención de fotos", "Conservación de fotos"),
       ],
     },
   ],

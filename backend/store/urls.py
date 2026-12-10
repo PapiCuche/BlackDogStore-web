@@ -99,6 +99,7 @@ from . import trade_in_eligibility_views as tie
 from . import trade_in_assessment_views as tia
 from . import trade_in_quote_views as tiq
 from . import trade_in_evidence_views as tiev
+from . import unit_evidence_views as uev
 from .pos_views import (
     AdminPosSaleByKeyView,
     AdminPosSaleNotChargedView,
@@ -946,6 +947,14 @@ urlpatterns = [
          name='admin-inventory-unit-photo-attestation'),
     path('admin/inventory/units/<int:pk>/photos/<int:photo_id>/', StockUnitPhotoDetailView.as_view(),
          name='admin-inventory-unit-photo'),
+    # UNIT-HOLD-01 — the photo hold of one device (MEDIA-OPT-01 `UnitEvidenceHold`): read with `inventory.view`;
+    # place, release and the company list with `inventory.units.evidence_hold` (an explicit grant).
+    path('admin/inventory/units/<int:pk>/evidence-holds/', uev.UnitEvidenceHoldView.as_view(),
+         name='admin-inventory-unit-evidence-holds'),
+    path('admin/inventory/units/<int:pk>/evidence-holds/release/', uev.UnitEvidenceHoldReleaseView.as_view(),
+         name='admin-inventory-unit-evidence-hold-release'),
+    path('admin/inventory/evidence-holds/', uev.UnitEvidenceHoldListView.as_view(),
+         name='admin-inventory-evidence-holds'),
     path('admin/inventory/import/preview/', AdminStockImportPreviewView.as_view(), name='admin-stock-import-preview'),
     # LABEL-03: «Etiquetas y códigos de barras». Read-only: preview and the real-scale PDF.
     path('admin/inventory/labels/preview/', LabelPreviewView.as_view(), name='admin-inventory-labels-preview'),
