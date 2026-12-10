@@ -398,7 +398,9 @@ class UnitImportTest(UsedShop, TestCase):
         import openpyxl
         from store import unit_import_services
         sheet = openpyxl.load_workbook(io.BytesIO(unit_import_services.template_bytes())).active
-        self.assertEqual([c.value for c in sheet[1]][-4:], USED_COLUMNS)
+        # USED-INSPECTION-BULK-01 appended the inspection part by part after them, as always.
+        inspection = list(unit_import_services.INSPECTION_COLUMNS.values())
+        self.assertEqual([c.value for c in sheet[1]][-4 - len(inspection):], [*USED_COLUMNS, *inspection])
 
     def test_an_import_with_a_price_stores_the_details_and_never_inspects_or_publishes(self):
         from store import unit_import_services

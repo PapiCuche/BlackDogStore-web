@@ -753,6 +753,10 @@ def _units_sheet(company, filters: ExportFilters, mode: str) -> Sheet:
                                  if used and unit.functional_state else None),
             'Defectos': (unit.defects or None) if used else None,
             'Accesorios': (unit.accessories or None) if used else None,
+            # USED-INSPECTION-BULK-01 — what was read of THIS used device, part by part, in the words the load reads
+            # back. Empty for a new device, and for a part not read yet («por inspeccionar»).
+            **{unit_import_services.INSPECTION_COLUMNS[field]: value
+               for field, value in inspection_cells(unit, used=used).items()},
         }
         if not report:
             # INV-LOAD-01 — read back by the device load as they are written: the day it came in, the staff's notes
@@ -775,7 +779,7 @@ def _units_sheet(company, filters: ExportFilters, mode: str) -> Sheet:
               'Condición': 23, 'Costo': 18, UNIT_REASON_HEADER: 48, 'Modelo': 30, 'Estado estético': 20,
               'Precio de venta': 18, 'Fecha de ingreso': 20, 'Notas': 48, UNIT_SUPPLIER_HEADER: 28,
               'Notas internas': 36, 'Detalles para el comprador': 40, 'Estado funcional': 20, 'Defectos': 40,
-              'Accesorios': 32}
+              'Accesorios': 32, 'Face ID / Touch ID': 20, 'Reparaciones': 20, 'Detalle de reparaciones': 40}
     return Sheet(
         import_exports.REPORT_SHEETS['units'] if report else unit_import_services.SHEET, headers, rows,
         tuple(_columns_of(headers, UNIT_TEXT_HEADERS)), tuple(widths.get(header, 16) for header in headers),
@@ -857,7 +861,8 @@ def integral_workbook(company, filters: ExportFilters) -> tuple[bytes, dict]:
 #   masked  the same columns on a sheet named «Revisión · <sheet>», IMEI and serial hidden but for the last four. For
 #           reviewing the shelf against a physical count; no load accepts it (`identifier_masking`).
 #
-# Never in either: the customer, the order, the label code, the inspection or the publication. The cost only for
+# Never in either: the customer, the order, the label code, the inspection's decision or the publication (the reading
+# part by part, USED-INSPECTION-BULK-01, is a column of the used template and is written). The cost only for
 # `costs.view`; the supplier only for who already sees suppliers (the template's D-F-3 rule).
 
 #: field -> where its value comes from. Every field of both stock templates must be here (`test_stock_template_exports`).
@@ -873,8 +878,28 @@ TEMPLATE_FIELDS = {
                    'reload proposes no change); a USED one: its own sale price'), 'grade': 'its cosmetic grade', 'battery': 'measured battery health',
     'functional_state': 'the template\'s words', 'defects': 'what is wrong', 'accessories': 'what it comes with',
     'warranty_days': 'its own warranty', 'public_notes': 'what the buyer reads',
+    # USED-INSPECTION-BULK-01 — `inspection_cells`.
+    'screen_state': 'the screen, in the screen\'s words', 'biometrics_state': 'Face ID / Touch ID, in its words',
+    'cameras_state': 'the cameras, in their words', 'repairs': 'its repair history, in its words',
+    'repairs_detail': 'which repairs, staff text',
 }
 _FUNCTIONAL_WORDS = {StockUnit.FunctionalState.FULL: 'Sin fallas', StockUnit.FunctionalState.WITH_FAULTS: 'Con fallas'}
+
+
+def inspection_cells(unit, *, used: bool) -> dict:
+    """
+    USED-INSPECTION-BULK-01 — {field: cell} of the per-part inspection of ONE device: the model's words for a closed
+    vocabulary («Funciona», «Con reparaciones»), which the device load reads back as the same code, and the detail as
+    written. None for a part not read yet, and for every part of a device that is not of the used line.
+    """
+    cells = {}
+    for field in unit_import_services.INSPECTION_COLUMNS:
+        value = getattr(unit, field) if used else ''
+        choices = unit_import_services.INSPECTION_CHOICES.get(field)
+        cells[field] = (choices(value).label if choices else value) if value else None
+    return cells
+
+
 _VARIANT_FIELDS = {'Modelo': 'model', 'Capacidad': 'capacity', 'Color': 'colour', 'SIM': 'sim', 'Región': 'region'}
 _TEMPLATE_TEXT_FIELDS = ('imei', 'imei2', 'serial_number', 'supplier')
 
@@ -941,6 +966,7 @@ class _TemplateRow:
             'accessories': unit.accessories or None,
             'warranty_days': unit.warranty_days,
             'public_notes': unit.public_notes or None,
+            **inspection_cells(unit, used=unit.product.condition_line == Product.CONDITION_USED),
         }
 
 
@@ -986,7 +1012,8 @@ def stock_template_workbook(company, filters: ExportFilters, line: str, mode: st
     fields = [field for _header, field in columns]
     widths = {'branch': 22, 'model': 26, 'region': 30, 'imei': 19, 'imei2': 19, 'serial_number': 28, 'supplier': 26,
               'notes': 40, 'defects': 32, 'accessories': 28, 'public_notes': 40, 'received_on': 16, 'grade': 16,
-              'functional_state': 16, 'battery': 18, 'warranty_days': 16, 'sale_price': 16}
+              'functional_state': 16, 'battery': 18, 'warranty_days': 16, 'sale_price': 16, 'biometrics_state': 20,
+              'repairs': 20, 'repairs_detail': 40}
     title = spec['sheet'] if full else identifier_masking.masked_sheet_title(spec['sheet'])
     data = Sheet(title, headers, rows, _columns_of(fields, _TEMPLATE_TEXT_FIELDS),
                  tuple(widths.get(field, 14) for field in fields))
