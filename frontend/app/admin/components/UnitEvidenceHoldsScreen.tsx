@@ -8,7 +8,7 @@
  * la ficha o aquí mismo (con motivo y confirmación): así se libera también la de un equipo cuya sucursal se desactivó
  * y que ya no aparece en «Equipos seminuevos». La fila enlaza con la ficha sólo si quien mira puede abrirla
  * (`canOpenUnits`). Nunca se muestra el IMEI completo, sólo sus 4 últimos dígitos. Tras liberar se vuelve a pedir la
- * lista al servidor.
+ * lista al servidor, también cuando el servidor rechaza la liberación (otra persona ya la liberó).
  */
 import Link from "next/link";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
@@ -22,21 +22,21 @@ import { formatDateTime } from "./InventoryUi";
 import { internalButtonClass, internalPrimaryButtonClass } from "./internal-ui";
 import { Badge, ErrorNotice, SuccessNotice, fieldClass, labelClass } from "./trade-in/trade-in-ui";
 
-function ReleaseForm({ row, onDone, onCancel }: { row: UnitHoldRow; onDone: () => void; onCancel: () => void }) {
+function ReleaseForm({ row, onDone, onRefused, onCancel }: {
+  row: UnitHoldRow; onDone: () => void; onRefused: (message: string) => void; onCancel: () => void;
+}) {
   const ids = useId();
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
   async function confirm() {
     setBusy(true);
-    setError(null);
     try {
       await releaseUnitHold(row.unit.id, reason);
       onDone();
     } catch (err) {
-      setError(errorMessage(err, "No se pudo liberar la retención."));
-      setBusy(false);
+      // The server refused (somebody else may have released it already): say why and let the list re-read it.
+      onRefused(errorMessage(err, "No se pudo liberar la retención."));
     }
   }
 
@@ -44,9 +44,7 @@ function ReleaseForm({ row, onDone, onCancel }: { row: UnitHoldRow; onDone: () =
     <div className="space-y-2">
       <label htmlFor={`${ids}-r`} className={labelClass}>Motivo de la liberación</label>
       <textarea id={`${ids}-r`} value={reason} onChange={(e) => setReason(e.target.value)} maxLength={300} rows={2}
-        aria-invalid={error ? true : undefined} aria-describedby={error ? `${ids}-e` : undefined} className={fieldClass}
-        autoFocus />
-      <div id={`${ids}-e`}><ErrorNotice message={error} /></div>
+        className={fieldClass} autoFocus />
       <div className="flex flex-wrap gap-2">
         <button type="button" onClick={confirm} disabled={busy || reason.trim() === ""} className={internalPrimaryButtonClass}>
           Confirmar liberación
@@ -66,6 +64,7 @@ export function UnitEvidenceHoldsScreen({ canOpenUnits = false }: {
   const [count, setCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [refusal, setRefusal] = useState<string | null>(null);
   const [releasing, setReleasing] = useState<number | null>(null);
   // Only the latest request may write the list: a late answer for another filter is dropped.
   const latest = useRef(0);
@@ -91,11 +90,12 @@ export function UnitEvidenceHoldsScreen({ canOpenUnits = false }: {
       <div className="w-full sm:w-60">
         <label htmlFor="unit-hold-state" className={labelClass}>Mostrar</label>
         <select id="unit-hold-state" value={state} className={fieldClass}
-          onChange={(e) => { setRows(null); setReleasing(null); setNotice(null); setState(e.target.value as UnitHoldState); }}>
+          onChange={(e) => { setRows(null); setReleasing(null); setNotice(null); setRefusal(null); setState(e.target.value as UnitHoldState); }}>
           {UNIT_HOLD_STATES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
         </select>
       </div>
       <ErrorNotice message={error} />
+      <ErrorNotice message={refusal} />
       <SuccessNotice message={notice} />
       {rows === null && !error ? <p className="text-sm text-muted">Cargando…</p> : null}
       {rows && rows.length === 0 ? <p className="text-sm text-muted">No hay retenciones con ese estado.</p> : null}
@@ -150,7 +150,7 @@ export function UnitEvidenceHoldsScreen({ canOpenUnits = false }: {
                     {row.active && releasing !== row.id ? (
                       <button type="button" className={internalButtonClass}
                         aria-label={`Liberar ${unitHoldDeviceName(row.unit)}`}
-                        onClick={() => { setNotice(null); setReleasing(row.id); }}>
+                        onClick={() => { setNotice(null); setRefusal(null); setReleasing(row.id); }}>
                         Liberar
                       </button>
                     ) : null}
@@ -158,7 +158,14 @@ export function UnitEvidenceHoldsScreen({ canOpenUnits = false }: {
                       <ReleaseForm row={row} onCancel={() => setReleasing(null)}
                         onDone={() => {
                           setReleasing(null);
+                          setRows(null);
                           setNotice(`Retención liberada: ${unitHoldDeviceName(row.unit)}.`);
+                          load(state);
+                        }}
+                        onRefused={(message) => {
+                          setReleasing(null);
+                          setRows(null);
+                          setRefusal(message);
                           load(state);
                         }} />
                     ) : null}

@@ -280,6 +280,29 @@ describe('la pantalla «Retenciones de fotos de equipos»', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Retención liberada');
   });
 
+  it('liberar desde la lista lo que otra persona ya liberó dice el rechazo y vuelve a pedir la lista (revisión de #536, P2-A)', async () => {
+    let lists = 0;
+    route((method, p) => {
+      if (method === 'POST' && p === 'units/7/evidence-holds/release/') {
+        return reply(409, { detail: 'El equipo no tiene una retención activa.' });
+      }
+      lists += 1;
+      const row = lists === 1 ? hold() : hold({ active: false, released_by: 'Ana', released_at: '2026-12-09T10:00:00Z', release_reason: 'Resuelto' });
+      return reply(200, { count: 1, kinds: KINDS, results: [{ ...row, unit: DEVICE }] });
+    });
+    render(<UnitEvidenceHoldsScreen canOpenUnits />);
+    const row = await screen.findByRole('row', { name: /Equipo X seminuevo/ });
+    fireEvent.click(within(row).getByRole('button', { name: /^Liberar Equipo X seminuevo/ }));
+    fireEvent.change(screen.getByLabelText('Motivo de la liberación'), { target: { value: 'Cierre' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Confirmar liberación' })); });
+    expect(await screen.findByRole('alert')).toHaveTextContent('El equipo no tiene una retención activa.');
+    await waitFor(() => expect(lists).toBe(2));
+    const fresh = await screen.findByRole('row', { name: /Equipo X seminuevo/ });
+    expect(await within(fresh).findByText('Resuelto')).toBeInTheDocument();
+    expect(within(fresh).queryByRole('button', { name: /^Liberar/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Confirmar liberación' })).toBeNull();
+  });
+
   it('un error del servidor se dice', async () => {
     route(() => reply(403, { detail: 'No tienes permiso para retener las fotos de un equipo.' }));
     render(<UnitEvidenceHoldsScreen />);
