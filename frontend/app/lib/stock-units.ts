@@ -263,6 +263,14 @@ async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
 const post = <T,>(path: string, payload: unknown = {}) =>
   call<T>(path, { method: "POST", body: JSON.stringify(payload) });
 
+/**
+ * UNIT-HOLD-01 — one device as the list carries it (`GET …/units/<id>/`: `inventory.view`, in a branch the caller
+ * reaches; 404 otherwise). A link opens its ficha with it when the device is not on the list's first page.
+ */
+export function fetchStockUnit(id: number | string): Promise<StockUnit> {
+  return call<StockUnit>(`/${encodeURIComponent(String(id))}/`);
+}
+
 export function fetchStockUnits(params: {
   branch: number | "all" | undefined;
   product?: string;

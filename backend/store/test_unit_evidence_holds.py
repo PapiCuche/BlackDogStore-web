@@ -229,3 +229,66 @@ class CompanyListTest(UnitHoldApiBase):
         self.assertEqual(([r['unit']['id'] for r in every['results']], every['count']), ([second.pk, self.unit.pk], 2))
         self.assertEqual(len(every['kinds']), 4)
         self.listing(self.keeper, query='?state=todo', expect=400)
+
+
+class ReviewFixesTest(UnitHoldApiBase):
+    """Independent review of #536 (P2-1, P2-3, P2-4, P2-5)."""
+
+    def test_a_malformed_body_is_a_400_never_a_500(self):
+        for data in ({'kind': ['legal'], 'reason': 'Oficio'}, {'kind': {'k': 1}, 'reason': 'Oficio'},
+                     {'kind': 'legal', 'reason': 5}, {'kind': 'legal', 'reason': ['Oficio']}):
+            with self.subTest(data=data):
+                self.assertTrue(self.place(self.keeper, data, expect=400)['detail'])
+        res = self.api(self.keeper).post(f'{UNITS}{self.unit.pk}/evidence-holds/', ['legal'], format='json')
+        self.assertEqual(res.status_code, 400, res.content)
+        self.place(self.keeper, {'kind': 'legal', 'reason': 'Oficio'})
+        for data in ({'reason': {'r': 1}}, {'reason': 7}, {'reason': ['Cerrado']}):
+            with self.subTest(data=data):
+                self.assertTrue(self.lift(self.keeper, data, expect=400)['detail'])
+        self.assertEqual(self.audit(), ['unit_evidence_hold_set'])
+
+    def test_the_service_refuses_what_is_not_text(self):
+        from store import used_photo_retention as retention
+
+        for kind, reason in ((['legal'], 'Oficio'), ('legal', 5), ('legal', {'r': 1})):
+            with self.subTest(kind=kind, reason=reason), self.assertRaises(retention.UnitHoldError) as caught:
+                retention.hold(actor=self.keeper, unit=self.unit, kind=kind, reason=reason)
+            self.assertEqual(caught.exception.status, 400)
+
+    def test_only_a_used_device_takes_a_new_hold_but_an_old_one_is_still_listed_and_released(self):
+        from store import used_photo_retention as retention
+
+        [new] = self.receive(self.new128)
+        body = self.place(self.keeper, {'kind': 'legal', 'reason': 'Oficio'}, unit=new, expect=400)
+        self.assertEqual(body['detail'], 'Sólo se retienen las fotos de un equipo seminuevo.')
+        self.assertFalse(UnitEvidenceHold.objects.exists())
+        retention.hold(actor=self.keeper, unit=new, kind='legal', reason='Anterior')        # held before this rule
+        self.assertEqual([row['unit']['id'] for row in self.listing(self.keeper)['results']], [new.pk])
+        self.assertFalse(self.lift(self.keeper, {'reason': 'Cerrado'}, unit=new)['active'])
+
+    def test_a_hold_on_a_deactivated_branch_stays_listed_and_releasable_company_wide(self):
+        from store.models import Branch
+
+        self.place(self.keeper, {'kind': 'warranty', 'reason': 'Garantía abierta'}, unit=self.far_unit)
+        Branch.objects.filter(pk=self.far.pk).update(is_active=False)
+        rows = self.listing(self.keeper)['results']
+        self.assertEqual([row['unit']['id'] for row in rows], [self.far_unit.pk])
+        self.assertIs(rows[0]['unit']['branch_active'], False)
+        # A member limited to some branches keeps their branch scope.
+        self.assertEqual(self.listing(self.keeper_near)['results'], [])
+        self.lift(self.keeper_near, {'reason': 'Cerrado'}, unit=self.far_unit, expect=404)
+        # Another company never sees it.
+        self.assertEqual(self.listing(self.foreign_keeper)['results'], [])
+        self.lift(self.foreign_keeper, {'reason': 'Ajeno'}, unit=self.far_unit, expect=404)
+        released = self.lift(self.keeper, {'reason': 'Sucursal cerrada'}, unit=self.far_unit)
+        self.assertFalse(released['active'])
+        # Placing still needs a branch where work happens.
+        self.place(self.keeper, {'kind': 'legal', 'reason': 'Otra'}, unit=self.far_unit, expect=404)
+
+    def test_the_ficha_a_link_opens_is_read_with_inventory_view_in_reach(self):
+        res = self.api(self.viewer).get(f'{UNITS}{self.unit.pk}/')
+        self.assertEqual(res.status_code, 200, res.content)
+        self.assertEqual((res.json()['id'], res.json()['product_id']), (self.unit.pk, self.used128.pk))
+        self.assertEqual(self.api(self.nobody).get(f'{UNITS}{self.unit.pk}/').status_code, 403)
+        self.assertEqual(self.api(self.foreign_keeper).get(f'{UNITS}{self.unit.pk}/').status_code, 404)
+        self.assertEqual(self.api(self.keeper_near).get(f'{UNITS}{self.far_unit.pk}/').status_code, 404)

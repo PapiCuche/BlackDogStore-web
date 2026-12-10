@@ -49,6 +49,8 @@ export type UnitHoldDevice = {
   status_label: string;
   label_code: string;
   imei_last4: string;
+  /** false when its branch was deactivated after the hold: the hold stays listed and releasable from the list. */
+  branch_active?: boolean;
 };
 
 export type UnitHoldDetail = {

@@ -447,6 +447,8 @@ def _hold_actor(actor, unit):
 
 
 def _clean(text: str, label: str) -> str:
+    if text is not None and not isinstance(text, str):
+        raise UnitHoldError('El motivo debe ser un texto.')
     text = (text or '').strip()
     if not text:
         raise UnitHoldError(f'Escribe el motivo de la {label}.')
@@ -457,7 +459,7 @@ def _clean(text: str, label: str) -> str:
 
 def hold(*, actor, unit, kind: str, reason: str, request=None) -> UnitEvidenceHold:
     _hold_actor(actor, unit)
-    if kind not in dict(UnitEvidenceHold.KIND_CHOICES):
+    if not isinstance(kind, str) or kind not in dict(UnitEvidenceHold.KIND_CHOICES):
         raise UnitHoldError('Elige el tipo de retención.')
     reason = _clean(reason, 'retención')
     with transaction.atomic():

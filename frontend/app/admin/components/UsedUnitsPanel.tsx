@@ -28,7 +28,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import {
-  FUNCTIONAL_STATE_TEXT, INSPECTION_TEXT, fetchStockUnits, inspectStockUnit, publicPhotoCount, setStockUnitPublication,
+  FUNCTIONAL_STATE_TEXT, INSPECTION_TEXT, fetchStockUnit, fetchStockUnits, inspectStockUnit, publicPhotoCount, setStockUnitPublication,
   unitWebReasonText, updateStockUnitListing,
   type FunctionalState, type StockUnit, type StockUnitPage, type UnitInspection, type UnitListingWrite,
 } from "@/app/lib/stock-units";
@@ -701,6 +701,7 @@ export function UsedUnitsPanel({
   const [notice, setNotice] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const pendingUnit = useRef(initialUnit);
+  const [linkError, setLinkError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -710,9 +711,20 @@ export function UsedUnitsPanel({
         setPage(loaded);
         setError(null);
         if (pendingUnit.current) {
-          const linked = loaded.results.find((row) => String(row.id) === pendingUnit.current);
+          const wanted = pendingUnit.current;
           pendingUnit.current = "";
-          if (linked) setEditing(linked);
+          const linked = loaded.results.find((row) => String(row.id) === wanted);
+          if (linked) {
+            setEditing(linked);
+          } else {
+            // Not on this page: the device itself, from the server (same reach as the list), never dropped silently.
+            fetchStockUnit(wanted).then(
+              (unit) => { if (!cancelled) setEditing(unit); },
+              (err) => {
+                if (!cancelled) setLinkError(`No se pudo abrir el equipo enlazado: ${message(err, "no está a tu alcance o ya no existe.")}`);
+              },
+            );
+          }
         }
       },
       (err) => { if (!cancelled) setError(message(err, "No se pudieron cargar los equipos.")); },
@@ -799,6 +811,7 @@ export function UsedUnitsPanel({
 
       {notice ? <p role="status" className="mb-4 rounded-lg border border-success-border px-4 py-3 text-sm text-success">{notice}</p> : null}
       {error ? <div className="mb-4"><ErrorBox message={error} /></div> : null}
+      {linkError ? <p role="alert" className="mb-4 rounded-lg border border-danger-border px-4 py-3 text-sm text-danger">{linkError}</p> : null}
       {page === null && !error ? <Spinner label="Cargando equipos…" /> : null}
       {page && page.results.length === 0 ? (
         <EmptyBox message={priced === "no"

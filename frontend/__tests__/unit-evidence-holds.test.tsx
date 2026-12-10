@@ -140,19 +140,54 @@ describe('la ficha del equipo', () => {
     expect(screen.getByText('Historial (1)')).toBeInTheDocument();
   });
 
-  it('el rechazo del servidor se dice con sus palabras y no cambia lo mostrado', async () => {
-    route((method) => (method === 'POST'
-      ? reply(409, { detail: 'El equipo ya tiene una retención activa.' })
-      : reply(200, detail())));
+  it('un rechazo (otra persona ya retuvo) se dice con sus palabras y vuelve a pedir la retención al servidor', async () => {
+    // Revisión de #536 (P2-2): con el formulario viejo a la vista, el 409 no se podía resolver sin recargar.
+    let posted = false;
+    route((method) => {
+      if (method === 'POST') { posted = true; return reply(409, { detail: 'El equipo ya tiene una retención activa.' }); }
+      return reply(200, posted ? detail({ active: hold({ placed_by: 'Luis' }), results: [hold({ placed_by: 'Luis' })] }) : detail());
+    });
     render(<UnitEvidenceHoldPanel unitId={7} />);
     await screen.findByText('Sin retención');
     fireEvent.change(screen.getByLabelText('Tipo de retención'), { target: { value: 'legal' } });
     fireEvent.change(screen.getByLabelText('Motivo de la retención'), { target: { value: 'Oficio' } });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retener fotos' })); });
     expect(await screen.findByRole('alert')).toHaveTextContent('El equipo ya tiene una retención activa.');
-    expect(screen.getByLabelText('Motivo de la retención')).toHaveAttribute('aria-invalid', 'true');
     expect(screen.queryByRole('status')).toBeNull();
-    expect(screen.getByText('Sin retención')).toBeInTheDocument();
+    expect(await screen.findByText(/Retenida por Luis/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Motivo de la retención')).toBeNull();
+    expect(gets()).toBe(2);
+  });
+
+  it('liberar lo que otra persona ya liberó también vuelve a pedir la retención', async () => {
+    let posted = false;
+    route((method) => {
+      if (method === 'POST') { posted = true; return reply(409, { detail: 'El equipo no tiene una retención activa.' }); }
+      return reply(200, posted ? detail() : detail({ active: hold(), results: [hold()] }));
+    });
+    render(<UnitEvidenceHoldPanel unitId={7} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Liberar retención' }));
+    fireEvent.change(screen.getByLabelText('Motivo de la liberación'), { target: { value: 'Cerrado' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Confirmar liberación' })); });
+    expect(await screen.findByText('Sin retención')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('El equipo no tiene una retención activa.');
+    expect(screen.queryByLabelText('Motivo de la liberación')).toBeNull();
+  });
+
+  it('si después de retener no se puede volver a leer, no dice «retenidas» junto a lo viejo: pide recargar', async () => {
+    let posted = false;
+    route((method) => {
+      if (method === 'POST') { posted = true; return reply(201, hold()); }
+      return posted ? reply(500, {}) : reply(200, detail());
+    });
+    render(<UnitEvidenceHoldPanel unitId={7} />);
+    await screen.findByText('Sin retención');
+    fireEvent.change(screen.getByLabelText('Tipo de retención'), { target: { value: 'legal' } });
+    fireEvent.change(screen.getByLabelText('Motivo de la retención'), { target: { value: 'Oficio' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retener fotos' })); });
+    expect(await screen.findByRole('alert')).toHaveTextContent(/recarga la página/);
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retener fotos' })).toBeNull();
   });
 });
 
@@ -192,7 +227,7 @@ describe('la pantalla «Retenciones de fotos de equipos»', () => {
       }
       return reply(200, { count: 1, kinds: KINDS, results: [{ ...hold(), unit: DEVICE }] });
     });
-    render(<UnitEvidenceHoldsScreen />);
+    render(<UnitEvidenceHoldsScreen canOpenUnits />);
     const row = await screen.findByRole('row', { name: /Equipo X seminuevo/ });
     expect(within(row).getByText(/IMEI …5678/)).toBeInTheDocument();
     expect(within(row).getByText('Disputa o reclamo')).toBeInTheDocument();
@@ -213,6 +248,36 @@ describe('la pantalla «Retenciones de fotos de equipos»', () => {
     route(() => reply(200, { count: 0, kinds: KINDS, results: [] }));
     render(<UnitEvidenceHoldsScreen />);
     expect(await screen.findByText(/No hay retenciones/)).toBeInTheDocument();
+  });
+
+  it('sin acceso a los equipos, el equipo se nombra sin enlace (revisión de #536, P2-6)', async () => {
+    route(() => reply(200, { count: 1, kinds: KINDS, results: [{ ...hold(), unit: DEVICE }] }));
+    render(<UnitEvidenceHoldsScreen canOpenUnits={false} />);
+    const row = await screen.findByRole('row', { name: /Equipo X seminuevo/ });
+    expect(within(row).queryByRole('link')).toBeNull();
+  });
+
+  it('una retención se libera desde la lista, con motivo y confirmación, aunque su sucursal esté desactivada (P2-4)', async () => {
+    let released = false;
+    const far = { ...DEVICE, branch_active: false };
+    route((method, p) => {
+      if (method === 'POST' && p === 'units/7/evidence-holds/release/') { released = true; return reply(200, hold({ active: false })); }
+      return reply(200, { count: released ? 0 : 1, kinds: KINDS, results: released ? [] : [{ ...hold(), unit: far }] });
+    });
+    render(<UnitEvidenceHoldsScreen canOpenUnits />);
+    const row = await screen.findByRole('row', { name: /Equipo X seminuevo/ });
+    expect(within(row).getByText(/sucursal desactivada/)).toBeInTheDocument();
+    fireEvent.click(within(row).getByRole('button', { name: /^Liberar Equipo X seminuevo/ }));
+    const confirm = screen.getByRole('button', { name: 'Confirmar liberación' });
+    expect(confirm).toBeDisabled();
+    expect(calls.filter((c) => c.method === 'POST')).toEqual([]);
+    fireEvent.change(screen.getByLabelText('Motivo de la liberación'), { target: { value: 'Sucursal cerrada' } });
+    await act(async () => { fireEvent.click(confirm); });
+    expect(calls.filter((c) => c.method === 'POST')).toEqual([
+      { method: 'POST', path: 'units/7/evidence-holds/release/', body: { reason: 'Sucursal cerrada' } },
+    ]);
+    expect(await screen.findByText(/No hay retenciones/)).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Retención liberada');
   });
 
   it('un error del servidor se dice', async () => {
@@ -254,6 +319,33 @@ describe('dentro de «Equipos seminuevos»', () => {
       onClose={() => {}} onSaved={() => {}} />);
     const section = await screen.findByRole('region', { name: 'Retención de fotos' });
     expect(await within(section).findByText('Reclamo por la pantalla')).toBeInTheDocument();
+  });
+
+  it('si el equipo enlazado no está en la primera página, se pide y se abre su ficha (P2-3)', async () => {
+    const other = { ...UNIT, id: 9, serial_number: 'SER999', product_name: 'Equipo X lejano' };
+    route((_method, p) => {
+      if (p === 'units/9/') return reply(200, other);
+      if (p.startsWith('units/9/evidence-holds/')) return reply(200, detail({ can_manage: false }));
+      if (p.startsWith('units/')) return reply(200, { results: [UNIT], count: 60, page: 1, page_size: 25, statuses: [], conditions: [] });
+      return reply(200, []);
+    });
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { UsedUnitsPanel } = require('@/app/admin/components/UsedUnitsPanel');
+    render(<UsedUnitsPanel branch="all" canEdit={false} canSeeCost={false} initialProduct="52" initialUnit="9" />);
+    expect(await screen.findByRole('dialog', { name: 'Equipo X lejano' })).toBeInTheDocument();
+  });
+
+  it('si el equipo enlazado no se puede abrir, lo dice', async () => {
+    route((_method, p) => {
+      if (p === 'units/9/') return reply(404, { detail: 'Equipo no encontrado.' });
+      if (p.startsWith('units/')) return reply(200, { results: [UNIT], count: 1, page: 1, page_size: 25, statuses: [], conditions: [] });
+      return reply(200, []);
+    });
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { UsedUnitsPanel } = require('@/app/admin/components/UsedUnitsPanel');
+    render(<UsedUnitsPanel branch="all" canEdit={false} canSeeCost={false} initialProduct="52" initialUnit="9" />);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/No se pudo abrir el equipo enlazado/);
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('el enlace de la pantalla abre la ficha de ese equipo', async () => {

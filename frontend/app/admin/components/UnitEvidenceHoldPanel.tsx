@@ -8,6 +8,8 @@
  * `can_manage` (`inventory.units.evidence_hold`, un permiso explícito), y el servidor lo vuelve a comprobar.
  *
  * Sin estado optimista: tras retener o liberar se vuelve a pedir la retención al servidor y se muestra lo que dice.
+ * También tras un rechazo (otra persona pudo retener o liberar antes: 409), para no dejar a la vista un formulario
+ * que ya no corresponde. Si esa nueva lectura falla, se pide recargar en lugar de anunciar un éxito junto a lo viejo.
  * Vive dentro del formulario de la ficha: por eso no tiene `<form>` propio y sus botones son `type="button"`.
  */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
@@ -18,6 +20,8 @@ import {
 import { errorMessage } from "../lib/trade-in-api";
 import { formatDateTime } from "./InventoryUi";
 import { internalButtonClass, internalInputClass, internalPrimaryButtonClass } from "./internal-ui";
+
+const STALE = "No se pudo actualizar la retención que se muestra: recarga la página antes de seguir.";
 
 const NO_PERMISSION =
   "Retener o liberar las fotos de un equipo pide el permiso «Retener fotos de un equipo». Lo concede el MASTER o quien ya lo tenga.";
@@ -46,12 +50,20 @@ export function UnitEvidenceHoldPanel({ unitId }: { unitId: number }) {
   // Only the latest request may write: a late answer (an older reload) is dropped.
   const latest = useRef(0);
 
-  const load = useCallback(() => {
+  /** Reads the hold again. `false` when that read failed (then the panel says to reload, never shows old data as new). */
+  const load = useCallback((after = false): Promise<boolean> => {
     const ticket = ++latest.current;
     return fetchUnitHolds(unitId).then(
-      (data) => { if (ticket === latest.current) { setDetail(data); setLoadError(null); } },
+      (data) => {
+        if (ticket === latest.current) { setDetail(data); setLoadError(null); }
+        return true;
+      },
       (err: unknown) => {
-        if (ticket === latest.current) setLoadError(errorMessage(err, "No se pudo cargar la retención de fotos."));
+        if (ticket === latest.current) {
+          setLoadError(after ? STALE : errorMessage(err, "No se pudo cargar la retención de fotos."));
+          if (after) setDetail(null);
+        }
+        return false;
       },
     );
   }, [unitId]);
@@ -72,10 +84,10 @@ export function UnitEvidenceHoldPanel({ unitId }: { unitId: number }) {
       await placeUnitHold(unitId, { kind, reason });
       setKind("");
       setReason("");
-      await load();
-      setNotice("Fotos retenidas: no se compactan ni se eliminan mientras dure la retención.");
+      if (await load(true)) setNotice("Fotos retenidas: no se compactan ni se eliminan mientras dure la retención.");
     } catch (err) {
       setError(errorMessage(err, "No se pudo retener las fotos."));
+      await load(true);
     } finally {
       setBusy(false);
     }
@@ -89,10 +101,11 @@ export function UnitEvidenceHoldPanel({ unitId }: { unitId: number }) {
       await releaseUnitHold(unitId, releaseReason);
       setReleasing(false);
       setReleaseReason("");
-      await load();
-      setNotice("Retención liberada: las fotos vuelven a seguir la política de la empresa.");
+      if (await load(true)) setNotice("Retención liberada: las fotos vuelven a seguir la política de la empresa.");
     } catch (err) {
       setError(errorMessage(err, "No se pudo liberar la retención."));
+      setReleasing(false);
+      await load(true);
     } finally {
       setBusy(false);
     }

@@ -14,7 +14,10 @@ per device, the company) and the audit live in `used_photo_retention.hold/releas
 answered in their words and with their status.
 
 TENANT. The company comes from the session (a `?company=` only selects, and tenancy checks it). A device of another
-company, or of a branch the caller does not reach, answers 404 like one that does not exist.
+company, or of a branch the caller does not reach, answers 404 like one that does not exist. The company list and the
+release cover, for a company-wide caller, devices in a branch deactivated since the hold (it must stay releasable);
+a member limited to some branches keeps their branch scope. A new hold is placed only on a USED device in a branch
+where work happens: the policy is about used-device photos.
 
 No payload carries a full IMEI: the device is named by its product, its internal code and the last 4 digits.
 """
@@ -27,7 +30,7 @@ from rest_framework.views import APIView
 from . import used_photo_retention as retention
 from .inventory_views import CAP_INVENTORY_VIEW, _LEGACY_INVENTORY_VIEW_ROLES, _company_context
 from .models import StockUnit, UnitEvidenceHold
-from .tenancy import has_capability, visible_branches
+from .tenancy import has_capability, has_company_wide_scope, visible_branches
 from .throttles import AdminInventoryReportsThrottle, AdminStockMovementsThrottle
 from .trade_in_tariff_views import _body, _person
 
@@ -35,6 +38,7 @@ STATES = ('active', 'released', 'all')
 LIMIT = 200
 NOT_FOUND = 'Equipo no encontrado.'
 NO_PERMISSION = 'No tienes permiso para retener las fotos de un equipo.'
+USED_ONLY = 'Sólo se retienen las fotos de un equipo seminuevo.'
 #: The capability never reaches a pre-SaaS operator (legacy role): only a membership grant or the platform master.
 _NO_LEGACY = frozenset()
 
@@ -50,6 +54,7 @@ def unit_summary(unit) -> dict:
         'condition_line': unit.product.condition_line, 'branch_name': unit.branch.name,
         'status': unit.status, 'status_label': unit.get_status_display(),
         'label_code': unit.label_code or '', 'imei_last4': (unit.imei or '')[-4:],
+        'branch_active': unit.branch.is_active,
     }
 
 
@@ -91,6 +96,28 @@ def _unit(request, company, pk):
             .select_related('product', 'branch', 'company').first())
 
 
+def _held_units(request, company):
+    """
+    The devices whose holds a capability holder lists and releases. Company-wide scope (platform master, membership
+    in mode ALL) covers every device of the company, INCLUDING those in a branch deactivated since: a hold placed
+    there must stay visible and releasable. A member limited to some branches keeps exactly their branch scope.
+    """
+    units = StockUnit.objects.filter(company=company)
+    if has_company_wide_scope(request.user, company):
+        return units
+    return units.filter(branch__in=visible_branches(request.user, company))
+
+
+def _text_fields(data, *names):
+    """A 400 for a field that came as something other than text (a list, a number, an object); else None."""
+    for name in names:
+        value = data.get(name)
+        if value is not None and not isinstance(value, str):
+            return Response({'detail': 'El tipo y el motivo deben enviarse como texto.', 'field': name},
+                            status=status.HTTP_400_BAD_REQUEST)
+    return None
+
+
 class _Base(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
@@ -126,7 +153,13 @@ class UnitEvidenceHoldView(_Base):
         unit = _unit(request, company, pk)
         if unit is None:
             return _not_found()
+        if unit.product.condition_line != 'used':
+            # The policy keeps the photos of USED devices; a new device's hold would be shown nowhere.
+            return Response({'detail': USED_ONLY, 'code': 'not_used_line'}, status=status.HTTP_400_BAD_REQUEST)
         data = _body(request)
+        refused = _text_fields(data, 'kind', 'reason')
+        if refused:
+            return refused
         try:
             row = retention.hold(actor=request.user, unit=unit, kind=data.get('kind'), reason=data.get('reason'),
                                  request=request)
@@ -140,12 +173,15 @@ class UnitEvidenceHoldReleaseView(_Base):
         company, error = _manager_company(request)
         if error:
             return error
-        unit = _unit(request, company, pk)
+        unit = _held_units(request, company).filter(pk=pk).select_related('product', 'branch', 'company').first()
         if unit is None:
             return _not_found()
+        data = _body(request)
+        refused = _text_fields(data, 'reason')
+        if refused:
+            return refused
         try:
-            row = retention.release(actor=request.user, unit=unit, reason=_body(request).get('reason'),
-                                    request=request)
+            row = retention.release(actor=request.user, unit=unit, reason=data.get('reason'), request=request)
         except retention.UnitHoldError as exc:
             return _refused(exc)
         return Response(hold_payload(_holds().get(pk=row.pk)))
@@ -159,7 +195,7 @@ class UnitEvidenceHoldListView(_Base):
         state = request.query_params.get('state') or 'active'
         if state not in STATES:
             return Response({'detail': 'Estado inválido.', 'field': 'state'}, status=status.HTTP_400_BAD_REQUEST)
-        rows = (_holds().filter(company=company, unit__branch__in=visible_branches(request.user, company))
+        rows = (_holds().filter(company=company, unit__in=_held_units(request, company))
                 .select_related('unit', 'unit__product', 'unit__branch'))
         if state == 'active':
             rows = rows.filter(released_at__isnull=True).order_by('-placed_at', '-pk')
