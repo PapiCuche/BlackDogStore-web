@@ -147,8 +147,11 @@ describe('Más herramientas', () => {
     // NAV-SALES-01: «Carga de stock» y «Carga de equipos» pasaron a Stock y equipos.
     expect(labelsFor(master)).toEqual([
       'Gestión masiva de inventario', 'Carga de productos', 'Costos y precios', 'Reportes', 'Reposición',
+      // UNIT-HOLD-01 — sólo con `inventory.units.evidence_hold`.
+      'Retenciones de fotos de equipos',
     ]);
     expect(labelsFor(member(['inventory.view']))).toEqual(['Gestión masiva de inventario']);
+    expect(labelsFor(member(['inventory.units.evidence_hold']))).toEqual(['Retenciones de fotos de equipos']);
     expect(labelsFor(member(['inventory.view', 'inventory.adjust']))).toEqual(['Gestión masiva de inventario']);
     expect(labelsFor(member(['inventory.view', 'inventory.reports']))).not.toContain('Costos y precios');
     expect(labelsFor(member([]))).toEqual([]);

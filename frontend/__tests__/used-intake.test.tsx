@@ -227,6 +227,8 @@ describe('la ficha del equipo', () => {
     const writes: unknown[] = [];
     send.mockReset();
     send.mockImplementation(async (_input: unknown, init: RequestInit = {}) => {
+      // UNIT-HOLD-01: the ficha also READS the device's photo hold; only writes are recorded.
+      if ((init.method ?? 'GET').toUpperCase() === 'GET') return reply({ can_manage: false, active: null, results: [], kinds: [] });
       const body = JSON.parse(String(init.body ?? '{}'));
       writes.push(body);
       return reply({ ...UNIT, ...body });

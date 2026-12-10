@@ -28,7 +28,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import {
-  FUNCTIONAL_STATE_TEXT, INSPECTION_TEXT, fetchStockUnits, inspectStockUnit, publicPhotoCount, setStockUnitPublication,
+  FUNCTIONAL_STATE_TEXT, INSPECTION_TEXT, fetchStockUnit, fetchStockUnits, inspectStockUnit, publicPhotoCount, setStockUnitPublication,
   unitWebReasonText, updateStockUnitListing,
   type FunctionalState, type StockUnit, type StockUnitPage, type UnitInspection, type UnitListingWrite,
 } from "@/app/lib/stock-units";
@@ -37,6 +37,7 @@ import { fetchCosmeticGrades, type CosmeticGradeRow } from "../lib/internal-api"
 import { PENDING_PRICE_TEXT } from "../lib/inventory-receipts";
 import { ClaimsHint } from "./ClaimsHint";
 import { EmptyBox, ErrorBox, Panel, Spinner, TableWrap, Td, Th, formatSoles } from "./InventoryUi";
+import { UnitEvidenceHoldPanel } from "./UnitEvidenceHoldPanel";
 import { UnitPhotoManager } from "./UnitPhotoManager";
 import { InspectionChips } from "./UnitInspectionFields";
 import {
@@ -477,6 +478,10 @@ export function UnitListingDialog({
             onChange={photosChanged}
           />
 
+          {/* UNIT-HOLD-01 — the photo hold of this device: read by whoever sees it, placed and released only with
+              `inventory.units.evidence_hold` (the server says `can_manage`). */}
+          <UnitEvidenceHoldPanel unitId={unit.id} />
+
           <section aria-label="Información comercial" className="space-y-3 rounded-lg border border-bd-border p-3 sm:p-4">
             <h3 className="text-xs font-semibold uppercase tracking-widest text-muted">Información comercial</h3>
             <div className="grid gap-3 sm:grid-cols-2">
@@ -662,7 +667,7 @@ function PhotoCount({ unit }: { unit: StockUnit }) {
 
 export function UsedUnitsPanel({
   branch, canEdit, canManagePrice = false, canManageProducts = false, canSeeCost, canInspect = false, initialPriced = "",
-  initialProduct = "",
+  initialProduct = "", initialUnit = "",
 }: {
   branch: number | "all" | undefined;
   /** `inventory.adjust`: the device's data and photos. The server checks it again on every change. */
@@ -679,6 +684,8 @@ export function UsedUnitsPanel({
   initialPriced?: "" | "yes" | "no";
   /** One article from a link: its id. */
   initialProduct?: string;
+  /** UNIT-HOLD-01 — one device from a link (`?unit=<id>`): its ficha opens once, when the list brings it. */
+  initialUnit?: string;
 }) {
   const [page, setPage] = useState<StockUnitPage | null>(null);
   const [pageNumber, setPageNumber] = useState(1);
@@ -693,11 +700,33 @@ export function UsedUnitsPanel({
   const [editing, setEditing] = useState<StockUnit | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const pendingUnit = useRef(initialUnit);
+  const [linkError, setLinkError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     fetchStockUnits({ branch, line: "used", search: applied, status, priced, product, inspection: inspectionFilter, page: pageNumber }).then(
-      (loaded) => { if (!cancelled) { setPage(loaded); setError(null); } },
+      (loaded) => {
+        if (cancelled) return;
+        setPage(loaded);
+        setError(null);
+        if (pendingUnit.current) {
+          const wanted = pendingUnit.current;
+          pendingUnit.current = "";
+          const linked = loaded.results.find((row) => String(row.id) === wanted);
+          if (linked) {
+            setEditing(linked);
+          } else {
+            // Not on this page: the device itself, from the server (same reach as the list), never dropped silently.
+            fetchStockUnit(wanted).then(
+              (unit) => { if (!cancelled) setEditing(unit); },
+              (err) => {
+                if (!cancelled) setLinkError(`No se pudo abrir el equipo enlazado: ${message(err, "no está a tu alcance o ya no existe.")}`);
+              },
+            );
+          }
+        }
+      },
       (err) => { if (!cancelled) setError(message(err, "No se pudieron cargar los equipos.")); },
     );
     return () => { cancelled = true; };
@@ -782,6 +811,7 @@ export function UsedUnitsPanel({
 
       {notice ? <p role="status" className="mb-4 rounded-lg border border-success-border px-4 py-3 text-sm text-success">{notice}</p> : null}
       {error ? <div className="mb-4"><ErrorBox message={error} /></div> : null}
+      {linkError ? <p role="alert" className="mb-4 rounded-lg border border-danger-border px-4 py-3 text-sm text-danger">{linkError}</p> : null}
       {page === null && !error ? <Spinner label="Cargando equipos…" /> : null}
       {page && page.results.length === 0 ? (
         <EmptyBox message={priced === "no"

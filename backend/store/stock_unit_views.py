@@ -564,7 +564,27 @@ def may_manage_products(request) -> bool:
 
 
 class StockUnitDetailView(_UnitMixin, APIView):
-    """PATCH — condition, cost, notes. Never the identifiers or the status."""
+    """
+    GET   — one device as the list carries it (UNIT-HOLD-01: a link opens its ficha when it is not on the list's first
+            page). `inventory.view`, in a branch the caller reaches; another company's or out of reach: 404.
+    PATCH — condition, cost, notes. Never the identifiers or the status.
+    """
+
+    def get_throttles(self):
+        if self.request.method == 'GET':
+            return [AdminInventoryReportsThrottle()]
+        return super().get_throttles()
+
+    def get(self, request, pk):
+        company, error = _company_context(request, CAP_INVENTORY_VIEW, _LEGACY_INVENTORY_VIEW_ROLES)
+        if error:
+            return error
+        unit = StockUnit.objects.filter(
+            company=company, pk=pk, branch__in=visible_branches(request.user, company),
+        ).first()
+        if unit is None:
+            return Response({'detail': NOT_FOUND}, status=status.HTTP_404_NOT_FOUND)
+        return self.answer(request, unit)
 
     def patch(self, request, pk):
         unit, error = self.resolve(request, pk)

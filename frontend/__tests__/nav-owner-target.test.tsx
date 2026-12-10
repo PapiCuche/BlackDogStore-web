@@ -117,6 +117,8 @@ describe('Inventario: Equipos nuevos, Equipos seminuevos, Carga de stock, Kardex
     const tools = item(master, 'inventory', 'Más herramientas')!;
     expect(tools.children.map((c) => c.href)).toEqual([
       '/admin/inventory/bulk', '/admin/products/import', '/admin/inventory/costs', '/admin/inventory/reports', '/admin/inventory/replenishment',
+      // UNIT-HOLD-01 — «Retención de fotos», bajo «Conservación de fotos».
+      '/admin/inventory/evidence-holds',
     ]);
     const hub = TOOL_GROUPS.flatMap((g) => g.tools.map((t) => t.id));
     expect(hub).not.toContain('inventory.import');
