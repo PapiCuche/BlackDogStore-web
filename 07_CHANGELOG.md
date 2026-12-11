@@ -12,7 +12,9 @@ Este archivo no existía en el baseline. La fuente histórica sigue siendo
   El detalle de reparaciones queda vacío cuando se ocultan IMEI y serie.
 - #539 PERF-RECV-200: la sección de inspección de cada equipo se dibuja sólo al abrirla. La prueba de 205 equipos
   pegados bajó de unos 30 s a 3,7 s y deja de fallar por tiempo en CI.
-- CI verde y revisión independiente sin P0/P1 en ambos. Producción sigue en R21 `28921a70`.
+- #541: la sección de inspección cerrada dice «Revisar: …»; sólo un campo que antes no tenía problema la reabre; el
+  detalle de reparaciones aparece cuando tiene un problema.
+- CI verde y revisión independiente sin P0/P1 en los tres. Producción sigue en R21 `28921a70`.
 
 ## 2026-12-10 — Retención de fotos de un seminuevo (#536; sin desplegar)
 
