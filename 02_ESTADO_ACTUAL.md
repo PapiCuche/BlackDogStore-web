@@ -16,6 +16,8 @@ documentación real, sin reemplazar su historial.
   - Exportaciones e informes las incluyen; el detalle de reparaciones queda vacío donde se ocultan IMEI y serie.
 - **#539 PERF-RECV-200** (merge `2ec40821`): la inspección de cada equipo en la recepción se dibuja sólo al abrir su
   sección; un problema la sigue abriendo.
+- **#541** (merge `9e328069`): con la sección cerrada, el resumen dice «· Revisar: …»; sólo un campo que antes no
+  tenía problema la reabre (no un mensaje renumerado); el detalle de reparaciones aparece cuando tiene un problema.
 
 ## 2026-12-10 — Retención de fotos de un seminuevo (fusionado en `master`, sin desplegar)
 
