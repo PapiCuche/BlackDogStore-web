@@ -3,6 +3,17 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-11 — Inspección en la carga masiva y recepción más liviana (#538, #539; sin desplegar)
+
+- #538 USED-INSPECTION-BULK-01 (sin migración): «Estado de la pantalla», «Estado de Face ID / Touch ID», «Estado de
+  las cámaras», «Historial de reparaciones» y «Detalle de reparaciones (interno)» en la plantilla de equipos, la de
+  stock de seminuevos, la carga masiva y las exportaciones (también el informe de equipos y el integral). Sólo
+  seminuevos; un valor desconocido es error de fila; celdas vacías no cambian nada; la carga sigue siendo todo o nada.
+  El detalle de reparaciones queda vacío cuando se ocultan IMEI y serie.
+- #539 PERF-RECV-200: la sección de inspección de cada equipo se dibuja sólo al abrirla. La prueba de 205 equipos
+  pegados bajó de unos 30 s a 3,7 s y deja de fallar por tiempo en CI.
+- CI verde y revisión independiente sin P0/P1 en ambos. Producción sigue en R21 `28921a70`.
+
 ## 2026-12-10 — Retención de fotos de un seminuevo (#536; sin desplegar)
 
 - #536 UNIT-HOLD-01 (sin migración): panel «Retención de fotos» en la ficha del seminuevo y pantalla «Retenciones de
