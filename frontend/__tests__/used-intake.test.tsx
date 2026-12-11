@@ -210,6 +210,52 @@ describe('la sección de un equipo', () => {
     expect(section).toHaveAttribute('open');
   });
 
+  it('cerrada con un error, el resumen lo dice', () => {
+    const unit = device(0);
+    const props = { unit, index: 1, canPrice: false, onChange: jest.fn() };
+    render(<UnitInspectionSection {...props} problems={{ camerasState: 'Elige el estado de las cámaras.' }} />);
+    const section = screen.getByTestId(`inspection-${unit.key}`);
+    fireEvent.click(section.querySelector('summary') as HTMLElement);
+    expect(section).not.toHaveAttribute('open');
+    expect(section.querySelector('summary')).toHaveTextContent('Revisar: Cámaras');
+  });
+
+  it('un error nuevo reabre la sección que la persona cerró', async () => {
+    const unit = device(0);
+    const props = { unit, index: 1, canPrice: false, onChange: jest.fn() };
+    const { rerender } = render(<UnitInspectionSection {...props} problems={{ defects: 'Completa «Defectos».' }} />);
+    const section = screen.getByTestId(`inspection-${unit.key}`);
+    expect(section).toHaveAttribute('open');
+    // The browser fires «toggle» after the click: let it reach the component, as it does before the next answer.
+    await act(async () => { fireEvent.click(section.querySelector('summary') as HTMLElement); await new Promise((r) => setTimeout(r, 0)); });
+    expect(section).not.toHaveAttribute('open');
+    rerender(<UnitInspectionSection {...props} problems={{ defects: 'Completa «Defectos».', camerasState: 'Elige el estado de las cámaras.' }} />);
+    expect(section).toHaveAttribute('open');
+    expect(screen.getByText('Elige el estado de las cámaras.')).toBeInTheDocument();
+  });
+
+  it('cerrada, sólo un campo con problema que antes no lo tenía la reabre (no un mensaje renumerado ni uno menos)', async () => {
+    const unit = device(0);
+    const props = { unit, index: 1, canPrice: false, onChange: jest.fn() };
+    const both = { defects: 'Equipo 3: completa «Defectos».', accessories: 'Equipo 3: demasiado largo.' };
+    const { rerender } = render(<UnitInspectionSection {...props} problems={both} />);
+    const section = screen.getByTestId(`inspection-${unit.key}`);
+    await act(async () => { fireEvent.click(section.querySelector('summary') as HTMLElement); await new Promise((r) => setTimeout(r, 0)); });
+    expect(section).not.toHaveAttribute('open');
+    rerender(<UnitInspectionSection {...props} problems={{ defects: 'Equipo 4: completa «Defectos».', accessories: 'Equipo 4: demasiado largo.' }} />);
+    expect(section).not.toHaveAttribute('open');
+    rerender(<UnitInspectionSection {...props} problems={{ defects: 'Equipo 4: completa «Defectos».' }} />);
+    expect(section).not.toHaveAttribute('open');
+  });
+
+  it('un error de detalle de reparaciones muestra su campo aunque no diga «Con reparaciones»', () => {
+    const unit = device(0);
+    render(<UnitInspectionSection unit={unit} index={1} canPrice={false} onChange={jest.fn()}
+      problems={{ repairsDetail: 'El detalle es demasiado largo.' }} />);
+    expect(screen.getByLabelText(/Detalle de reparaciones/)).toBeInTheDocument();
+    expect(screen.getByText('El detalle es demasiado largo.')).toBeInTheDocument();
+  });
+
   it('un artículo nuevo no muestra la inspección por partes', async () => {
     function Harness() {
       const [lines, setLines] = useState([lineOf(NEW, [device(0, {}, 'new')])]);

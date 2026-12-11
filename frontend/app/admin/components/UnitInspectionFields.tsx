@@ -84,6 +84,13 @@ function TextField({
   );
 }
 
+/** The section's fields, in the order they are drawn, with the words its summary uses to name a problem. */
+const SECTION_FIELDS: [keyof UnitProblems, string][] = [
+  ["functionalState", "Estado funcional"], ["screenState", "Pantalla"], ["biometricsState", "Face ID / Touch ID"],
+  ["camerasState", "Cámaras"], ["repairs", "Reparaciones"], ["repairsDetail", "Detalle de reparaciones"],
+  ["defects", "Defectos"], ["accessories", "Accesorios"], ["warranty", "Garantía"],
+];
+
 /** The device's reading, by the server's names, for `partsToInspect`. */
 export const readingOf = (unit: Pick<DraftUnit, InspectionKey>) => ({
   functional_state: unit.functionalState, screen_state: unit.screenState, biometrics_state: unit.biometricsState,
@@ -106,15 +113,18 @@ export function UnitInspectionSection({
   onChange: (patch: Partial<DraftUnit>) => void;
 }) {
   const pending = partsToInspect(readingOf(unit));
-  const failing = Boolean(problems.defects || problems.accessories || problems.warranty || problems.repairsDetail
-    || problems.functionalState || problems.screenState || problems.biometricsState || problems.camerasState || problems.repairs);
+  const wrong = SECTION_FIELDS.filter(([field]) => problems[field]);
+  // Which fields have a problem (not their words: a message renumbered as «Equipo 4» is not a new problem). A field
+  // that had none before opens the section again even if the person had closed it; one problem fewer never does.
+  const problemKey = wrong.map(([field]) => field).join("|");
   const name = (field: string) => `${unit.key}-${field}`;
   // The person decides when it closes: a problem opens it, fixing the problem never folds it under their cursor.
-  const [open, setOpen] = useState(failing);
-  const [wasFailing, setWasFailing] = useState(failing);
-  if (failing !== wasFailing) {
-    setWasFailing(failing);
-    if (failing) setOpen(true);
+  const [open, setOpen] = useState(problemKey !== "");
+  const [seenProblems, setSeenProblems] = useState(problemKey);
+  if (problemKey !== seenProblems) {
+    const before = new Set(seenProblems.split("|"));
+    setSeenProblems(problemKey);
+    if (wrong.some(([field]) => !before.has(field))) setOpen(true);
   }
   return (
     <details
@@ -128,6 +138,9 @@ export function UnitInspectionSection({
         <span className="ml-2 font-normal text-muted">
           {pending.length === 0 ? "· todas las partes leídas" : `· ${pending.length} por inspeccionar`}
         </span>
+        {wrong.length ? (
+          <span className="ml-2 font-semibold text-danger">{`· Revisar: ${wrong.map(([, label]) => label).join(", ")}`}</span>
+        ) : null}
       </summary>
       {/* Drawn only while open: a closed section is just its summary (a list of 200 devices is not 5000 controls). */}
       {open ? (<>
@@ -154,7 +167,7 @@ export function UnitInspectionSection({
           onChange={(repairs) => onChange({ repairs })} error={problems.repairs}
         />
         <div className="grid gap-3 sm:grid-cols-2">
-          {unit.repairs === "repaired" || unit.repairsDetail ? (
+          {unit.repairs === "repaired" || unit.repairsDetail || problems.repairsDetail ? (
             <TextField
               label="Detalle de reparaciones (interno)" value={unit.repairsDetail} maxLength={REPAIRS_DETAIL_MAX + 20}
               placeholder="Ej.: batería cambiada" onChange={(repairsDetail) => onChange({ repairsDetail })} error={problems.repairsDetail}
