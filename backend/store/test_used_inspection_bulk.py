@@ -6,8 +6,10 @@ What #534 made editable on the reception and on the device sheet — «Pantalla�
 
   * the device exports (to reload and the report) and the «Stock de seminuevos» export write them in the screen's
     words, only for a used device; a new device leaves them empty;
-  * the device template and the used stock template carry them as optional columns, with a note naming the allowed
-    words and a drop-down for the closed vocabularies; the new stock template does not carry them;
+  * the device template and the used stock template carry them as optional columns («Estado de la pantalla»…), with a
+    note naming the allowed words and a drop-down for the closed vocabularies; the new stock template does not carry
+    them; a company's own «Pantalla», «Cámaras» or «Reparaciones» column of an older file stays unread, as before;
+  * a file whose IMEI and serial are hidden leaves «Detalle de reparaciones» (unchecked free text) empty;
   * the load reads the screen's words (case and accents aside) or the codes, by the SAME cleaners as the reception
     (`stock_unit_services`): anything else is an error of the row, and a file with an error registers nothing;
   * a value on a NEW device is an error of the row (`clean_used_details`, `not_used_line`), never stored;
@@ -25,15 +27,21 @@ from store import stock_unit_services as units
 from store import unit_import_services
 from store.models import StockUnit
 from store.test_cost_imports import upload
-from store.test_stock_template_exports import _Stock, _cells
+from store.test_stock_template_exports import MASK, _Stock, _cells
 from store.test_used_ready import UNIT_HEADERS as OLD_UNIT_HEADERS
 from store.test_used_ready import UsedShop
 
-INSPECTION_HEADERS = ['Pantalla', 'Face ID / Touch ID', 'Cámaras', 'Reparaciones', 'Detalle de reparaciones']
+#: The template's headers: the screen's words, qualified so that a company's own «Pantalla» (6,1") or «Cámaras» (48 MP)
+#: column of an older file is never read as an inspection.
+SCREEN, BIOMETRICS, CAMERAS = 'Estado de la pantalla', 'Estado de Face ID / Touch ID', 'Estado de las cámaras'
+REPAIRS, DETAIL = 'Historial de reparaciones', 'Detalle de reparaciones (interno)'
+#: header -> the screen's label of the part, which a refusal names (`stock_unit_services._choice_cleaner`).
+LABEL = {SCREEN: 'Pantalla', BIOMETRICS: 'Face ID / Touch ID', CAMERAS: 'Cámaras', REPAIRS: 'Reparaciones'}
+INSPECTION_HEADERS = [SCREEN, BIOMETRICS, CAMERAS, REPAIRS, DETAIL]
 READING = {'screen_state': 'works', 'biometrics_state': 'not_working', 'cameras_state': 'detail',
            'repairs': 'repaired', 'repairs_detail': 'Batería cambiada en servicio técnico'}
-WORDS = {'Pantalla': 'Funciona', 'Face ID / Touch ID': 'No funciona', 'Cámaras': 'Con detalle',
-         'Reparaciones': 'Con reparaciones', 'Detalle de reparaciones': 'Batería cambiada en servicio técnico'}
+WORDS = {SCREEN: 'Funciona', BIOMETRICS: 'No funciona', CAMERAS: 'Con detalle',
+         REPAIRS: 'Con reparaciones', DETAIL: 'Batería cambiada en servicio técnico'}
 EMPTY = dict.fromkeys(INSPECTION_HEADERS)
 
 
@@ -79,14 +87,14 @@ class TemplateTest(SimpleTestCase):
         return headers, notes, lists
 
     def assert_help_and_choices(self, notes, lists):
-        for header in ('Pantalla', 'Face ID / Touch ID', 'Cámaras'):
+        for header in (SCREEN, BIOMETRICS, CAMERAS):
             for label in StockUnit.InspectionCheck.labels:
                 self.assertIn(f'«{label}»', notes[header])
                 self.assertIn(label, lists[header])
         for label in StockUnit.RepairHistory.labels:
-            self.assertIn(f'«{label}»', notes['Reparaciones'])
-            self.assertIn(label, lists['Reparaciones'])
-        self.assertIn(str(units.MAX_REPAIRS_DETAIL), notes['Detalle de reparaciones'])
+            self.assertIn(f'«{label}»', notes[REPAIRS])
+            self.assertIn(label, lists[REPAIRS])
+        self.assertIn(str(units.MAX_REPAIRS_DETAIL), notes[DETAIL])
         for header in INSPECTION_HEADERS:
             self.assertIn('seminuevo', notes[header].lower(), header)
 
@@ -157,6 +165,23 @@ class ExportTest(_Stock):
         rows = self.by_serial(self.get('units'))
         self.assertEqual({h: rows['SER-U001'][h] for h in INSPECTION_HEADERS}, EMPTY)
 
+    def test_the_masked_review_copy_leaves_the_repairs_detail_blank(self):
+        """
+        Review of #538: free text is never checked for identifiers, so a copy that hides the IMEI and the serial does
+        not carry it. The closed-vocabulary readings stay.
+        """
+        _title, _headers, [row] = self.data(self.get('units_used', mode='masked'))
+        self.assertEqual({h: row[h] for h in INSPECTION_HEADERS}, {**WORDS, DETAIL: None})
+
+    def test_a_device_file_with_hidden_identifiers_leaves_the_repairs_detail_blank(self):
+        reader = self.member('insp_bulk_lectora', 'inventory.view', 'products.view')
+        for query in ({}, {'mode': 'report'}):
+            with self.subTest(**query):
+                [row] = [r for r in self.records(self.get('units', reader, **query)) if r['Número de serie']
+                         and r['Número de serie'].endswith('U001')]
+                self.assertIn(MASK, row['Número de serie'])
+                self.assertEqual({h: row[h] for h in INSPECTION_HEADERS}, {**WORDS, DETAIL: None})
+
     def test_another_companys_reading_never_appears(self):
         for kind, query in (('units', {}), ('units', {'mode': 'report'}), ('units_used', {'mode': 'full'})):
             with self.subTest(kind=kind, **query):
@@ -197,8 +222,8 @@ class ImportTest(UsedShop, TestCase):
 
     def test_the_screens_words_any_case_or_accents_are_stored_as_codes(self):
         job, rows = self.preview([unit_row('INSPB0001', next(self._imei), **{
-            'Pantalla': 'FUNCIONA', 'Face ID / Touch ID': '  no   funciona ', 'Cámaras': 'con DETALLE',
-            'Reparaciones': 'con reparaciones', 'Detalle de reparaciones': 'Batería cambiada en servicio técnico'})])
+            SCREEN: 'FUNCIONA', BIOMETRICS: '  no   funciona ', CAMERAS: 'con DETALLE',
+            REPAIRS: 'con reparaciones', DETAIL: 'Batería cambiada en servicio técnico'})])
         self.assertEqual([row.errors for row in rows], [[]])
         unit_import_services.apply_units(job=job, actor=self.staff)
         device = StockUnit.objects.get(serial_number='INSPB0001')
@@ -209,9 +234,9 @@ class ImportTest(UsedShop, TestCase):
     def test_the_codes_are_read_too_and_accents_aside(self):
         job, rows = self.preview([
             unit_row('INSPB0002', next(self._imei), **{
-                'Pantalla': 'replaced', 'Face ID / Touch ID': 'not_applicable', 'Cámaras': 'not_verified',
-                'Reparaciones': 'none'}),
-            unit_row('INSPB0003', next(self._imei), **{'Pantalla': 'Reemplazádo', 'Reparaciones': 'Sin verificar'}),
+                SCREEN: 'replaced', BIOMETRICS: 'not_applicable', CAMERAS: 'not_verified',
+                REPAIRS: 'none'}),
+            unit_row('INSPB0003', next(self._imei), **{SCREEN: 'Reemplazádo', REPAIRS: 'Sin verificar'}),
         ])
         self.assertEqual([row.errors for row in rows], [[], []])
         unit_import_services.apply_units(job=job, actor=self.staff)
@@ -223,16 +248,16 @@ class ImportTest(UsedShop, TestCase):
             'repairs_detail': ''})
 
     def test_an_unknown_value_is_an_error_of_its_row_naming_the_column_and_nothing_is_written(self):
-        for header, bad in (('Pantalla', 'Rota'), ('Face ID / Touch ID', 'quizá'), ('Cámaras', 'ok'),
-                            ('Reparaciones', 'Sí')):
+        for header, bad in ((SCREEN, 'Rota'), (BIOMETRICS, 'quizá'), (CAMERAS, 'ok'),
+                            (REPAIRS, 'Sí')):
             with self.subTest(header=header):
                 job, rows = self.preview([
-                    unit_row('INSPB0010', next(self._imei), **{'Pantalla': 'Funciona'}),
+                    unit_row('INSPB0010', next(self._imei), **{SCREEN: 'Funciona'}),
                     unit_row('INSPB0011', next(self._imei), **{header: bad}),
                 ])
                 self.assertEqual(rows[0].errors, [])
                 self.assertEqual(len(rows[1].errors), 1, rows[1].errors)
-                self.assertIn(header, rows[1].errors[0])
+                self.assertIn(f'{LABEL[header]}: ', rows[1].errors[0])
                 self.assertIn('no válido', rows[1].errors[0])
                 self.assertEqual(job.rows_error, 1)
                 self.assert_nothing_written(job)
@@ -243,7 +268,7 @@ class ImportTest(UsedShop, TestCase):
         for header, value in WORDS.items():
             with self.subTest(header=header):
                 job, rows = self.preview([
-                    unit_row('INSPB0020', next(self._imei), **{'Pantalla': 'Funciona'}),
+                    unit_row('INSPB0020', next(self._imei), **{SCREEN: 'Funciona'}),
                     unit_row('INSPB0021', next(self._imei), line='Nuevo', colour='Negro', **{header: value}),
                 ])
                 self.assertEqual(rows[0].errors, [])
@@ -258,8 +283,8 @@ class ImportTest(UsedShop, TestCase):
         service ties it to nothing else (the reception accepts it beside any «Reparaciones»), so neither does the load.
         """
         too_long = 'x' * (units.MAX_REPAIRS_DETAIL + 1)
-        job, rows = self.preview([unit_row('INSPB0030', next(self._imei), **{'Detalle de reparaciones': too_long})])
-        self.assertIn('Detalle de reparaciones', rows[0].errors[0])
+        job, rows = self.preview([unit_row('INSPB0030', next(self._imei), **{DETAIL: too_long})])
+        self.assertIn('«Detalle de reparaciones»', rows[0].errors[0])
         self.assert_nothing_written(job)
 
         cases = (('Con reparaciones', '  Pantalla   cambiada '), ('Sin verificar', 'Dice el cliente: batería'), ('', 'Tapa'))
@@ -268,7 +293,7 @@ class ImportTest(UsedShop, TestCase):
                 expected = units.clean_used_details(self.used128, {'repairs': repairs, 'repairs_detail': detail})
                 serial = f'INSPB004{index}'
                 job, rows = self.preview([unit_row(serial, next(self._imei), **{
-                    'Reparaciones': repairs, 'Detalle de reparaciones': detail})])
+                    REPAIRS: repairs, DETAIL: detail})])
                 self.assertEqual(rows[0].errors, [])
                 unit_import_services.apply_units(job=job, actor=self.staff)
                 device = StockUnit.objects.get(serial_number=serial)
@@ -307,16 +332,54 @@ class ImportTest(UsedShop, TestCase):
         unit_import_services.apply_units(job=job, actor=self.staff)
         self.assertEqual(reading(StockUnit.objects.get(serial_number='INSPB0070')), READING)
 
-    def test_the_new_stock_template_refuses_an_inspection_column_whole(self):
+    def test_a_companys_own_pantalla_camaras_or_reparaciones_column_is_ignored_as_before(self):
+        """Review of #538: only the template's own headers are read; a generic column of an older file stays unread."""
+        headers = [*OLD_UNIT_HEADERS, 'Pantalla', 'Cámaras', 'Reparaciones', 'Face ID', 'Detalle de reparaciones']
+        used = ['', '', '', 'INSPB0100', next(self._imei), '', 'Usado', '', 'Compra', 'Teléfono X', '128 GB', 'Azul',
+                '', '', 'Seminuevo', '', '', '', '', '', '', '']
+        new = ['', '', '', 'INSPB0101', next(self._imei), '', '', '', 'Compra', 'Teléfono X', '128 GB', 'Negro',
+               '', '', 'Nuevo', '', '', '', '', '', '', '']
+        extra = ['6,1"', '48 MP', 'Cambio de batería', 'Sí', 'Pantalla original']
+        job, rows = self.preview([used + extra, new + extra], headers=headers)
+        self.assertEqual([row.errors for row in rows], [[], []])
+        for row in rows:
+            for field in units.USED_INSPECTION_FIELDS:
+                self.assertNotIn(field, row.normalized_data)
+        unit_import_services.apply_units(job=job, actor=self.staff)
+        for serial in ('INSPB0100', 'INSPB0101'):
+            self.assertEqual(reading(StockUnit.objects.get(serial_number=serial)),
+                             dict.fromkeys(units.USED_INSPECTION_FIELDS, ''))
+
+    def test_the_new_stock_template_ignores_a_generic_pantalla_column_as_before(self):
         columns = unit_import_services.STOCK_TEMPLATES[unit_import_services.LINE_NEW]['columns']
         headers = [header for header, _field in columns] + ['Pantalla']
+        values = {'model': 'Teléfono X', 'capacity': '128 GB', 'colour': 'Negro', 'imei': next(self._imei),
+                  'serial_number': 'INSPB0102'}
+        job, rows = self.preview([[values.get(field, '') for _h, field in columns] + ['6,1"']], headers=headers,
+                                 title='Equipos nuevos')
+        self.assertEqual(rows[0].errors, [])
+
+    def test_the_template_headers_are_read_whatever_their_case_accents_or_spaces(self):
+        headers = [*OLD_UNIT_HEADERS, 'ESTADO DE LA PANTALLA', ' estado de face id /  touch id ',
+                   'estado de las camaras', 'Historial  de reparaciones', 'DETALLE DE REPARACIONES (INTERNO)']
+        row = ['', '', '', 'INSPB0103', next(self._imei), '', 'Usado', '', 'Compra', 'Teléfono X', '128 GB', 'Azul',
+               '', '', 'Seminuevo', '', '', '', '', '', '', '',
+               'Funciona', 'No funciona', 'Con detalle', 'Con reparaciones', 'Batería cambiada en servicio técnico']
+        job, rows = self.preview([row], headers=headers)
+        self.assertEqual(rows[0].errors, [])
+        unit_import_services.apply_units(job=job, actor=self.staff)
+        self.assertEqual(reading(StockUnit.objects.get(serial_number='INSPB0103')), READING)
+
+    def test_the_new_stock_template_refuses_an_inspection_column_whole(self):
+        columns = unit_import_services.STOCK_TEMPLATES[unit_import_services.LINE_NEW]['columns']
+        headers = [header for header, _field in columns] + [SCREEN]
         with self.assertRaises(unit_import_services.UnitImportError) as caught:
             self.preview([['' for _ in headers]], headers=headers, title='Equipos nuevos')
-        self.assertIn('Pantalla', str(caught.exception))
+        self.assertIn(SCREEN, str(caught.exception))
 
     def test_a_row_found_by_model_with_no_line_and_a_reading_is_not_guessed_new(self):
         job, rows = self.preview([unit_row('INSPB0080', next(self._imei), line='', colour='Negro',
-                                           **{'Pantalla': 'Funciona'})])
+                                           **{SCREEN: 'Funciona'})])
         self.assertIn(unit_import_services.LINE_UNSAID, rows[0].errors)
         self.assert_nothing_written(job)
 
@@ -325,7 +388,7 @@ class ImportTest(UsedShop, TestCase):
         other.build('used-insp-bulk-otra')
         other_unit = other.receive(other.used128, condition='used', screen_state='works')[0]
         # This company's file naming the model resolves inside this company only: the device lands here.
-        job, rows = self.preview([unit_row('INSPB0090', next(self._imei), **{'Pantalla': 'No funciona'})])
+        job, rows = self.preview([unit_row('INSPB0090', next(self._imei), **{SCREEN: 'No funciona'})])
         self.assertEqual(rows[0].errors, [])
         unit_import_services.apply_units(job=job, actor=self.staff)
         device = StockUnit.objects.get(serial_number='INSPB0090')

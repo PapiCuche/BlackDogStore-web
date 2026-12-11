@@ -41,7 +41,8 @@ LOAD_HEADERS = ['Proveedor', 'Fecha de ingreso', 'Notas internas', 'Detalles par
 #: USED-READY-01 added these, optional, last.
 USED_HEADERS = ['Garantía (días)', 'Estado funcional', 'Defectos', 'Accesorios',
                 # USED-INSPECTION-BULK-01 — the inspection part by part, after them.
-                'Pantalla', 'Face ID / Touch ID', 'Cámaras', 'Reparaciones', 'Detalle de reparaciones']
+                'Estado de la pantalla', 'Estado de Face ID / Touch ID', 'Estado de las cámaras',
+                'Historial de reparaciones', 'Detalle de reparaciones (interno)']
 
 
 def apply_url(job_id):

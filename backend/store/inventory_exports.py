@@ -756,7 +756,7 @@ def _units_sheet(company, filters: ExportFilters, mode: str) -> Sheet:
             # USED-INSPECTION-BULK-01 — what was read of THIS used device, part by part, in the words the load reads
             # back. Empty for a new device, and for a part not read yet («por inspeccionar»).
             **{unit_import_services.INSPECTION_COLUMNS[field]: value
-               for field, value in inspection_cells(unit, used=used).items()},
+               for field, value in inspection_cells(unit, used=used, masked=not filters.full_identifiers).items()},
         }
         if not report:
             # INV-LOAD-01 — read back by the device load as they are written: the day it came in, the staff's notes
@@ -779,7 +779,8 @@ def _units_sheet(company, filters: ExportFilters, mode: str) -> Sheet:
               'Condición': 23, 'Costo': 18, UNIT_REASON_HEADER: 48, 'Modelo': 30, 'Estado estético': 20,
               'Precio de venta': 18, 'Fecha de ingreso': 20, 'Notas': 48, UNIT_SUPPLIER_HEADER: 28,
               'Notas internas': 36, 'Detalles para el comprador': 40, 'Estado funcional': 20, 'Defectos': 40,
-              'Accesorios': 32, 'Face ID / Touch ID': 20, 'Reparaciones': 20, 'Detalle de reparaciones': 40}
+              'Accesorios': 32, 'Estado de la pantalla': 20, 'Estado de Face ID / Touch ID': 30,
+              'Estado de las cámaras': 20, 'Historial de reparaciones': 24, 'Detalle de reparaciones (interno)': 40}
     return Sheet(
         import_exports.REPORT_SHEETS['units'] if report else unit_import_services.SHEET, headers, rows,
         tuple(_columns_of(headers, UNIT_TEXT_HEADERS)), tuple(widths.get(header, 16) for header in headers),
@@ -886,15 +887,18 @@ TEMPLATE_FIELDS = {
 _FUNCTIONAL_WORDS = {StockUnit.FunctionalState.FULL: 'Sin fallas', StockUnit.FunctionalState.WITH_FAULTS: 'Con fallas'}
 
 
-def inspection_cells(unit, *, used: bool) -> dict:
+def inspection_cells(unit, *, used: bool, masked: bool) -> dict:
     """
     USED-INSPECTION-BULK-01 — {field: cell} of the per-part inspection of ONE device: the model's words for a closed
     vocabulary («Funciona», «Con reparaciones»), which the device load reads back as the same code, and the detail as
     written. None for a part not read yet, and for every part of a device that is not of the used line.
+
+    `masked` (the IMEI and the serial are hidden): «Detalle de reparaciones» is free text nobody checks for an
+    identifier, so a file that hides them leaves it empty (review of #538). The closed words stay.
     """
     cells = {}
     for field in unit_import_services.INSPECTION_COLUMNS:
-        value = getattr(unit, field) if used else ''
+        value = getattr(unit, field) if used and not (masked and field == 'repairs_detail') else ''
         choices = unit_import_services.INSPECTION_CHOICES.get(field)
         cells[field] = (choices(value).label if choices else value) if value else None
     return cells
@@ -966,7 +970,7 @@ class _TemplateRow:
             'accessories': unit.accessories or None,
             'warranty_days': unit.warranty_days,
             'public_notes': unit.public_notes or None,
-            **inspection_cells(unit, used=unit.product.condition_line == Product.CONDITION_USED),
+            **inspection_cells(unit, used=unit.product.condition_line == Product.CONDITION_USED, masked=not full),
         }
 
 
@@ -1012,8 +1016,8 @@ def stock_template_workbook(company, filters: ExportFilters, line: str, mode: st
     fields = [field for _header, field in columns]
     widths = {'branch': 22, 'model': 26, 'region': 30, 'imei': 19, 'imei2': 19, 'serial_number': 28, 'supplier': 26,
               'notes': 40, 'defects': 32, 'accessories': 28, 'public_notes': 40, 'received_on': 16, 'grade': 16,
-              'functional_state': 16, 'battery': 18, 'warranty_days': 16, 'sale_price': 16, 'biometrics_state': 20,
-              'repairs': 20, 'repairs_detail': 40}
+              'functional_state': 16, 'battery': 18, 'warranty_days': 16, 'sale_price': 16, 'screen_state': 20,
+              'biometrics_state': 30, 'cameras_state': 20, 'repairs': 24, 'repairs_detail': 40}
     title = spec['sheet'] if full else identifier_masking.masked_sheet_title(spec['sheet'])
     data = Sheet(title, headers, rows, _columns_of(fields, _TEMPLATE_TEXT_FIELDS),
                  tuple(widths.get(field, 14) for field in fields))

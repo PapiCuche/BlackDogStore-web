@@ -64,7 +64,8 @@ HEADERS = ['Código', 'Producto', 'Sucursal', 'Número de serie', 'IMEI', 'IMEI 
            # USED-READY-01 — optional, for used devices; after everything else, as always.
            'Garantía (días)', 'Estado funcional', 'Defectos', 'Accesorios',
            # USED-INSPECTION-BULK-01 — the inspection part by part (USED-INTAKE-01), optional, used devices only.
-           'Pantalla', 'Face ID / Touch ID', 'Cámaras', 'Reparaciones', 'Detalle de reparaciones']
+           'Estado de la pantalla', 'Estado de Face ID / Touch ID', 'Estado de las cámaras',
+           'Historial de reparaciones', 'Detalle de reparaciones (interno)']
 
 #: field -> the headers it answers to, already folded by `normalize_header`.
 _ALIASES = {
@@ -106,23 +107,27 @@ _ALIASES = {
     'functional_state': ('estado funcional', 'funcionamiento'),
     'defects': ('defectos', 'fallas'),
     'accessories': ('accesorios', 'incluye'),
-    # USED-INSPECTION-BULK-01 — the reception screen's words for each part, and nothing more generic: a «Cámara» or a
-    # «Detalle» of an older file stays unread.
-    'screen_state': ('pantalla', 'estado de pantalla', 'estado de la pantalla'),
-    'biometrics_state': ('face id touch id', 'face id o touch id'),
-    'cameras_state': ('camaras', 'estado de camaras', 'estado de las camaras'),
-    'repairs': ('reparaciones',),
-    'repairs_detail': ('detalle de reparaciones', 'detalle de reparaciones interno', 'detalle reparaciones'),
+    # USED-INSPECTION-BULK-01 — ONLY the template's own headers (`INSPECTION_COLUMNS`), case, accents and spaces aside.
+    # A company's own «Pantalla» (6,1"), «Cámaras» (48 MP) or «Reparaciones» column of an older file stays unread, as it
+    # always was: read as an inspection it would turn every row of that file into an error (review of #538).
+    'screen_state': ('estado de la pantalla',),
+    'biometrics_state': ('estado de face id touch id',),
+    'cameras_state': ('estado de las camaras',),
+    'repairs': ('historial de reparaciones',),
+    'repairs_detail': ('detalle de reparaciones interno',),
 }
 #: USED-READY-01 — the used-only columns: field -> the header named in a warning.
 _USED_COLUMNS = {'warranty_days': 'Garantía (días)', 'functional_state': 'Estado funcional',
                  'defects': 'Defectos', 'accessories': 'Accesorios'}
-#: USED-INSPECTION-BULK-01 — the inspection part by part: field -> its header, in the reception screen's words
-#: (`UnitInspectionFields`), in the order of `stock_unit_services.USED_INSPECTION_FIELDS`. Unlike the four above, a
-#: value on a NEW device is an error of the row, never ignored: the row goes through `clean_used_details`, which
-#: refuses it (`not_used_line`) exactly as the reception and the device sheet do.
-INSPECTION_COLUMNS = {'screen_state': 'Pantalla', 'biometrics_state': 'Face ID / Touch ID', 'cameras_state': 'Cámaras',
-                      'repairs': 'Reparaciones', 'repairs_detail': 'Detalle de reparaciones'}
+#: USED-INSPECTION-BULK-01 — the inspection part by part: field -> its header, built on the reception screen's words
+#: (`UnitInspectionFields`: «Pantalla», «Face ID / Touch ID», «Cámaras», «Reparaciones», «Detalle de reparaciones
+#: (interno)») so that no generic column of an older file is mistaken for one (`_ALIASES`), and never with «inspección»
+#: in it: no column inspects (`test_stock_load`). In the order of `stock_unit_services.USED_INSPECTION_FIELDS`.
+#: Unlike the four above, a value on a NEW device is an error of the row, never ignored: the row goes through
+#: `clean_used_details`, which refuses it (`not_used_line`) exactly as the reception and the device sheet do.
+INSPECTION_COLUMNS = {'screen_state': 'Estado de la pantalla', 'biometrics_state': 'Estado de Face ID / Touch ID',
+                      'cameras_state': 'Estado de las cámaras', 'repairs': 'Historial de reparaciones',
+                      'repairs_detail': 'Detalle de reparaciones (interno)'}
 #: The closed vocabularies of the inspection: field -> the model's choices (the words the screen shows).
 INSPECTION_CHOICES = {'screen_state': StockUnit.InspectionCheck, 'biometrics_state': StockUnit.InspectionCheck,
                       'cameras_state': StockUnit.InspectionCheck, 'repairs': StockUnit.RepairHistory}
@@ -277,7 +282,7 @@ def template_bytes(branches=()) -> bytes:
     header_notes(sheet, _header_notes())
     sheet.freeze_panes = 'A2'
     _autosize(sheet, [20, 43, 25, 27, 22, 22, 23, 18, 48, 30, 16, 16, 14, 12, 16, 20, 14, 18, 28, 18, 36, 40, 16, 20, 40, 32,
-                      16, 20, 16, 20, 40])
+                      20, 30, 20, 24, 40])
     text_columns(sheet, ('A', 'D', 'E', 'F'))
 
     from openpyxl.utils import get_column_letter
@@ -509,7 +514,7 @@ def stock_template_bytes(line, branches=(), grades=()) -> bytes:
     widths = {'branch': 22, 'model': 26, 'region': 30, 'imei': 19, 'imei2': 19, 'serial_number': 28,
               'supplier': 26, 'notes': 40, 'defects': 32, 'accessories': 28, 'public_notes': 40,
               'received_on': 16, 'functional_state': 16, 'grade': 16, 'battery': 18, 'warranty_days': 16,
-              'sale_price': 16, 'screen_state': 16, 'biometrics_state': 20, 'cameras_state': 16, 'repairs': 20,
+              'sale_price': 16, 'screen_state': 20, 'biometrics_state': 30, 'cameras_state': 20, 'repairs': 24,
               'repairs_detail': 40}
     _autosize(sheet, [widths.get(field, 14) for field in fields])
 

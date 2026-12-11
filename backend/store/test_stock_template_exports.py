@@ -128,8 +128,9 @@ class TemplateShapeTest(_Stock):
             'Defectos': 'Botón lateral duro', 'Accesorios': 'Caja', 'Garantía (días)': 90,
             'Detalles para el comprador': 'Sin rayones',
             'Fecha de ingreso': timezone.localdate().isoformat(), 'Observaciones (notas internas)': 'Vitrina 2',
-            'Pantalla': 'Funciona', 'Face ID / Touch ID': 'No funciona', 'Cámaras': 'Con detalle',
-            'Reparaciones': 'Con reparaciones', 'Detalle de reparaciones': 'Batería cambiada',
+            'Estado de la pantalla': 'Funciona', 'Estado de Face ID / Touch ID': 'No funciona',
+            'Estado de las cámaras': 'Con detalle', 'Historial de reparaciones': 'Con reparaciones',
+            'Detalle de reparaciones (interno)': 'Batería cambiada',
         }])
         _title, _headers, rows = self.data(self.get('units_new', mode='full'))
         first = next(row for row in rows if row['Serie'] == 'SER-0003')

@@ -234,7 +234,7 @@ test.describe("dos cargas, cada una con su plantilla de una hoja", () => {
     // DEVICE-COMMERCE-01 (DC2) grew the template with the model and used-device columns; INV-LOAD-01 with supplier,
     // entry date and notes; USED-READY-01 with the used device's warranty, functional state, defects and accessories;
     // USED-INSPECTION-BULK-01 with the inspection part by part.
-    expect(forma.headers).toEqual(["Código", "Producto", "Sucursal", "Número de serie", "IMEI", "IMEI 2", "Condición", "Costo", "Motivo / referencia", "Modelo", "Capacidad", "Color", "SIM", "Región", "Línea", "Estado estético", "Batería %", "Precio de venta", "Proveedor", "Fecha de ingreso", "Notas internas", "Detalles para el comprador", "Garantía (días)", "Estado funcional", "Defectos", "Accesorios", "Pantalla", "Face ID / Touch ID", "Cámaras", "Reparaciones", "Detalle de reparaciones"]);
+    expect(forma.headers).toEqual(["Código", "Producto", "Sucursal", "Número de serie", "IMEI", "IMEI 2", "Condición", "Costo", "Motivo / referencia", "Modelo", "Capacidad", "Color", "SIM", "Región", "Línea", "Estado estético", "Batería %", "Precio de venta", "Proveedor", "Fecha de ingreso", "Notas internas", "Detalles para el comprador", "Garantía (días)", "Estado funcional", "Defectos", "Accesorios", "Estado de la pantalla", "Estado de Face ID / Touch ID", "Estado de las cámaras", "Historial de reparaciones", "Detalle de reparaciones (interno)"]);
     expect(forma.max_row).toBe(1);
     expect(forma.freeze).toBe("A2");
     expect(forma.lists["G2:G501"]).toBe('"Nuevo,Caja abierta,Reacondicionado,Usado"');
