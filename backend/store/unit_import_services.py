@@ -62,7 +62,10 @@ HEADERS = ['Código', 'Producto', 'Sucursal', 'Número de serie', 'IMEI', 'IMEI 
            # INV-LOAD-01 — optional, at the end too: who sold it, when it entered, and two kinds of notes.
            'Proveedor', 'Fecha de ingreso', 'Notas internas', 'Detalles para el comprador',
            # USED-READY-01 — optional, for used devices; after everything else, as always.
-           'Garantía (días)', 'Estado funcional', 'Defectos', 'Accesorios']
+           'Garantía (días)', 'Estado funcional', 'Defectos', 'Accesorios',
+           # USED-INSPECTION-BULK-01 — the inspection part by part (USED-INTAKE-01), optional, used devices only.
+           'Estado de la pantalla', 'Estado de Face ID / Touch ID', 'Estado de las cámaras',
+           'Historial de reparaciones', 'Detalle de reparaciones (interno)']
 
 #: field -> the headers it answers to, already folded by `normalize_header`.
 _ALIASES = {
@@ -104,10 +107,59 @@ _ALIASES = {
     'functional_state': ('estado funcional', 'funcionamiento'),
     'defects': ('defectos', 'fallas'),
     'accessories': ('accesorios', 'incluye'),
+    # USED-INSPECTION-BULK-01 — ONLY the template's own headers (`INSPECTION_COLUMNS`), case, accents and spaces aside.
+    # A company's own «Pantalla» (6,1"), «Cámaras» (48 MP) or «Reparaciones» column of an older file stays unread, as it
+    # always was: read as an inspection it would turn every row of that file into an error (review of #538).
+    'screen_state': ('estado de la pantalla',),
+    'biometrics_state': ('estado de face id touch id',),
+    'cameras_state': ('estado de las camaras',),
+    'repairs': ('historial de reparaciones',),
+    'repairs_detail': ('detalle de reparaciones interno',),
 }
 #: USED-READY-01 — the used-only columns: field -> the header named in a warning.
 _USED_COLUMNS = {'warranty_days': 'Garantía (días)', 'functional_state': 'Estado funcional',
                  'defects': 'Defectos', 'accessories': 'Accesorios'}
+#: USED-INSPECTION-BULK-01 — the inspection part by part: field -> its header, built on the reception screen's words
+#: (`UnitInspectionFields`: «Pantalla», «Face ID / Touch ID», «Cámaras», «Reparaciones», «Detalle de reparaciones
+#: (interno)») so that no generic column of an older file is mistaken for one (`_ALIASES`), and never with «inspección»
+#: in it: no column inspects (`test_stock_load`). In the order of `stock_unit_services.USED_INSPECTION_FIELDS`.
+#: Unlike the four above, a value on a NEW device is an error of the row, never ignored: the row goes through
+#: `clean_used_details`, which refuses it (`not_used_line`) exactly as the reception and the device sheet do.
+INSPECTION_COLUMNS = {'screen_state': 'Estado de la pantalla', 'biometrics_state': 'Estado de Face ID / Touch ID',
+                      'cameras_state': 'Estado de las cámaras', 'repairs': 'Historial de reparaciones',
+                      'repairs_detail': 'Detalle de reparaciones (interno)'}
+#: The closed vocabularies of the inspection: field -> the model's choices (the words the screen shows).
+INSPECTION_CHOICES = {'screen_state': StockUnit.InspectionCheck, 'biometrics_state': StockUnit.InspectionCheck,
+                      'cameras_state': StockUnit.InspectionCheck, 'repairs': StockUnit.RepairHistory}
+
+
+def _quoted_words(choices) -> str:
+    return ', '.join(f'«{label}»' for label in choices.labels)
+
+
+def _inspection_notes() -> dict:
+    """field -> the note on its header: what it is and, for a closed vocabulary, every word the load accepts."""
+    checks = _quoted_words(StockUnit.InspectionCheck)
+    common = ('Opcional, sólo para seminuevos (en un equipo nuevo es un error de la fila). Vacía = «Por '
+              'inspeccionar». No aprueba la inspección ni publica el equipo.')
+    return {
+        'screen_state': f'{common} Cómo está la pantalla: {checks}.',
+        'biometrics_state': f'{common} Face ID o Touch ID, el que tenga: {checks}.',
+        'cameras_state': f'{common} Las cámaras: {checks}.',
+        'repairs': f'{common} Su historial de reparaciones: {_quoted_words(StockUnit.RepairHistory)}.',
+        'repairs_detail': (f'{common} Qué se reparó o cambió, en palabras del taller. Sólo lo ve el personal. Hasta '
+                           f'{stock_unit_services.MAX_REPAIRS_DETAIL} caracteres.'),
+    }
+
+
+def _inspection_lists(sheet, column) -> None:
+    """The drop-downs of the closed vocabularies; `column(field)` is the field's letter."""
+    from .import_exports import add_cell_list, cell_list
+
+    for field, choices in INSPECTION_CHOICES.items():
+        add_cell_list(sheet, column(field), cell_list(choices.labels))
+
+
 #: A header that says HOW MANY refuses the file: «Cantidad», «Cantidad inicial»,
 #: «Stock inicial - Almacén 1», «Nº de unidades». What counts stock is decided in
 #: one place (`import_formats.counts_stock`); «Stock mínimo», «Unidades de
@@ -203,6 +255,7 @@ def _header_notes() -> dict:
         'Estado funcional': 'Opcional, para seminuevos: «Sin fallas» o «Con fallas» (con «Defectos»).',
         'Defectos': 'Opcional, para seminuevos: lo que no funciona o está dañado. Lo lee el comprador.',
         'Accesorios': 'Opcional, para seminuevos: lo que trae (caja, cargador, cable…). Lo lee el comprador.',
+        **{INSPECTION_COLUMNS[field]: note for field, note in _inspection_notes().items()},
     }
 
 
@@ -228,7 +281,8 @@ def template_bytes(branches=()) -> bytes:
     _header_row(sheet, HEADERS)
     header_notes(sheet, _header_notes())
     sheet.freeze_panes = 'A2'
-    _autosize(sheet, [20, 43, 25, 27, 22, 22, 23, 18, 48, 30, 16, 16, 14, 12, 16, 20, 14, 18, 28, 18, 36, 40, 16, 20, 40, 32])
+    _autosize(sheet, [20, 43, 25, 27, 22, 22, 23, 18, 48, 30, 16, 16, 14, 12, 16, 20, 14, 18, 28, 18, 36, 40, 16, 20, 40, 32,
+                      20, 30, 20, 24, 40])
     text_columns(sheet, ('A', 'D', 'E', 'F'))
 
     from openpyxl.utils import get_column_letter
@@ -243,6 +297,7 @@ def template_bytes(branches=()) -> bytes:
     add_cell_list(sheet, column('Estado funcional'), cell_list(['Sin fallas', 'Con fallas']))
     add_cell_list(sheet, 'C', cell_list(branches))
     add_cell_list(sheet, 'G', cell_list(label for _value, label in StockUnit.Condition.choices))
+    _inspection_lists(sheet, lambda field: column(INSPECTION_COLUMNS[field]))
 
     out = io.BytesIO()
     workbook.save(out)
@@ -280,16 +335,20 @@ _STOCK_USED = [
     ('Estado funcional', 'functional_state'), ('Defectos', 'defects'), ('Accesorios', 'accessories'),
     ('Garantía (días)', 'warranty_days'), ('Detalles para el comprador', 'public_notes'),
 ]
+#: USED-INSPECTION-BULK-01 — the inspection part by part, under the device template's headers. At the END of the used
+#: template, so every column it had keeps its place.
+_STOCK_INSPECTION = [(header, field) for field, header in INSPECTION_COLUMNS.items()]
 STOCK_TEMPLATES = {
     LINE_NEW: {'filename': 'stock-equipos-nuevos.xlsx', 'sheet': 'Equipos nuevos',
                'title': 'Stock de equipos nuevos', 'columns': [*_STOCK_BASE, *_STOCK_TAIL]},
     LINE_USED: {'filename': 'stock-seminuevos.xlsx', 'sheet': 'Equipos seminuevos',
-                'title': 'Stock de seminuevos', 'columns': [*_STOCK_BASE, *_STOCK_USED, *_STOCK_TAIL]},
+                'title': 'Stock de seminuevos',
+                'columns': [*_STOCK_BASE, *_STOCK_USED, *_STOCK_TAIL, *_STOCK_INSPECTION]},
 }
 #: The columns only the used template carries. A file of the NEW template that brings one is refused whole: what it
 #: says would otherwise be ignored on every row («ignorado en un equipo nuevo»). «Precio de venta» is no longer one of
 #: them (NEW-TEMPLATE-PRICE): in the new template it proposes the variant's price, and is never stored on the device.
-USED_TEMPLATE_FIELDS = frozenset(field for _header, field in _STOCK_USED)
+USED_TEMPLATE_FIELDS = frozenset(field for _header, field in (*_STOCK_USED, *_STOCK_INSPECTION))
 #: What says «this is a used device» in a row whose line nobody said (INV-LOAD-02 review, #409): the used-only columns
 #: AND «Precio de venta». A new device sells at its variant's price, so a row priced on its own without a line is never
 #: guessed new (its price would be dropped): LINE_UNSAID.
@@ -358,6 +417,7 @@ def _stock_notes(line) -> dict:
         'warranty_days': ('Opcional: los días de garantía de ESTE equipo. Vacía = la política de garantía de la '
                           'empresa; 0 = sin garantía. Sólo la fija quien administra productos.'),
         'public_notes': 'Opcional: lo que el comprador lee del equipo (rayones, detalles). Hasta 500 caracteres.',
+        **_inspection_notes(),
     }
 
 
@@ -372,7 +432,9 @@ def _stock_example(line, branches) -> dict:
            'notes': 'FILA DE EJEMPLO: no se carga. Escribe tus equipos desde la fila 3.'}
     if line == LINE_USED:
         row.update(colour='Azul', sale_price=1999, grade='Excelente', battery=88, functional_state='Sin fallas',
-                   accessories='Caja y cable', warranty_days=90, public_notes='Rayón leve en el marco.')
+                   accessories='Caja y cable', warranty_days=90, public_notes='Rayón leve en el marco.',
+                   screen_state='Funciona', biometrics_state='Funciona', cameras_state='Funciona',
+                   repairs='Sin reparaciones')
     return row
 
 
@@ -452,7 +514,8 @@ def stock_template_bytes(line, branches=(), grades=()) -> bytes:
     widths = {'branch': 22, 'model': 26, 'region': 30, 'imei': 19, 'imei2': 19, 'serial_number': 28,
               'supplier': 26, 'notes': 40, 'defects': 32, 'accessories': 28, 'public_notes': 40,
               'received_on': 16, 'functional_state': 16, 'grade': 16, 'battery': 18, 'warranty_days': 16,
-              'sale_price': 16}
+              'sale_price': 16, 'screen_state': 20, 'biometrics_state': 30, 'cameras_state': 20, 'repairs': 24,
+              'repairs_detail': 40}
     _autosize(sheet, [widths.get(field, 14) for field in fields])
 
     def column(field):
@@ -464,6 +527,7 @@ def stock_template_bytes(line, branches=(), grades=()) -> bytes:
     if line == LINE_USED:
         add_cell_list(sheet, column('functional_state'), cell_list(['Sin fallas', 'Con fallas']))
         add_cell_list(sheet, column('grade'), cell_list(grades))
+        _inspection_lists(sheet, column)
 
     help_sheet = workbook.create_sheet(HELP_SHEET)
     for row in _stock_help(line):
@@ -1416,11 +1480,16 @@ def preview_units(*, company, actor, upload, filename, reachable_branch_ids,
             warnings.append(WARRANTY_IGNORED)
             used_details.pop('warranty_days')
 
+        # USED-INSPECTION-BULK-01 — only the cells that say something: an empty one is «not stated» and changes
+        # nothing. Read by the reception's own cleaners (words or codes); on a new device `clean_used_details`
+        # refuses them (`not_used_line`): an error of the row, never ignored.
+        inspection = {name: fields[name] for name in INSPECTION_COLUMNS if fields[name]}
+
         cleaned = None
         if product is not None:
             try:
                 cleaned = stock_unit_services.clean_unit(product, {
-                    **used_details,
+                    **used_details, **inspection,
                     'serial_number': fields['serial_number'], 'imei': fields['imei'], 'imei2': fields['imei2'],
                     # INV-INTAKE-GUARD-01: an empty «Condición» takes the variant's line («Usado» in a used one), and a
                     # condition that contradicts it is refused by the cleaning itself (a row error).
@@ -1522,7 +1591,7 @@ def preview_units(*, company, actor, upload, filename, reachable_branch_ids,
                 data['notes'] = cleaned['notes']
             if cleaned.get('public_notes'):
                 data['public_notes'] = cleaned['public_notes']
-            for name in _USED_COLUMNS:
+            for name in (*_USED_COLUMNS, *INSPECTION_COLUMNS):
                 if name in cleaned:
                     data[name] = cleaned[name]
         else:
@@ -1723,6 +1792,8 @@ def apply_units(*, job, actor, request=None, price_updates=None, without_commerc
                         # USED-READY-01 — never an inspection or a publication: they enter pending, unpublished.
                         **{name: data(row)[name] for name in _USED_COLUMNS
                            if name in data(row) and not (drop_terms and name == 'warranty_days')},
+                        # USED-INSPECTION-BULK-01 — the reading of THIS device; absent in a job staged before it.
+                        **{name: data(row)[name] for name in INSPECTION_COLUMNS if name in data(row)},
                     } for row in chunk],
                     actor=actor, reason=existing_reason(reason) if marks else reason, movement_type=movement_type,
                     request=request, supplier=suppliers.get(supplier_id), received_on=received_on or None,

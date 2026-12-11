@@ -766,7 +766,10 @@ class ExcelColumnsTest(DeviceShop, TestCase):
                     # INV-LOAD-01
                     'Proveedor', 'Fecha de ingreso', 'Notas internas', 'Detalles para el comprador']
     #: USED-READY-01 — optional, last; a file without them is read as before.
-    TEMPLATE_HEADERS = [*UNIT_HEADERS, 'Garantía (días)', 'Estado funcional', 'Defectos', 'Accesorios']
+    TEMPLATE_HEADERS = [*UNIT_HEADERS, 'Garantía (días)', 'Estado funcional', 'Defectos', 'Accesorios',
+                        # USED-INSPECTION-BULK-01 — the inspection part by part, after them.
+                        'Estado de la pantalla', 'Estado de Face ID / Touch ID', 'Estado de las cámaras',
+                        'Historial de reparaciones', 'Detalle de reparaciones (interno)']
 
     def setUp(self):
         self.build()

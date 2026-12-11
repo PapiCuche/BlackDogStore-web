@@ -39,7 +39,10 @@ DC2_HEADERS = ['Modelo', 'Capacidad', 'Color', 'SIM', 'Región', 'Línea', 'Esta
 #: INV-LOAD-01 added these, optional, after them.
 LOAD_HEADERS = ['Proveedor', 'Fecha de ingreso', 'Notas internas', 'Detalles para el comprador']
 #: USED-READY-01 added these, optional, last.
-USED_HEADERS = ['Garantía (días)', 'Estado funcional', 'Defectos', 'Accesorios']
+USED_HEADERS = ['Garantía (días)', 'Estado funcional', 'Defectos', 'Accesorios',
+                # USED-INSPECTION-BULK-01 — the inspection part by part, after them.
+                'Estado de la pantalla', 'Estado de Face ID / Touch ID', 'Estado de las cámaras',
+                'Historial de reparaciones', 'Detalle de reparaciones (interno)']
 
 
 def apply_url(job_id):

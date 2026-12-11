@@ -67,6 +67,9 @@ class NewTemplatePriceColumnTest(NewPriceShop, TestCase):
             'Serie', 'Proveedor', 'Costo', 'Precio de venta', 'Estado estético', 'Salud de batería (%)',
             'Estado funcional', 'Defectos', 'Accesorios', 'Garantía (días)', 'Detalles para el comprador',
             'Fecha de ingreso', 'Observaciones (notas internas)',
+            # USED-INSPECTION-BULK-01 — appended at the end: every earlier column keeps its place.
+            'Estado de la pantalla', 'Estado de Face ID / Touch ID', 'Estado de las cámaras',
+            'Historial de reparaciones', 'Detalle de reparaciones (interno)',
         ])
 
     def test_the_header_note_and_the_instructions_say_it_is_never_applied_alone(self):

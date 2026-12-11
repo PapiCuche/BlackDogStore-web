@@ -811,6 +811,7 @@ class UnitsExportTest(_Base):
         # INV-LOAD-01: «Proveedor» empty on purpose, the day each came in, no notes.
         load = [None, timezone.localdate().isoformat(), None, None]
         used = [None] * 4        # USED-READY-01: warranty, functional state, defects, accessories
+        used += [None] * 5       # USED-INSPECTION-BULK-01: the parts of a used device; these are new ones
         self.assertEqual(rows, [
             ['TEL-X', 'Teléfono X', 'Centro', 'SER-0001', IMEI_A, None, 'Nuevo', 3800, None, *dc2, *load, *used],
             ['TEL-X', 'Teléfono X', 'Centro', 'SER-0002', IMEI_B, None, 'Usado', None, None, *dc2, *load, *used],
@@ -985,6 +986,9 @@ class DeviceCommerceRoundTripTest(_Base):
             # USED-READY-01 — the four optional columns of a used device, written back under their headers.
             'warranty_days': 90, 'functional_state': 'with_faults', 'defects': 'Botón lateral duro',
             'accessories': 'Caja',
+            # USED-INSPECTION-BULK-01 — the inspection part by part, written back under its headers.
+            'screen_state': 'works', 'biometrics_state': 'detail', 'cameras_state': 'works', 'repairs': 'repaired',
+            'repairs_detail': 'Batería cambiada',
         }, product=self.used)
 
     def links(self):
