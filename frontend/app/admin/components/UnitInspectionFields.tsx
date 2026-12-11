@@ -129,6 +129,8 @@ export function UnitInspectionSection({
           {pending.length === 0 ? "· todas las partes leídas" : `· ${pending.length} por inspeccionar`}
         </span>
       </summary>
+      {/* Drawn only while open: a closed section is just its summary (a list of 200 devices is not 5000 controls). */}
+      {open ? (<>
       <p className="mb-3 text-xs text-muted">
         Lo que se vio de ESTE equipo. Lo que no se revisó queda «Por inspeccionar» y no impide recibirlo. Nada de esto
         aprueba la inspección ni publica el equipo.
@@ -175,6 +177,7 @@ export function UnitInspectionSection({
           ) : null}
         </div>
       </div>
+      </>) : null}
     </details>
   );
 }

@@ -173,6 +173,7 @@ describe('la sección de un equipo', () => {
     const onChange = jest.fn();
     const unit = device(0, { repairs: 'repaired' });
     const { rerender } = render(<UnitInspectionSection unit={unit} index={1} problems={{}} canPrice={false} onChange={onChange} />);
+    await userEvent.setup().click(screen.getByText(/Inspección del equipo 1/));
     const group = screen.getByRole('group', { name: 'Cámaras' });
     const chips = within(group).getAllByRole('radio');
     expect(chips.map((c) => c.closest('label')?.textContent)).toEqual([TO_INSPECT, ...CHECK_OPTIONS.map((o) => o.label)]);
@@ -184,6 +185,17 @@ describe('la sección de un equipo', () => {
     rerender(<UnitInspectionSection unit={unit} index={1} problems={{ defects: 'Completa «Defectos».' }} canPrice onChange={onChange} />);
     expect(screen.getByLabelText(/Garantía propia/)).toBeInTheDocument();
     expect(screen.getByText('Completa «Defectos».').closest('details')).toHaveAttribute('open');
+  });
+
+  it('cerrada no dibuja sus fichas (200 equipos no son 5000 controles); se dibujan al abrirla', async () => {
+    const unit = device(0);
+    render(<UnitInspectionSection unit={unit} index={1} problems={{}} canPrice={false} onChange={jest.fn()} />);
+    const section = screen.getByTestId(`inspection-${unit.key}`);
+    expect(section).not.toHaveAttribute('open');
+    expect(section.querySelectorAll('input, textarea')).toHaveLength(0);
+    expect(section).toHaveTextContent('5 por inspeccionar');
+    await userEvent.setup().click(section.querySelector('summary') as HTMLElement);
+    expect(within(section).getByRole('group', { name: 'Pantalla' })).toBeInTheDocument();
   });
 
   it('fixing the problem never folds the section under the cursor', () => {
