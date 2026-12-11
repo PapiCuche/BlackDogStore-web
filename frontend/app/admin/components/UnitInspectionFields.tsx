@@ -114,18 +114,18 @@ export function UnitInspectionSection({
 }) {
   const pending = partsToInspect(readingOf(unit));
   const wrong = SECTION_FIELDS.filter(([field]) => problems[field]);
-  // Which problems, by their words: a NEW problem opens the section again even if the person had closed it.
-  const problemKey = wrong.map(([field]) => `${field}:${problems[field]}`).join("|");
+  // Which fields have a problem (not their words: a message renumbered as «Equipo 4» is not a new problem). A field
+  // that had none before opens the section again even if the person had closed it; one problem fewer never does.
+  const problemKey = wrong.map(([field]) => field).join("|");
   const name = (field: string) => `${unit.key}-${field}`;
   // The person decides when it closes: a problem opens it, fixing the problem never folds it under their cursor.
   const [open, setOpen] = useState(problemKey !== "");
   const [seenProblems, setSeenProblems] = useState(problemKey);
   if (problemKey !== seenProblems) {
+    const before = new Set(seenProblems.split("|"));
     setSeenProblems(problemKey);
-    if (problemKey) setOpen(true);
+    if (wrong.some(([field]) => !before.has(field))) setOpen(true);
   }
-  // A problem whose field is not drawn (the warranty for who may not set prices) is still said, inside the section.
-  const unshown = !canPrice && problems.warranty ? problems.warranty : null;
   return (
     <details
       className="rounded-lg border border-bd-border p-3 sm:col-span-2 lg:col-span-3"
@@ -189,7 +189,6 @@ export function UnitInspectionSection({
             />
           ) : null}
         </div>
-        {unshown ? <p role="alert" className="text-xs text-danger">{unshown}</p> : null}
       </div>
       </>) : null}
     </details>

@@ -234,11 +234,24 @@ describe('la sección de un equipo', () => {
     expect(screen.getByText('Elige el estado de las cámaras.')).toBeInTheDocument();
   });
 
-  it('un error sin su campo a la vista (garantía sin autoridad de precios, detalle sin reparación) se muestra igual', () => {
+  it('cerrada, sólo un campo con problema que antes no lo tenía la reabre (no un mensaje renumerado ni uno menos)', async () => {
+    const unit = device(0);
+    const props = { unit, index: 1, canPrice: false, onChange: jest.fn() };
+    const both = { defects: 'Equipo 3: completa «Defectos».', accessories: 'Equipo 3: demasiado largo.' };
+    const { rerender } = render(<UnitInspectionSection {...props} problems={both} />);
+    const section = screen.getByTestId(`inspection-${unit.key}`);
+    await act(async () => { fireEvent.click(section.querySelector('summary') as HTMLElement); await new Promise((r) => setTimeout(r, 0)); });
+    expect(section).not.toHaveAttribute('open');
+    rerender(<UnitInspectionSection {...props} problems={{ defects: 'Equipo 4: completa «Defectos».', accessories: 'Equipo 4: demasiado largo.' }} />);
+    expect(section).not.toHaveAttribute('open');
+    rerender(<UnitInspectionSection {...props} problems={{ defects: 'Equipo 4: completa «Defectos».' }} />);
+    expect(section).not.toHaveAttribute('open');
+  });
+
+  it('un error de detalle de reparaciones muestra su campo aunque no diga «Con reparaciones»', () => {
     const unit = device(0);
     render(<UnitInspectionSection unit={unit} index={1} canPrice={false} onChange={jest.fn()}
-      problems={{ warranty: 'La garantía debe estar en días.', repairsDetail: 'El detalle es demasiado largo.' }} />);
-    expect(screen.getByText('La garantía debe estar en días.')).toBeInTheDocument();
+      problems={{ repairsDetail: 'El detalle es demasiado largo.' }} />);
     expect(screen.getByLabelText(/Detalle de reparaciones/)).toBeInTheDocument();
     expect(screen.getByText('El detalle es demasiado largo.')).toBeInTheDocument();
   });
