@@ -3,6 +3,20 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-11 — Inspección en la carga masiva y recepción más liviana (fusionado en `master`, sin desplegar)
+
+- **Producción:** sigue R21 `28921a70`. **R23 `4deacd48`** sigue lista esperando su GO; lo que sigue va después.
+- **#538 USED-INSPECTION-BULK-01** (merge `499ae792`, sin migración):
+  - Cinco columnas nuevas al final de la plantilla de equipos y de la de stock de seminuevos, con nota y lista de
+    valores: «Estado de la pantalla», «Estado de Face ID / Touch ID», «Estado de las cámaras», «Historial de
+    reparaciones» y «Detalle de reparaciones (interno)». Sólo se leen esos encabezados exactos: una columna propia
+    llamada «Pantalla» o «Cámaras» se sigue ignorando.
+  - La carga usa los mismos limpiadores que la recepción; sólo seminuevos (en un equipo nuevo es error de fila); las
+    celdas vacías y los archivos sin estas columnas cargan como antes.
+  - Exportaciones e informes las incluyen; el detalle de reparaciones queda vacío donde se ocultan IMEI y serie.
+- **#539 PERF-RECV-200** (merge `2ec40821`): la inspección de cada equipo en la recepción se dibuja sólo al abrir su
+  sección; un problema la sigue abriendo.
+
 ## 2026-12-10 — Retención de fotos de un seminuevo (fusionado en `master`, sin desplegar)
 
 - **Producción:** sigue R21 `28921a70` (esquema `0213_trade_in_evidence_hold`), comprobado en lectura el 2026-12-10.

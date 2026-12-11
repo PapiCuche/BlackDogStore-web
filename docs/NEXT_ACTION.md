@@ -1,4 +1,4 @@
-# NEXT ACTION — 2026-12-10
+# NEXT ACTION — 2026-12-11
 
 ## R23 — candidata lista (nada desplegado; producción sigue en R21 `28921a70`, esquema 0213)
 - **R23 `4deacd48`** (#528–#535, 0214–0217): kit `release-r23` fijado, compilado y ensayado en copia aislada
@@ -8,6 +8,9 @@
   retener y liberar las fotos de un seminuevo (`inventory.units.evidence_hold`, permiso explícito que ningún perfil
   tiene) y `GET /api/admin/inventory/units/<id>/`. Va en la release siguiente (R24) o en una R23 re-fijada con su
   propio ensayo y GO; nunca bajo el GO de `4deacd4`.
+- **También fuera de R23 (sin migración):** #538 USED-INSPECTION-BULK-01 (`499ae792`): los cinco campos de inspección
+  en la carga masiva de equipos, sus plantillas y las exportaciones; #539 PERF-RECV-200 (`2ec40821`): la inspección de
+  un equipo se dibuja sólo al abrirla (una lista de 200 seminuevos dejaba unos 5000 controles en la página).
 - **R22 `0526f041`** (MEDIA-OPT-01, #528–#531, 0214–0215): kit ensayado en copias aisladas (`fails=0`) y preflights
   `OK`. Espera «GO despliegue 0526f04 prod-02». La limpieza de fotos de seminuevos vendidos no está activada.
 - **Fusionados después de R22 (sin desplegar):**
@@ -23,8 +26,9 @@
   - ESC/POS en una impresora real.
   - Estado «en camino» de la orden de compra al proveedor.
   - Respuestas de parte de pago hacia la inspección del equipo.
-  - Carga y exportación masivas de la inspección.
   - D-MED-9 (la pantalla `UnitEvidenceHold` quedó hecha en #536).
+  - Sección de inspección en la recepción: el resumen cerrado no avisa de un error; un error nuevo no la reabre si
+    la persona la cerró; un error de garantía o de detalle de reparaciones puede no tener su campo a la vista.
 
 ## MEDIA-OPT-01 — imágenes y fotos de seminuevos vendidos (fusionado en `master`, sin desplegar)
 - Fusionados el 2026-12-08: #528 (A, 0214, `1246ca04`), #529 (C+D, 0215, `33cb70ef`), #530 (E, `e91cda9b`). CI verde
