@@ -48,8 +48,8 @@ class V1ProductSerializer(serializers.ModelSerializer):
         ]
 
     def to_representation(self, instance):
-        """IMG-GATE-01: a device variant's pictures are the gated ones (`serializers.public_variant_gallery`). The
-        shape is unchanged: no key is added to the pinned contract."""
+        """IMG-GATE-01: a device variant's pictures are the gated ones (`serializers.public_variant_gallery`). Every key
+        of the pinned contract stays; R25 IMAGE-CREDITS-01 ADDS `credit` to each picture (null when none needed)."""
         from .device_catalog import PUBLIC_IMAGE_KEYS
         from .serializers import public_variant_gallery
 
@@ -57,14 +57,16 @@ class V1ProductSerializer(serializers.ModelSerializer):
         gated = public_variant_gallery(self, instance)
         if gated is not None:
             data['image_url'] = gated['image_url']
-            data['images'] = [{key: image[key] for key in PUBLIC_IMAGE_KEYS} for image in gated['gallery']]
+            data['images'] = [{**{key: image[key] for key in PUBLIC_IMAGE_KEYS}, 'credit': image.get('credit')}
+                              for image in gated['gallery']]
         return data
 
     def get_images(self, obj):
         # `image_url` is still the primary one; this is the whole gallery.
         # `.all()` reads the prefetch set up by the viewset.
         from .product_media import public_payload
-        return [public_payload(image) for image in obj.images.all()]
+        # R25 IMAGE-CREDITS-01: the same shape as a device variant's; a product without a model is out of scope.
+        return [{**public_payload(image), 'credit': None} for image in obj.images.all()]
 
     def get_inventory(self, obj):
         """

@@ -9,7 +9,7 @@ import ProductDetail from '@/app/components/ProductDetail';
 import { StorefrontProvider } from '@/app/components/StorefrontProvider';
 import { ModelConfiguratorV4 } from '@/app/components/v4/ModelConfiguratorV4';
 import * as admin from '@/app/lib/admin';
-import { CREDIT_MISSING_NOTICE, type ImageCredit, type PublicImageCredit } from '@/app/lib/image-credits';
+import { CREDIT_MISSING_NOTICE, looksLikeCcAttribution, type ImageCredit, type PublicImageCredit } from '@/app/lib/image-credits';
 import { NEUTRAL_CONFIG } from '@/app/lib/storefront';
 
 import { modelFixture, reply } from './support/device-commerce-fixtures';
@@ -170,6 +170,13 @@ describe('página «Créditos de imágenes»', () => {
     expect(items[1]).toHaveTextContent('Luis Retratista');
   });
 
+  it('una variante de un modelo no publicado se nombra sin enlace a una ficha que no existe', () => {
+    render(<ImageCreditsList credits={[{ ...ROW, model_name: 'Teléfono X 128 GB Azul', model_slug: null }]} />);
+    const item = screen.getByRole('listitem');
+    expect(item).toHaveTextContent('Teléfono X 128 GB Azul');
+    expect(within(item).queryByRole('link', { name: /Teléfono X/ })).toBeNull();
+  });
+
   it('la página lee los créditos de la tienda y los muestra', async () => {
     global.fetch = jest.fn(async () => reply({ credits: [ROW] })) as unknown as typeof fetch;
     // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -228,5 +235,26 @@ describe('panel: verificar una foto CC BY sin su crédito', () => {
     render(<ProductGallery productId={7} productName="Teléfono" onChange={jest.fn()}
       images={[{ ...IMAGE, source: { ...SOURCE, license: 'CC0 1.0' } }]} />);
     expect(screen.queryByTestId('cc-credit-missing')).toBeNull();
+  });
+});
+
+describe('panel: qué textos son CC de atribución (sólo para avisar; decide el servidor)', () => {
+  it.each([
+    'CC BY-SA 4.0', 'BY-SA 4.0', 'Attribution 4.0 International', 'Atribución-CompartirIgual 4.0',
+    'Attribution-NonCommercial 4.0 International', 'CC BY\u2010SA 4.0', 'Creative Commons',
+  ])('%s sí', (text) => expect(looksLikeCcAttribution(text)).toBe(true));
+  it.each([
+    'CC0 1.0', 'Unsplash License', 'Autorización por correo, cc gerencia', 'Autorización escrita del distribuidor',
+  ])('%s no', (text) => expect(looksLikeCcAttribution(text)).toBe(false));
+
+  it('una foto verificada que la tienda no muestra dice por qué', () => {
+    const reason = 'Las licencias CC BY y CC BY-SA exigen el crédito: escribe el autor en «Atribución» antes de verificarla.';
+    render(<ProductGallery productId={7} productName="Teléfono" onChange={jest.fn()} images={[{
+      id: 1, url: PICTURE, alt_text: '', is_primary: true, sort_order: 0, width: 10, height: 10, requires_license: true,
+      public: false, hidden_reason: reason,
+      source: { kind: 'licensed_stock', kind_label: 'Banco', url: '', license: 'CC BY-SA 4.0', attribution: '',
+        is_demo: false, license_verified: true, license_verified_at: null, license_verified_by: null },
+    }]} />);
+    expect(screen.getByTestId('product-image-not-public')).toHaveTextContent(`No visible en la tienda: ${reason}`);
   });
 });

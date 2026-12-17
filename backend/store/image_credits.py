@@ -25,25 +25,37 @@ import unicodedata
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
+from django.db.models import Q
+
 #: The versions of CC BY and CC BY-SA the shop knows how to credit.
 VERSIONS = ('2.0', '2.5', '3.0', '4.0')
 
 _BY = r'(?:by|attribution|atribucion|reconocimiento)'
 _SA = r'(?:sa|share ?alike|compartir ?igual)'
 _NAME = re.compile(
-    rf'^(?:cc|creative commons) {_BY}(?: ({_SA}))? v?({"|".join(re.escape(v) for v in VERSIONS)})'
+    # Review of #553: the «CC» / «Creative Commons» prefix is optional («BY-SA 4.0», «Attribution 4.0 International»).
+    rf'^(?:(?:cc|creative commons) )?{_BY}(?: ({_SA}))? v?({"|".join(re.escape(v) for v in VERSIONS)})'
     r'(?: (?:international|internacional|unported|generic|generica))?$'
 )
 #: The deed address that may follow the name, in parentheses or not: only creativecommons.org, only this licence.
 _DEED_PATH = re.compile(r'^/licenses/(by|by-sa)/(\d\.\d)/(?:(?:deed|legalcode)(?:\.[a-z]{2}(?:[-_][a-z]{2,4})?)?)?$')
 _TRAILING_URL = re.compile(r'^(.*?)\s*(?:\((\S+)\)|(\S+://\S*))\s*$', re.S)
 
-_FAMILY = re.compile(r'\bcc[\s_-]*(?:by|attribution|atribucion|reconocimiento)\b|\bcreative\s*commons\b|'
-                     r'creativecommons\.org|\bcc\b')
-_NO_ATTRIBUTION = re.compile(r'\bcc0\b|\bcc[\s_-]*zero\b|creative\s*commons\s*zero|publicdomain|public\s*domain|'
-                             r'dominio\s*publico')
-_RESTRICTED = re.compile(r'\bnc\b|\bnd\b|non[\s_-]*commercial|no[\s_-]*comercial|no[\s_-]*deriv|sin[\s_-]*deriv|'
-                         r'sinobraderivada|noderiv')
+#: The Creative Commons ATTRIBUTION family, read FAIL-SAFE (review of #553) on `_words`: «CC BY…», «Creative
+#: Commons», a creativecommons.org address, a bare «BY(-SA|-NC|-ND) <version>», and the long names («Attribution»,
+#: «Atribución», «Reconocimiento») with a version or a ShareAlike / NonCommercial / NoDerivatives wording. «cc» alone
+#: (a copy line: «cc gerencia») is not.
+_FAMILY = re.compile(
+    r'\bcc ?(?:by|attribution|atribucion|reconocimiento)\b|\bcreative ?commons\b|creativecommons\.org|'
+    r'\bby(?: (?:sa|nc|nd))* v?\d(?:\.\d)?\b|'
+    r'\b(?:attribution|atribucion|reconocimiento)\b.*?(?:\b\d\.\d\b|share ?alike|non ?commercial|no ?derivs?\b|'
+    r'no ?derivatives|compartir ?igual|no ?comercial|sin ?obra ?derivada)')
+_NO_ATTRIBUTION = re.compile(r'\bcc0\b|\bcc ?zero\b|creative ?commons ?zero|publicdomain|public ?domain|'
+                             r'dominio ?publico')
+_RESTRICTED = re.compile(r'\bnc\b|\bnd\b|non ?commercial|no ?comercial|no ?deriv|sin ?deriv|sin ?obra ?derivada|'
+                         r'noderiv')
+#: Typographic dashes (U+2010…U+2015) and the minus sign (U+2212), read as a hyphen.
+_DASHES = {code: '-' for code in (*range(0x2010, 0x2016), 0x2212)}
 
 
 class Licence(NamedTuple):
@@ -53,18 +65,22 @@ class Licence(NamedTuple):
 
 
 def _plain(text) -> str:
-    """Lower case, without accents, spaces collapsed."""
-    decomposed = unicodedata.normalize('NFKD', str(text or ''))
+    """Lower case, without accents, typographic dashes as «-», spaces collapsed."""
+    decomposed = unicodedata.normalize('NFKD', str(text or '')).translate(_DASHES)
     return ' '.join(''.join(c for c in decomposed if not unicodedata.combining(c)).lower().split())
+
+
+def _words(text) -> str:
+    """`_plain`, with hyphens, underscores and slashes as spaces: «cc by sa 4.0», «creativecommons.org licenses by»."""
+    return re.sub(r'[\s_/-]+', ' ', _plain(text)).strip()
 
 
 def recognise(license_text) -> Licence | None:
     """The licence of the allowlist `license_text` names, or None (see the module's docstring)."""
-    text = str(license_text or '').strip()
+    text = str(license_text or '').strip().translate(_DASHES)
     found = _TRAILING_URL.match(text)
     head, deed = (found.group(1), found.group(2) or found.group(3)) if found else (text, None)
-    words = re.sub(r'[\s_-]+', ' ', _plain(head)).strip()
-    match = _NAME.match(words)
+    match = _NAME.match(_words(head))
     if not match:
         return None
     share_alike, version = bool(match.group(1)), match.group(2)
@@ -90,14 +106,13 @@ def is_creative_commons_attribution(license_text) -> bool:
     """
     if recognise(license_text) is not None:
         return True
-    text = _plain(license_text)
+    text = _words(license_text)
     return bool(text) and bool(_FAMILY.search(text)) and not _NO_ATTRIBUTION.search(text)
 
 
 def is_restricted(license_text) -> bool:
     """A Creative Commons attribution licence with NC (non-commercial) or ND (no derivatives)."""
-    return is_creative_commons_attribution(license_text) and bool(
-        _RESTRICTED.search(re.sub(r'[-_/]+', ' ', _plain(license_text))))
+    return is_creative_commons_attribution(license_text) and bool(_RESTRICTED.search(_words(license_text)))
 
 
 def _web_address(value) -> str | None:
@@ -148,18 +163,13 @@ def verification_refusal(license_text, attribution, source_url) -> tuple[str, st
     return None
 
 
-def credit_of(stored) -> dict | None:
-    """
-    The public credit of a `StorefrontImage`, or None: only for a file whose licence a person verified and whose
-    licence is a recognised CC BY / CC BY-SA. The author text is the attribution as staff wrote it (trimmed); the
-    licence address comes from the allowlist; the source address only when it is a web page.
-    """
-    if stored is None or stored.license_verified_at is None:
-        return None
-    return credit_from(stored.license, stored.attribution, stored.source_url)
-
-
 def credit_from(license_text, attribution, source_url) -> dict | None:
+    """
+    The public credit of a file's provenance, or None when its licence is not a recognised CC BY / CC BY-SA. Callers
+    ask only for a file the shop shows (`finish_media.shop_files`: licence verified, `blocks_shop` false). The author
+    text is the attribution as staff wrote it (trimmed); the licence address comes from the allowlist; the source
+    address only when it is a web page.
+    """
     licence = recognise(license_text)
     if licence is None:
         return None
@@ -174,10 +184,18 @@ def credit_from(license_text, attribution, source_url) -> dict | None:
 
 def public_credits(company) -> list[dict]:
     """
-    Every credited picture the shop of `company` shows, for the public page «Créditos de imágenes»: the pictures of its
-    published models' NEW variants (the shop's rule, `device_catalog.variant_galleries`: own, finish or cover) and the
-    covers of its published models (`device_catalog.public_cover_files`). Only those with a credit; each address once
-    per model. `company` is the storefront's, resolved by the caller from the request — never from the client.
+    Every credited picture the shop of `company` serves, for the public page «Créditos de imágenes». Review of #553:
+    the set is what the shop actually serves, whatever the state of the model —
+
+      * the NEW device variants the storefront sells (`tenancy.company_storefront_products`, the source of
+        `/api/products/`, of the cards and of the model pages), with the shop's picture rule
+        (`device_catalog.variant_galleries`: own, finish or cover);
+      * the covers of the published, active models (the model list and the model page).
+
+    Only pictures with a credit; each address once per model. A row links to its model page (`model_slug`) only when
+    the model is published and active; otherwise `model_slug` is None and the row is named by the variant, whose name
+    the shop already shows (the model's own name is not public then). `company` is the storefront's, resolved by the
+    caller from the request — never from the client. A fixed number of queries whatever the size of the catalogue.
 
     Not here: used devices (their photos are the shop's own) and products without a model (their pictures are not
     licence-gated; out of scope of IMAGE-CREDITS-01).
@@ -189,12 +207,13 @@ def public_credits(company) -> list[dict]:
 
     if company is None:
         return []
-    models = list(ProductModel.objects.filter(company=company, is_published_online=True, is_active=True)
-                  .order_by('sort_order', 'name', 'pk'))
+    products = list(company_storefront_products(company).filter(
+        product_model__isnull=False, condition_line=Product.CONDITION_NEW).order_by('pk'))
+    models = {model.pk: model for model in ProductModel.objects.filter(company=company).filter(
+        Q(pk__in={product.product_model_id for product in products}) | Q(is_published_online=True, is_active=True))}
     if not models:
         return []
-    products = list(company_storefront_products(company).filter(
-        product_model__in=models, condition_line=Product.CONDITION_NEW).order_by('pk'))
+    public_models = {pk for pk, model in models.items() if model.is_published_online and model.is_active}
     galleries = device_catalog.variant_galleries(products)
     colour_of: dict[int, str] = {}
     dimension = colour_attribute_ids(company.pk)
@@ -203,21 +222,30 @@ def public_credits(company) -> list[dict]:
                 product_id__in=[p.pk for p in products], attribute_id__in=dimension)
                 .order_by('product_id', 'pk').values_list('product_id', 'option__label')):
             colour_of.setdefault(product_id, label)
-    covers = device_catalog.public_cover_files(models)
 
-    found: dict[int, dict[str, dict]] = {model.pk: {} for model in models}
-    for model in models:
-        address, _demo, credit = covers[model.pk]
+    #: (model id, address) -> the row, in the order found.
+    found: dict[tuple[int, str], dict] = {}
+    covers = device_catalog.public_cover_files([models[pk] for pk in sorted(public_models)])
+    for model_id, (address, _demo, credit) in covers.items():
         if credit:
-            found[model.pk][address] = {'colour': '', 'url': address, 'credit': credit}
+            found[(model_id, address)] = {'name': models[model_id].name, 'colour': '', 'url': address,
+                                          'credit': credit}
     for product in products:
         for picture in galleries.get(product.pk, {}).get('gallery', ()):
-            credit = picture.get('credit')
-            if credit and picture['url'] not in found[product.product_model_id]:
-                found[product.product_model_id][picture['url']] = {
-                    'colour': colour_of.get(product.pk, ''), 'url': picture['url'], 'credit': credit}
+            key = (product.product_model_id, picture['url'])
+            if picture.get('credit') and key not in found:
+                model = models[product.product_model_id]
+                found[key] = {'name': model.name if model.pk in public_models else product.name,
+                              'colour': colour_of.get(product.pk, ''), 'url': picture['url'],
+                              'credit': picture['credit']}
+
+    def order(item):
+        (model_id, _address), row = item
+        model = models[model_id]
+        return (model.sort_order, row['name'].casefold(), model_id, row['colour'].casefold(), row['url'])
+
     return [
-        {'model_name': model.name, 'model_slug': model.slug, **entry}
-        for model in models
-        for entry in sorted(found[model.pk].values(), key=lambda entry: (entry['colour'], entry['url']))
+        {'model_name': row['name'], 'model_slug': models[model_id].slug if model_id in public_models else None,
+         'colour': row['colour'], 'url': row['url'], 'credit': row['credit']}
+        for (model_id, _address), row in sorted(found.items(), key=order)
     ]

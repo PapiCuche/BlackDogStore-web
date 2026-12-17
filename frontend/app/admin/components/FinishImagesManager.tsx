@@ -661,7 +661,7 @@ function ImageCard({
         </div>
         {shownOnShop ? null : (
           <p data-testid="finish-image-not-public" className="font-semibold text-warning">
-            No visible en la tienda hasta verificar la licencia
+            {image.hidden_reason ? `No visible en la tienda: ${image.hidden_reason}` : "No visible en la tienda hasta verificar la licencia"}
           </p>
         )}
         {image.source.is_demo ? (

@@ -169,6 +169,8 @@ export type FinishImage = {
    * an older server: read `source.license_verified`).
    */
   public?: boolean;
+  /** R25 IMAGE-CREDITS-01: why a VERIFIED picture is still not on the shop ('' or absent: nothing to say). */
+  hidden_reason?: string;
 };
 
 /**

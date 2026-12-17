@@ -21,8 +21,10 @@ export type ImageCredit = {
 
 /** One row of «Créditos de imágenes» (`GET /api/storefront/image-credits/`). `colour` is '' for a model's cover. */
 export type PublicImageCredit = {
+  /** The model's name; for a variant of an unpublished model, the variant's (the only name the shop shows). */
   model_name: string;
-  model_slug: string;
+  /** Its model page, or null when the model is not published (the row is then not a link). */
+  model_slug: string | null;
   colour: string;
   url: string;
   credit: ImageCredit;
@@ -53,13 +55,18 @@ export function sourceHref(credit: ImageCredit): string | null {
 }
 
 /**
- * For the panel's hint only (the server decides): whether a licence text speaks of a Creative Commons licence that
- * requires attribution — CC BY* in any form — and not CC0 or a public-domain mark.
+ * For the panel's hint only (the server decides, `image_credits.is_creative_commons_attribution`): whether a licence
+ * text speaks of a Creative Commons licence that requires attribution — CC BY* in any form, the long names
+ * («Attribution», «Atribución», «Reconocimiento») with a version or a ShareAlike/NonCommercial/NoDerivatives wording, a
+ * bare «BY-SA 4.0» — and not CC0 or a public-domain mark. «cc» alone (a copy line) is not.
  */
 export function looksLikeCcAttribution(license: string): boolean {
-  const text = license.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase();
-  if (/\bcc0\b|cc[\s_-]*zero|creative\s*commons\s*zero|publicdomain|public\s*domain|dominio\s*publico/.test(text)) return false;
-  return /\bcc\b|\bcc[\s_-]*by\b|creative\s*commons|creativecommons\.org/.test(text);
+  const text = license.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[\u2010-\u2015\u2212]/g, "-")
+    .toLowerCase().replace(/[\s_/-]+/g, " ").trim();
+  if (/\bcc0\b|\bcc ?zero\b|creative ?commons ?zero|publicdomain|public ?domain|dominio ?publico/.test(text)) return false;
+  return /\bcc ?(?:by|attribution|atribucion|reconocimiento)\b|\bcreative ?commons\b|creativecommons\.org/.test(text)
+    || /\bby(?: (?:sa|nc|nd))* v?\d(?:\.\d)?\b/.test(text)
+    || /\b(?:attribution|atribucion|reconocimiento)\b.*?(?:\b\d\.\d\b|share ?alike|non ?commercial|no ?deriv|compartir ?igual|no ?comercial|sin ?obra ?derivada)/.test(text);
 }
 
 /** What the panel says next to «verify» when a CC BY / CC BY-SA picture still lacks its credit (the server refuses). */

@@ -52,6 +52,15 @@ class LicenceAllowlistTest(SimpleTestCase):
             'CC BY 4.0 https://creativecommons.org/licenses/by/4.0/deed.es':
                 ('CC BY 4.0', 'https://creativecommons.org/licenses/by/4.0/', False),
             'CC BY-SA 4.0 (http://creativecommons.org/licenses/by-sa/4.0/legalcode)': ('CC BY-SA 4.0', BY_SA_4, True),
+            # Review of #553: the long names and the bare short form, without the «CC» prefix.
+            'BY-SA 4.0': ('CC BY-SA 4.0', BY_SA_4, True),
+            'Attribution 4.0 International': ('CC BY 4.0', 'https://creativecommons.org/licenses/by/4.0/', False),
+            'Atribución-CompartirIgual 4.0': ('CC BY-SA 4.0', BY_SA_4, True),
+            'Attribution-ShareAlike 4.0 International': ('CC BY-SA 4.0', BY_SA_4, True),
+            # Typographic dashes (U+2010…U+2015, U+2212) read as a hyphen.
+            'CC BY\u2010SA 4.0': ('CC BY-SA 4.0', BY_SA_4, True),
+            'CC BY\u2013SA 3.0': ('CC BY-SA 3.0', 'https://creativecommons.org/licenses/by-sa/3.0/', True),
+            'CC BY\u2212SA 2.5': ('CC BY-SA 2.5', 'https://creativecommons.org/licenses/by-sa/2.5/', True),
         }
         for text, (name, url, share_alike) in cases.items():
             with self.subTest(text):
@@ -68,13 +77,18 @@ class LicenceAllowlistTest(SimpleTestCase):
                      'CC BY 4.0 (https://creativecommons.org/licenses/by-sa/4.0/)',
                      'CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/?x=<script>)',
                      'CC BY 4.0 (javascript:alert(1))',
-                     'CC BY 4.0 <a href="https://evil.example">x</a>'):
+                     'CC BY 4.0 <a href="https://evil.example">x</a>',
+                     # Review of #553: NC/ND long names and bare short forms are the family too (fail-safe).
+                     'Attribution-NonCommercial 4.0 International', 'BY-NC 4.0', 'by-nd 3.0',
+                     'Reconocimiento-NoComercial 3.0', 'Atribución-SinObraDerivada 4.0', 'CC BY\u2014NC 4.0'):
             with self.subTest(text):
                 self.assertIsNone(image_credits.recognise(text))
                 self.assertTrue(image_credits.is_creative_commons_attribution(text))
 
     def test_nc_and_nd_are_flagged_as_restricted(self):
-        for text in ('CC BY-NC 4.0', 'CC BY-ND 4.0', 'CC BY-NC-SA 4.0', 'Creative Commons Atribución-NoComercial 4.0'):
+        for text in ('CC BY-NC 4.0', 'CC BY-ND 4.0', 'CC BY-NC-SA 4.0', 'Creative Commons Atribución-NoComercial 4.0',
+                     'Attribution-NonCommercial 4.0 International', 'BY-NC 4.0', 'Atribución-SinObraDerivada 4.0',
+                     'CC BY\u2014NC 4.0'):
             with self.subTest(text):
                 self.assertTrue(image_credits.is_restricted(text))
         for text in ('CC BY-SA 4.0', 'CC BY 2.0', 'CC0 1.0'):
@@ -84,31 +98,26 @@ class LicenceAllowlistTest(SimpleTestCase):
     def test_licences_without_attribution_are_not_creative_commons_attribution(self):
         for text in ('CC0 1.0', 'CC0 1.0 (https://creativecommons.org/publicdomain/zero/1.0/)',
                      'Creative Commons Zero', 'Unsplash License', 'Autorización escrita del distribuidor, 2026-11',
-                     'Recurso de demostración interno', 'Dominio público', ''):
+                     'Recurso de demostración interno', 'Dominio público', '',
+                     # Review of #553: «cc» alone is a copy line, not a licence.
+                     'Autorización por correo, cc gerencia', 'Autorización escrita, CC: compras'):
             with self.subTest(text):
                 self.assertIsNone(image_credits.recognise(text))
                 self.assertFalse(image_credits.is_creative_commons_attribution(text))
 
-    def test_the_credit_of_a_file(self):
-        stored = StorefrontImage(license=CC_BY_SA['license'], attribution=f"  {CC_BY_SA['attribution']}  ",
-                                 source_url=CC_BY_SA['source_url'], license_verified_at=timezone.now())
-        self.assertEqual(image_credits.credit_of(stored), EXPECTED_CREDIT)
+    def test_the_credit_built_from_the_provenance(self):
+        self.assertEqual(image_credits.credit_from(CC_BY_SA['license'], f"  {CC_BY_SA['attribution']}  ",
+                                                   CC_BY_SA['source_url']), EXPECTED_CREDIT)
 
-    def test_no_credit_unless_verified_and_attribution_required(self):
-        unverified = StorefrontImage(**{k: v for k, v in CC_BY_SA.items() if k != 'source_kind'})
-        self.assertIsNone(image_credits.credit_of(unverified))
+    def test_no_credit_when_the_licence_needs_none_or_is_not_allowlisted(self):
         for license_text in ('CC0 1.0', 'Unsplash License', 'CC BY-NC 4.0', ''):
             with self.subTest(license_text):
-                stored = StorefrontImage(license=license_text, attribution='Autor: X',
-                                         source_url='https://example.org/f', license_verified_at=timezone.now())
-                self.assertIsNone(image_credits.credit_of(stored))
+                self.assertIsNone(image_credits.credit_from(license_text, 'Autor: X', 'https://example.org/f'))
 
     def test_a_source_address_that_is_not_a_web_page_is_not_shown(self):
         for address in ('javascript:alert(1)', 'data:text/html,x', 'ftp://example.org/f', '//example.org/f'):
             with self.subTest(address):
-                stored = StorefrontImage(license='CC BY 4.0', attribution='Autor: X', source_url=address,
-                                         license_verified_at=timezone.now())
-                self.assertIsNone(image_credits.credit_of(stored)['source_url'])
+                self.assertIsNone(image_credits.credit_from('CC BY 4.0', 'Autor: X', address)['source_url'])
 
     def test_the_shop_never_shows_a_cc_by_file_it_cannot_credit(self):
         cases = [
@@ -120,6 +129,8 @@ class LicenceAllowlistTest(SimpleTestCase):
             ('CC0 1.0', '', '', False),
             ('Unsplash License', '', '', False),
             ('', '', '', False),
+            ('Autorización por correo, cc gerencia', '', '', False),
+            ('Attribution-ShareAlike 4.0 International', '', 'https://example.org/f', True),
         ]
         for license_text, attribution, source_url, blocked in cases:
             with self.subTest(license_text, attribution=attribution, source_url=source_url):
@@ -234,6 +245,25 @@ class PublicCreditTest(FinishApiBase):
         self.assertEqual(row['gallery'][0]['credit'], EXPECTED_CREDIT)
         self.assertEqual(self.product_api(self.new128blue)['images'][0]['credit'], EXPECTED_CREDIT)
 
+    def test_shop_files_give_a_credit_only_to_a_verified_file(self):
+        from store import finish_media
+
+        image = self.uploaded(self.blue, CC_BY_SA)
+        public_id = image['url'].rsplit('/', 1)[-1]
+        found = finish_media.shop_files([image['url']], {self.company.pk})[(self.company.pk, public_id)]
+        self.assertEqual((found.verified, found.credit), (False, None))
+        self.verify(image)
+        found = finish_media.shop_files([image['url']], {self.company.pk})[(self.company.pk, public_id)]
+        self.assertEqual((found.verified, found.credit), (True, EXPECTED_CREDIT))
+
+    def test_the_mobile_api_adds_the_credit_and_keeps_its_keys(self):
+        self.published(self.blue, CC_BY_SA)
+        res = self.public.get(f'/api/v1/storefront/{self.company.slug}/products/{self.new128blue.slug}/')
+        self.assertEqual(res.status_code, 200, res.content)
+        image = res.json()['images'][0]
+        self.assertEqual(sorted(image), ['alt_text', 'credit', 'height', 'is_primary', 'url', 'width'])
+        self.assertEqual(image['credit'], EXPECTED_CREDIT)
+
     def test_a_picture_without_required_attribution_has_a_null_credit(self):
         self.published(self.black, SUPPLIER)
         self.published(self.blue, {'source_kind': 'licensed_stock', 'license': 'CC0 1.0'})
@@ -265,8 +295,14 @@ class PublicCreditTest(FinishApiBase):
         body = self.detail()
         self.assertNotIn(image['url'], str(body))
         self.assertEqual(device_catalog.variant_picture(self.new128blue), ('', True, False))
-        # The panel says the same: not on the shop.
-        self.assertFalse(self.listing()[self.blue.pk]['images'][0]['public'])
+        # The panel says the same: not on the shop, and why.
+        row = self.listing()[self.blue.pk]['images'][0]
+        self.assertFalse(row['public'])
+        self.assertIn('autor', row['hidden_reason'])
+        # The licensing report counts it as not verified for the shop either.
+        from store import catalog_image_sources
+        report = catalog_image_sources.finish_coverage(self.company)
+        self.assertEqual(report['summary']['verified_photo'], 0)
 
     def test_a_credited_cover_says_its_credit_on_the_model_page(self):
         from store.models import ProductModel
@@ -315,12 +351,47 @@ class CreditsPageTest(FinishApiBase):
         Product.objects.filter(pk=self.new128blue.pk).update(is_published_online=False)
         self.assertEqual(self.credits(), [])
 
-    def test_an_unpublished_model_is_not_listed(self):
+    def test_a_variant_the_shop_sells_is_listed_even_if_its_model_is_not_published(self):
+        # Review of #553: `/api/products/` shows the new variants of an unpublished or inactive model with their
+        # finish picture, so their credit is listed too — without a link to a model page that does not exist.
         from store.models import ProductModel
 
+        image = self.published(self.blue, CC_BY_SA)
+        for change in ({'is_published_online': False}, {'is_active': False}):
+            with self.subTest(change):
+                ProductModel.objects.filter(pk=self.model.pk).update(**{'is_published_online': True,
+                                                                         'is_active': True, **change})
+                product = self.public.get(f'/api/products/?slug={self.new128blue.slug}').json()
+                rows = product['results'] if isinstance(product, dict) else product
+                self.assertEqual(rows[0]['images'][0]['credit'], EXPECTED_CREDIT)
+                self.assertEqual(self.credits(), [{
+                    'model_name': self.new128blue.name, 'model_slug': None, 'colour': 'Azul', 'url': image['url'],
+                    'credit': EXPECTED_CREDIT,
+                }])
+
+    def test_the_query_count_does_not_grow_with_the_catalogue(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
         self.published(self.blue, CC_BY_SA)
-        ProductModel.objects.filter(pk=self.model.pk).update(is_published_online=False)
-        self.assertEqual(self.credits(), [])
+        client = _client(host=self.host)
+        client.get(self.URL)                      # warms the configuration caches
+        with CaptureQueriesContext(connection) as small:
+            client.get(self.URL)
+        from store.tests import _prod
+
+        second = device_catalog.create_model(company=self.company, name='Teléfono Z')
+        for index, colour in enumerate((self.black, self.blue)):
+            product = _prod(self.company, f'Teléfono Z {index}', f'tz-{index}', price='900.00', inventory=0)
+            device_catalog.set_variant(product, model_id=second.pk, condition_line='new',
+                                       option_ids=[self.gb128.pk, colour.pk])
+            self.published(colour, CC_BY_SA, model=second)
+        with CaptureQueriesContext(connection) as large:
+            body = client.get(self.URL).json()
+        self.assertEqual(len(body['credits']), 3)
+        self.assertEqual(len(large), len(small))
+        with self.assertNumQueries(len(small)):
+            client.get(self.URL)
 
     def test_scoped_to_the_hosts_company(self):
         self.published(self.blue, CC_BY_SA)

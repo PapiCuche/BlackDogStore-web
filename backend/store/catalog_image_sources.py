@@ -284,20 +284,27 @@ def finish_coverage(company) -> dict:
     how many pictures it has and where they come from (the `StorefrontImage` of each one; a picture without one, or
     without provenance, is `unknown`). A finish is COVERED when at least one of its pictures is not a demo resource:
     a demo picture fills the slot on the shop, never the catalogue. It has a VERIFIED PHOTO (`verified_photo`) when
-    at least one of its pictures has its licence verified (a verified demo too): only those may reach the shop
-    (`finish_media.is_public`, owner 2026-11-23) — a covered finish nobody verified still shows «Imagen pendiente».
+    at least one of its pictures may reach the shop (`finish_media.is_public`, owner 2026-11-23): licence verified (a
+    verified demo too) and, R25, not a Creative Commons attribution file the shop cannot credit — a covered finish nobody verified still shows «Imagen pendiente».
     It does NOT say a published variant uses that colour (the shop shows a finish only through one). Every finish, no
     cap (the API's `licensing` keeps its own).
     """
+    from .image_credits import blocks_shop
     from .storefront_media import managed_public_id
 
     finishes = catalog_finishes(company)
     images = list(ModelFinishImage.objects.filter(company=company)
                   .values_list('model_id', 'color_option_id', 'image_url', 'is_primary'))
     ids = {managed_public_id(url) for _m, _o, url, _p in images} - {None}
-    stored = ({public_id: (kind, verified_at) for public_id, kind, verified_at in StorefrontImage.objects.filter(
-        company=company, public_id__in=ids).values_list('public_id', 'source_kind', 'license_verified_at')}
-        if ids else {})
+    # R25 IMAGE-CREDITS-01 (review of #553): `shown` is the shop's rule (`finish_media.is_public`): verified AND not
+    # a Creative Commons attribution file the shop cannot credit.
+    stored = ({public_id: (kind, verified_at, verified_at is not None and not blocks_shop(license_text, attribution,
+                                                                                        source_url))
+               for public_id, kind, verified_at, license_text, attribution, source_url in StorefrontImage.objects
+               .filter(company=company, public_id__in=ids)
+               .values_list('public_id', 'source_kind', 'license_verified_at', 'license', 'attribution', 'source_url')}
+              if ids else {})
+    shown: dict[tuple[int, int], int] = {}
     counts: dict[tuple[int, int], dict] = {
         key: {'photos': 0, 'has_primary': False, 'license_verified': 0, 'demo': 0, 'own': 0, 'supplier': 0,
               'licensed': 0, 'unknown': 0} for key in finishes}
@@ -305,7 +312,8 @@ def finish_coverage(company) -> dict:
         row = counts.get((model_id, option_id))
         if row is None:         # a picture of a colour the catalogue no longer has: not a finish of the catalogue
             continue
-        kind, verified_at = stored.get(managed_public_id(url), (StorefrontImage.SOURCE_UNKNOWN, None))
+        kind, verified_at, public = stored.get(managed_public_id(url), (StorefrontImage.SOURCE_UNKNOWN, None, False))
+        shown[(model_id, option_id)] = shown.get((model_id, option_id), 0) + public
         row['photos'] += 1
         row['has_primary'] = row['has_primary'] or primary
         row['license_verified'] += verified_at is not None
@@ -315,8 +323,8 @@ def finish_coverage(company) -> dict:
     rows = sorted(
         ({'model_id': model_id, 'model_name': names.get(model_id, ''), 'option_id': option_id,
           'option_label': finishes[(model_id, option_id)], **row, 'covered': row['photos'] > row['demo'],
-          # `stored` is this company's files only: a verified one is one the shop may show.
-          'verified_photo': row['license_verified'] > 0}
+          # `stored` is this company's files only; `shown` counts those the shop may show (`is_public`).
+          'verified_photo': shown.get((model_id, option_id), 0) > 0}
          for (model_id, option_id), row in counts.items()),
         key=lambda row: (row['model_name'].casefold(), row['option_label'].casefold(), row['model_id'],
                          row['option_id']),

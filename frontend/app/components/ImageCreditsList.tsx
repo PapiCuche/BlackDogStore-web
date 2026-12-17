@@ -26,11 +26,13 @@ export function ImageCreditsList({ credits }: { credits: PublicImageCredit[] | n
         ) : (
           <ul className="mt-8 divide-y divide-bd-border border-y border-bd-border">
             {credits.map((row) => (
-              <li key={`${row.model_slug}:${row.url}`} className="py-4">
+              <li key={`${row.model_slug ?? row.model_name}:${row.url}`} className="py-4">
                 <p className="text-sm font-semibold">
-                  <Link href={`/modelo/${encodeURIComponent(row.model_slug)}`} className="underline underline-offset-4 hover:no-underline">
-                    {row.model_name}
-                  </Link>
+                  {row.model_slug ? (
+                    <Link href={`/modelo/${encodeURIComponent(row.model_slug)}`} className="underline underline-offset-4 hover:no-underline">
+                      {row.model_name}
+                    </Link>
+                  ) : row.model_name}
                   {row.colour ? <span className="font-normal text-muted"> · {row.colour}</span> : null}
                 </p>
                 <ImageCreditCaption credit={row.credit} className="mt-1" />

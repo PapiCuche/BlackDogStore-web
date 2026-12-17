@@ -98,7 +98,9 @@ export function ProductImageLicence({
         </div>
       </dl>
       {hidden ? (
-        <p data-testid="product-image-not-public" className="font-semibold text-warning">{NOT_PUBLIC_NOTICE}</p>
+        <p data-testid="product-image-not-public" className="font-semibold text-warning">
+          {image.hidden_reason ? `No visible en la tienda: ${image.hidden_reason}` : NOT_PUBLIC_NOTICE}
+        </p>
       ) : null}
       {/* R25 IMAGE-CREDITS-01: said before the server refuses to verify it. */}
       {managed && !verified && !unknown && creditMissing(source) ? (

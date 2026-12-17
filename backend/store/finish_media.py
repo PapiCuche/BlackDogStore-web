@@ -194,6 +194,18 @@ def is_public(stored: StorefrontImage | None, company_id) -> bool:
             and not image_credits.blocks_shop(stored.license, stored.attribution, stored.source_url))
 
 
+def hidden_reason(stored: StorefrontImage | None) -> str:
+    """
+    R25 IMAGE-CREDITS-01 (review of #553): why a file whose licence IS verified is still not on the shop — a Creative
+    Commons attribution licence the shop cannot credit (`image_credits.blocks_shop`). '' otherwise. For the panel.
+    """
+    if stored is None or stored.license_verified_at is None or not image_credits.blocks_shop(
+            stored.license, stored.attribution, stored.source_url):
+        return ''
+    refused = image_credits.verification_refusal(stored.license, stored.attribution, stored.source_url)
+    return refused[2] if refused else 'La tienda no puede mostrar el crédito que exige esta licencia.'
+
+
 def source_payload(stored: StorefrontImage | None) -> dict:
     if stored is None:
         return {'kind': StorefrontImage.SOURCE_UNKNOWN, 'kind_label': 'Sin registrar', 'url': '', 'license': '',
@@ -236,6 +248,8 @@ def payload(image: ModelFinishImage, stored: StorefrontImage | None = None) -> d
         'source': source_payload(stored),
         # Owner, 2026-11-23: on the shop only once its licence is verified («No visible en la tienda…» otherwise).
         'public': is_public(stored, image.company_id),
+        # R25 (review of #553): why a verified picture is still not on the shop ('' when nothing to say).
+        'hidden_reason': hidden_reason(stored),
     }
 
 
