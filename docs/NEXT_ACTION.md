@@ -1,16 +1,19 @@
 # NEXT ACTION — 2026-12-11
 
-## R24 — LISTA PARA PRODUCCIÓN, ESPERA GO (2026-12-17)
-- SHA `de2de49d6cb1e5c860c081a116bd4ffe33612fff`: R23 + #536–#547. Sin migraciones (sigue 0217).
-- Seguridad: Next 16.3.8 → 16.4.6 (#543); Django 5.2.20, DRF 3.18.3, PyJWT 2.15.1 y Pillow 13.0.0 (#546; cambio de
-  alcance: inyección SQL crítica de Django y avisos altos/críticos de DRF, PyJWT y Pillow, ya presentes en R23).
-- Pruebas: servidor 14373 OK (10 omitidas) con las dependencias nuevas; frontend tsc 0, lint 0 errores, jest 5729/5729,
-  build OK; CI de `de2de49d` en verde (Backend PostgreSQL + 5 E2E).
-- Kit `~/Library/Caches/blackdog-preflight/release-r24/` = prod-02 `backups/release-r24` (MANIFEST `476911d2f742`);
-  arnés 229/0; imágenes `rc-de2de49` (be `34ae4bc347d0`, fe `74d8c9d81394`); ensayo `fails=0` 397 s; preflights OK.
-- Despliegue con «GO despliegue R24 prod-02»: ver `RUNBOOK-r24-prod02.md` §Pasos 6 (lanzador desacoplado, ventanas
-  :54–:58 / :09–:13), después R24POST.
-- Imágenes de acabado: auditoría en `docs/finish-images-audit-2026-12-17.md`; ninguna licencia verificada.
+## R24 — EN PRODUCCIÓN desde el 2026-12-17 08:10 (esquema 0217)
+- GO del propietario «GO despliegue R24 prod-02». SHA `de2de49d6cb1e5c860c081a116bd4ffe33612fff` (R23 + #536–#547).
+- Lanzador 08:04, intento 1 a las 08:09, cambio 08:10:45, sano 08:11:03, `D_DONE fails=0` 08:13:31;
+  `R24POST_DONE fails=0` 08:15:25. Imágenes be `34ae4bc347d0` / fe `74d8c9d81394`. Copia previa
+  `db-20261217-081021.sql.gz` (+ `evidence-20261217-081021.tar.gz`).
+- Invariantes: esquema 0217 sin plan; F001 62 / B001 194 sin comprobantes nuevos; SUNAT producción sin cambios;
+  crontab `b054928e7ea7`; Caddy conservado; política de fotos de seminuevos apagada; Kardex sin diferencias; 37 rutas con
+  el código esperado; 0 trazas de error.
+- Vuelta atrás de código a R23 `release-4deacd4`: «GO vuelta atrás R24 a 4deacd4 prod-02» (RUNBOOK-r24-prod02.md).
+- Pendiente del propietario: verificar en el panel las licencias de las imágenes publicables (CC0 ids 60, 113, 183;
+  Unsplash ids 5, 44, 47, 161, 185); créditos en la tienda para las 43 CC BY/BY-SA; decisiones D-MED-9, permiso
+  `inventory.units.evidence_hold`, `expire_trade_in_quotes` y purga de fotos (cada una con su GO).
+- Deuda: imagen de ejecución del frontend con `node_modules` completo (paquetes de desarrollo con avisos); lista de
+  formatos permitidos en `Image.open`.
 
 ## R23 — EN PRODUCCIÓN desde el 2026-12-17 00:56 (esquema 0217)
 - GO del propietario «GO despliegue 4deacd4 prod-02». Lanzador 00:31, intento 1 a las 00:54, cambio 00:55:46,

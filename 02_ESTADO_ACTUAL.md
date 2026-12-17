@@ -3,13 +3,12 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
-## 2026-12-11 — Inspección en la carga masiva y recepción más liviana (fusionado en `master`, sin desplegar)
+## 2026-12-11 — Inspección en la carga masiva y recepción más liviana (en producción con R24)
 
-- **Producción:** R23 `4deacd48` desde el 2026-12-17 00:56 (esquema 0217).
-- **R24 `de2de49d` LISTA, sin desplegar** (#536–#547; sin migraciones). Espera «GO despliegue R24 prod-02». Kit
-  `release-r24` (MANIFEST `476911d2f742`), imágenes `rc-de2de49` be `34ae4bc347d0` / fe `74d8c9d81394`, ensayo
-  `R24_REHEARSAL_DONE fails=0` (397 s), preflights de despliegue, vuelta atrás y esquema `OK`. Vuelta atrás de código a
-  R23 `release-4deacd4` con «GO vuelta atrás R24 a 4deacd4 prod-02»; no hay vuelta atrás de esquema.
+- **Producción:** R24 `de2de49d` desde el 2026-12-17 08:10 (esquema 0217 sin cambios; R23 + #536–#547). GO del
+  propietario «GO despliegue R24 prod-02»: `D_DONE fails=0` 08:13 y `R24POST_DONE fails=0` 08:15. Imágenes be
+  `34ae4bc347d0` / fe `74d8c9d81394`; copia previa `db-20261217-081021.sql.gz`. Vuelta atrás de código a R23
+  `release-4deacd4` con «GO vuelta atrás R24 a 4deacd4 prod-02»; no hay vuelta atrás de esquema.
 - **#538 USED-INSPECTION-BULK-01** (merge `499ae792`, sin migración):
   - Cinco columnas nuevas al final de la plantilla de equipos y de la de stock de seminuevos, con nota y lista de
     valores: «Estado de la pantalla», «Estado de Face ID / Touch ID», «Estado de las cámaras», «Historial de
