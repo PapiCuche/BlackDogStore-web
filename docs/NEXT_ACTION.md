@@ -1,6 +1,16 @@
 # NEXT ACTION — 2026-12-11
 
-## R23 — candidata lista (nada desplegado; producción sigue en R21 `28921a70`, esquema 0213)
+## R23 — EN PRODUCCIÓN desde el 2026-12-17 00:56 (esquema 0217)
+- GO del propietario «GO despliegue 4deacd4 prod-02». Lanzador 00:31, intento 1 a las 00:54, cambio 00:55:46,
+  `D_DONE fails=0` 00:58; migración 0214–0217 en 34,6 s; copia `db-20261217-005453.sql.gz`; crontab `b054928e7ea7` sin
+  cambios; numeración F001 62 y B001 194 intacta; política de fotos APAGADA; `R23POST_DONE fails=0` a las 01:03.
+- Vuelta atrás de código: «GO vuelta atrás R23 a 28921a7 prod-02». La de esquema nunca es automática.
+- Después del despliegue, cada uno con su GO: simulación y alta de la limpieza de fotos, alta de la purga de parte de
+  pago, permisos de parte de pago e `inventory.units.evidence_hold`, programar `expire_trade_in_quotes`.
+- Siguiente release (R24, kit y GO propios): #536–#541, #543 Next 16.4.6 (cierra avisos críticos de Next 16.3.8) y
+  #544 MEDIA-P2-01.
+
+## R23 — candidata (histórico)
 - **R23 `4deacd48`** (#528–#535, 0214–0217): kit `release-r23` fijado, compilado y ensayado en copia aislada
   (`R23_REHEARSAL_DONE fails=0`), preflights de despliegue, vuelta atrás y esquema `OK`. Espera «GO despliegue 4deacd4
   prod-02». Excluye R22: si se despliega R22 primero, el kit de R23 se vuelve a fijar.

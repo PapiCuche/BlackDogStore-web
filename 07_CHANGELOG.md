@@ -3,6 +3,17 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-17 — R23 en producción; Next 16.4.6 y MEDIA-P2-01 fusionados (#543, #544; sin desplegar)
+
+- R23 `4deacd48` (#528–#535, 0214–0217) desplegada en prod-02 con el GO del propietario: `D_DONE fails=0`,
+  `R23POST_DONE fails=0`, sin cambios en crontab, Caddy ni numeración fiscal.
+- #543 SEC-NEXT-01: Next 16.3.8 → 16.4.6 (nueve avisos, dos críticos de ejecución remota). Los route handlers ya no
+  reenvían `Content-Length`; dos pruebas E2E locales miden el cuerpo del PDF.
+- #544 MEDIA-P2-01: la búsqueda de archivo compartido sólo corre cuando la política actuaría; un cambio de la política
+  de fotos queda registrado con su valor anterior y el nuevo, en la misma transacción que el guardado.
+- Imágenes de acabado: 205 importadas en producción con `import_finish_images` (orden del propietario), con licencia
+  sin verificar: no se muestran en la tienda hasta que una persona verifica cada licencia en el panel.
+
 ## 2026-12-11 — Inspección en la carga masiva y recepción más liviana (#538, #539; sin desplegar)
 
 - #538 USED-INSPECTION-BULK-01 (sin migración): «Estado de la pantalla», «Estado de Face ID / Touch ID», «Estado de
