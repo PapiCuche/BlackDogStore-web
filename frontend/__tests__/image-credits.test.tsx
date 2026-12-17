@@ -244,6 +244,8 @@ describe('panel: qué textos son CC de atribución (sólo para avisar; decide el
     'Attribution-NonCommercial 4.0 International', 'CC BY\u2010SA 4.0', 'Creative Commons',
     // Re-review of #553: a CC BY mention next to a public-domain one still is.
     'CC BY-SA 4.0, based on a public domain work', 'Public domain / CC BY-SA 4.0', 'CC BY 4.0 (antes CC0)',
+    // Delta review of #553: a bare «BY-SA x.y» anywhere.
+    'Licencia BY-SA 4.0', 'Wikimedia Commons BY-SA 4.0', 'Licensed under BY-SA 4.0', 'dual: GFDL and BY-SA 3.0',
   ])('%s sí', (text) => expect(looksLikeCcAttribution(text)).toBe(true));
   it.each([
     'CC0 1.0', 'Unsplash License', 'Autorización por correo, cc gerencia', 'Autorización escrita del distribuidor',

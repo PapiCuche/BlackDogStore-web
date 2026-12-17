@@ -44,13 +44,13 @@ _TRAILING_URL = re.compile(r'^(.*?)\s*(?:\((\S+)\)|(\S+://\S*))\s*$', re.S)
 _MODIFIER = (r'(?:share ?alike|non ?commercial|no ?derivs?|no ?derivatives|compartir ?igual|no ?comercial|'
              r'sin ?obra ?derivada|sa|nc|nd)')
 #: The Creative Commons ATTRIBUTION family, read FAIL-SAFE on `_words` (reviews of #553). A STRONG signal names
-#: attribution explicitly: «CC BY…», a creativecommons.org/licenses/by… address, a bare «BY(-SA|-NC|-ND) <x.y>» at the
-#: start or after a separator or «CC», or a long name («Attribution», «Atribución», «Reconocimiento») IMMEDIATELY
+#: attribution explicitly: «CC BY…», a creativecommons.org/licenses/by… address, a bare «BY(-SA|-NC|-ND) <x.y>» anywhere
+#: (the x.y version is what tells it from «by 2/2026»), or a long name («Attribution», «Atribución», «Reconocimiento») IMMEDIATELY
 #: followed by a version or a ShareAlike / NonCommercial / NoDerivatives word. Free text in between («reconocimiento
 #: de marca … 2.0», «atribución: no exigida 2.0») and «by» before a date or a count («by 2/2026», «by 3 años») are not.
 _STRONG = re.compile(
     r'\bcc ?(?:by|attribution|atribucion|reconocimiento)\b|creativecommons\.org licenses by\b|'
-    rf'(?:^|[,;:(] ?|\bcc )by(?: (?:sa|nc|nd))* v?\d\.\d\b|'
+    rf'\bby(?: (?:sa|nc|nd))* v?\d\.\d\b|'
     rf'\b(?:attribution|atribucion|reconocimiento) (?:{_MODIFIER}\b|v?\d\.\d\b)')
 #: A WEAK signal only says «Creative Commons»; the CC0 / public-domain veto applies to it alone, never to a strong one
 #: («Public domain / CC BY-SA 4.0» is still the attribution family).

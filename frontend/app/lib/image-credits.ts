@@ -58,7 +58,7 @@ const CC_MODIFIER = "(?:share ?alike|non ?commercial|no ?derivs?|no ?derivatives
 /** An explicit attribution mention (mirrors `_STRONG` in `backend/store/image_credits.py`). */
 const CC_STRONG = new RegExp(
   "\\bcc ?(?:by|attribution|atribucion|reconocimiento)\\b|creativecommons\\.org licenses by\\b|"
-  + "(?:^|[,;:(] ?|\\bcc )by(?: (?:sa|nc|nd))* v?\\d\\.\\d\\b|"
+  + "\\bby(?: (?:sa|nc|nd))* v?\\d\\.\\d\\b|"
   + `\\b(?:attribution|atribucion|reconocimiento) (?:${CC_MODIFIER}\\b|v?\\d\\.\\d\\b)`,
 );
 /** Only «Creative Commons»: the CC0 / public-domain veto applies to this alone (mirrors `_WEAK`). */

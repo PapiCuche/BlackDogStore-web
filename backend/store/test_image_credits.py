@@ -39,6 +39,8 @@ EXPECTED_CREDIT = {
 
 #: Re-review of #553: an explicit CC BY mention next to a public-domain or CC0 one is still the attribution family.
 MIXED = ('CC BY-SA 4.0, based on a public domain work', 'Public domain / CC BY-SA 4.0', 'CC BY 4.0 (antes CC0)')
+#: Delta review of #553: a bare «BY-SA x.y» anywhere in the text is the family too.
+BARE_BY = ('Licencia BY-SA 4.0', 'Wikimedia Commons BY-SA 4.0', 'Licensed under BY-SA 4.0', 'dual: GFDL and BY-SA 3.0')
 #: Re-review of #553: texts that merely contain «by», «reconocimiento» or «atribución» and a number are not.
 NOT_CC = ('Autorizado por el proveedor; reconocimiento de marca Apple 2.0',
           'Licencia del proveedor (atribución: no exigida) 2.0', 'Autorización by 2/2026',
@@ -54,6 +56,13 @@ class LicenceAllowlistTest(SimpleTestCase):
                 self.assertEqual(image_credits.verification_refusal(text, '', '')[:2],
                                  ('license', 'license_unrecognised'))
                 self.assertTrue(image_credits.blocks_shop(text, 'Autor: X', 'https://example.org/f'))
+
+    def test_a_bare_by_with_a_version_anywhere_is_the_family(self):
+        for text in BARE_BY:
+            with self.subTest(text):
+                self.assertTrue(image_credits.is_creative_commons_attribution(text))
+                self.assertIsNotNone(image_credits.verification_refusal(text, '', ''))
+                self.assertTrue(image_credits.blocks_shop(text, '', ''))
 
     def test_by_or_long_names_away_from_a_version_are_not_the_family(self):
         for text in NOT_CC:
@@ -234,6 +243,14 @@ class VerificationGuardTest(FinishApiBase):
                 body = public.get(f'/api/catalog/models/{self.model.slug}/').json()
                 self.assertNotIn(image['url'], str(body))
                 self.assertFalse(self.listing()[self.blue.pk]['images'][-1]['public'])
+
+    def test_a_bare_by_with_a_version_cannot_be_verified_without_its_author(self):
+        for text in BARE_BY:
+            with self.subTest(text):
+                image = self.uploaded(self.blue, {**CC_BY_SA, 'license': text, 'attribution': ''})
+                res = self.patch(image, {'license_verified': True})
+                self.assertEqual(res.status_code, 400, res.content)
+                self.assertIsNone(self.stored(image).license_verified_at)
 
     def test_non_cc_texts_with_by_or_a_number_verify_as_before(self):
         for text in NOT_CC:
