@@ -9,9 +9,10 @@
 # reaches this project — no cache middleware and no GIS — but the pin is to the
 # highest patch because staying one release behind on an LTS line to dodge a CVE
 # that "does not apply today" is how it applies tomorrow.
-# 5.2.20 (R24, SEC-BACKEND-01) — 5.2.19/5.2.20 fixed nine advisories, among them
-# CVE-2026-132092 (critical: SQL injection in `range`/`in` lookups with percent
-# signs), the admin changelist enumerations and the dot-segment cache poisoning.
+# 5.2.20 (R24, SEC-BACKEND-01) — 5.2.19 and 5.2.20 fixed twelve advisories (5 + 7)
+# that pip-audit reported against 5.2.17, among them CVE-2026-132092 (SQL injection
+# in `range`/`in` lookups with percent signs; high for Django, critical in GHSA), the
+# admin changelist enumerations and the dot-segment cache poisoning.
 Django==5.2.20
 # 3.18.3 (R24) — 3.18.2 fixed CVE-2026-114136/-114137/-114138 (JSONParser codec
 # named by the request, Accept-header CPU burn, TokenProxy.delete).
@@ -22,7 +23,8 @@ djangorestframework-simplejwt==5.5.1
 # Verifica el ID token de «Continuar con Google» (store/google_identity.py).
 # Ya llegaba como dependencia de simplejwt; se declara porque ahora se importa.
 # 2.15.1 (R24) — 2.14/2.15 fixed the key-confusion and empty-HMAC-key advisories
-# (PYSEC-2026-4140…4152, -4183, GHSA-pxh4-856f-4h89). Tokens here are HS256.
+# (PYSEC-2026-4140…4152, -4183, GHSA-pxh4-856f-4h89). simplejwt's own tokens are
+# HS256; the Google ID tokens checked in store/google_identity.py are RS256.
 PyJWT==2.15.1
 
 # Environment variable management
@@ -40,11 +42,12 @@ psycopg2-binary==2.9.13
 django-cors-headers==4.9.0
 
 # Image processing. It IS reachable: uploads are decoded with Image.open in
-# store/storefront_media.py (catalogue, finish and unit photos) and the fiscal
-# PDF/QR rendering uses it. 13.0.0 (R24, SEC-BACKEND-01) fixes the 2026 decoder
-# advisories of 12.3.0 (MSP/BMP RLE and Spider decompression bombs, PDF recursion,
-# TIFF over-reads, the bundled libopenjp2 overflow). The critical FPX one needs
-# olefile, which is not installed.
+# store/storefront_media.py (catalogue, finish and unit photos),
+# store/evidence_images.py (evidence, HEIC, trade-in) and store/fiscal_logo.py, and
+# the fiscal PDF/QR rendering uses it. 13.0.0 (R24, SEC-BACKEND-01) fixes the 2026
+# decoder advisories of 12.3.0, among them JPEG decoder overflows reachable through
+# uploads (CVE-2026-96639), MSP/BMP RLE and Spider decompression bombs, PDF
+# recursion, TIFF over-reads and the bundled libopenjp2 overflow.
 Pillow==13.0.0
 
 # M12D — decodificación HEIC/HEIF.
