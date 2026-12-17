@@ -242,9 +242,13 @@ describe('panel: qué textos son CC de atribución (sólo para avisar; decide el
   it.each([
     'CC BY-SA 4.0', 'BY-SA 4.0', 'Attribution 4.0 International', 'Atribución-CompartirIgual 4.0',
     'Attribution-NonCommercial 4.0 International', 'CC BY\u2010SA 4.0', 'Creative Commons',
+    // Re-review of #553: a CC BY mention next to a public-domain one still is.
+    'CC BY-SA 4.0, based on a public domain work', 'Public domain / CC BY-SA 4.0', 'CC BY 4.0 (antes CC0)',
   ])('%s sí', (text) => expect(looksLikeCcAttribution(text)).toBe(true));
   it.each([
     'CC0 1.0', 'Unsplash License', 'Autorización por correo, cc gerencia', 'Autorización escrita del distribuidor',
+    'Autorizado por el proveedor; reconocimiento de marca Apple 2.0', 'Licencia del proveedor (atribución: no exigida) 2.0',
+    'Autorización by 2/2026', 'Distribuidor autorizado by 3 años',
   ])('%s no', (text) => expect(looksLikeCcAttribution(text)).toBe(false));
 
   it('una foto verificada que la tienda no muestra dice por qué', () => {

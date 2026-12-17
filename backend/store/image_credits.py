@@ -41,15 +41,20 @@ _NAME = re.compile(
 _DEED_PATH = re.compile(r'^/licenses/(by|by-sa)/(\d\.\d)/(?:(?:deed|legalcode)(?:\.[a-z]{2}(?:[-_][a-z]{2,4})?)?)?$')
 _TRAILING_URL = re.compile(r'^(.*?)\s*(?:\((\S+)\)|(\S+://\S*))\s*$', re.S)
 
-#: The Creative Commons ATTRIBUTION family, read FAIL-SAFE (review of #553) on `_words`: «CC BY…», «Creative
-#: Commons», a creativecommons.org address, a bare «BY(-SA|-NC|-ND) <version>», and the long names («Attribution»,
-#: «Atribución», «Reconocimiento») with a version or a ShareAlike / NonCommercial / NoDerivatives wording. «cc» alone
-#: (a copy line: «cc gerencia») is not.
-_FAMILY = re.compile(
-    r'\bcc ?(?:by|attribution|atribucion|reconocimiento)\b|\bcreative ?commons\b|creativecommons\.org|'
-    r'\bby(?: (?:sa|nc|nd))* v?\d(?:\.\d)?\b|'
-    r'\b(?:attribution|atribucion|reconocimiento)\b.*?(?:\b\d\.\d\b|share ?alike|non ?commercial|no ?derivs?\b|'
-    r'no ?derivatives|compartir ?igual|no ?comercial|sin ?obra ?derivada)')
+_MODIFIER = (r'(?:share ?alike|non ?commercial|no ?derivs?|no ?derivatives|compartir ?igual|no ?comercial|'
+             r'sin ?obra ?derivada|sa|nc|nd)')
+#: The Creative Commons ATTRIBUTION family, read FAIL-SAFE on `_words` (reviews of #553). A STRONG signal names
+#: attribution explicitly: «CC BY…», a creativecommons.org/licenses/by… address, a bare «BY(-SA|-NC|-ND) <x.y>» at the
+#: start or after a separator or «CC», or a long name («Attribution», «Atribución», «Reconocimiento») IMMEDIATELY
+#: followed by a version or a ShareAlike / NonCommercial / NoDerivatives word. Free text in between («reconocimiento
+#: de marca … 2.0», «atribución: no exigida 2.0») and «by» before a date or a count («by 2/2026», «by 3 años») are not.
+_STRONG = re.compile(
+    r'\bcc ?(?:by|attribution|atribucion|reconocimiento)\b|creativecommons\.org licenses by\b|'
+    rf'(?:^|[,;:(] ?|\bcc )by(?: (?:sa|nc|nd))* v?\d\.\d\b|'
+    rf'\b(?:attribution|atribucion|reconocimiento) (?:{_MODIFIER}\b|v?\d\.\d\b)')
+#: A WEAK signal only says «Creative Commons»; the CC0 / public-domain veto applies to it alone, never to a strong one
+#: («Public domain / CC BY-SA 4.0» is still the attribution family).
+_WEAK = re.compile(r'\bcreative ?commons\b|creativecommons\.org')
 _NO_ATTRIBUTION = re.compile(r'\bcc0\b|\bcc ?zero\b|creative ?commons ?zero|publicdomain|public ?domain|'
                              r'dominio ?publico')
 _RESTRICTED = re.compile(r'\bnc\b|\bnd\b|non ?commercial|no ?comercial|no ?deriv|sin ?deriv|sin ?obra ?derivada|'
@@ -107,7 +112,9 @@ def is_creative_commons_attribution(license_text) -> bool:
     if recognise(license_text) is not None:
         return True
     text = _words(license_text)
-    return bool(text) and bool(_FAMILY.search(text)) and not _NO_ATTRIBUTION.search(text)
+    if not text:
+        return False
+    return bool(_STRONG.search(text)) or (bool(_WEAK.search(text)) and not _NO_ATTRIBUTION.search(text))
 
 
 def is_restricted(license_text) -> bool:

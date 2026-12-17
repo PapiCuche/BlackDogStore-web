@@ -37,7 +37,31 @@ EXPECTED_CREDIT = {
 }
 
 
+#: Re-review of #553: an explicit CC BY mention next to a public-domain or CC0 one is still the attribution family.
+MIXED = ('CC BY-SA 4.0, based on a public domain work', 'Public domain / CC BY-SA 4.0', 'CC BY 4.0 (antes CC0)')
+#: Re-review of #553: texts that merely contain «by», «reconocimiento» or «atribución» and a number are not.
+NOT_CC = ('Autorizado por el proveedor; reconocimiento de marca Apple 2.0',
+          'Licencia del proveedor (atribución: no exigida) 2.0', 'Autorización by 2/2026',
+          'Distribuidor autorizado by 3 años')
+
+
 class LicenceAllowlistTest(SimpleTestCase):
+    def test_a_cc_by_mention_beside_public_domain_is_still_the_family_and_is_refused(self):
+        for text in MIXED:
+            with self.subTest(text):
+                self.assertTrue(image_credits.is_creative_commons_attribution(text))
+                self.assertIsNone(image_credits.recognise(text))
+                self.assertEqual(image_credits.verification_refusal(text, '', '')[:2],
+                                 ('license', 'license_unrecognised'))
+                self.assertTrue(image_credits.blocks_shop(text, 'Autor: X', 'https://example.org/f'))
+
+    def test_by_or_long_names_away_from_a_version_are_not_the_family(self):
+        for text in NOT_CC:
+            with self.subTest(text):
+                self.assertFalse(image_credits.is_creative_commons_attribution(text))
+                self.assertIsNone(image_credits.verification_refusal(text, '', ''))
+                self.assertFalse(image_credits.blocks_shop(text, '', ''))
+
     def test_recognised_forms(self):
         cases = {
             f'CC BY-SA 4.0 ({BY_SA_4})': ('CC BY-SA 4.0', BY_SA_4, True),
@@ -190,6 +214,32 @@ class VerificationGuardTest(FinishApiBase):
                 self.assertEqual(res.status_code, 400, res.content)
                 self.assertEqual((res.json()['field'], res.json()['code']), ('license', code))
                 self.assertIsNone(self.stored(image).license_verified_at)
+
+    def test_a_cc_by_mention_beside_public_domain_cannot_be_verified(self):
+        for text in MIXED:
+            with self.subTest(text):
+                image = self.uploaded(self.blue, {**CC_BY_SA, 'license': text, 'attribution': '', 'source_url': ''})
+                res = self.patch(image, {'license_verified': True})
+                self.assertEqual(res.status_code, 400, res.content)
+                self.assertEqual(res.json()['field'], 'license')
+                self.assertIsNone(self.stored(image).license_verified_at)
+
+    def test_a_cc_by_mention_beside_public_domain_verified_earlier_is_not_shown(self):
+        public = _client(host=self.host)
+        for text in MIXED:
+            with self.subTest(text):
+                image = self.uploaded(self.blue, {**CC_BY_SA, 'license': text, 'attribution': ''})
+                StorefrontImage.objects.filter(public_id=image['url'].rsplit('/', 1)[-1]).update(
+                    license_verified_at=timezone.now())
+                body = public.get(f'/api/catalog/models/{self.model.slug}/').json()
+                self.assertNotIn(image['url'], str(body))
+                self.assertFalse(self.listing()[self.blue.pk]['images'][-1]['public'])
+
+    def test_non_cc_texts_with_by_or_a_number_verify_as_before(self):
+        for text in NOT_CC:
+            with self.subTest(text):
+                image = self.uploaded(self.blue, {'source_kind': 'supplier_authorized', 'license': text})
+                self.assertEqual(self.patch(image, {'license_verified': True}).status_code, 200)
 
     def test_licences_without_attribution_verify_as_before(self):
         for provenance in (OWN, SUPPLIER, {'source_kind': 'licensed_stock', 'license': 'CC0 1.0'},

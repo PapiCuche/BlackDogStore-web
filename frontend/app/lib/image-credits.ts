@@ -54,19 +54,28 @@ export function sourceHref(credit: ImageCredit): string | null {
   }
 }
 
+const CC_MODIFIER = "(?:share ?alike|non ?commercial|no ?derivs?|no ?derivatives|compartir ?igual|no ?comercial|sin ?obra ?derivada|sa|nc|nd)";
+/** An explicit attribution mention (mirrors `_STRONG` in `backend/store/image_credits.py`). */
+const CC_STRONG = new RegExp(
+  "\\bcc ?(?:by|attribution|atribucion|reconocimiento)\\b|creativecommons\\.org licenses by\\b|"
+  + "(?:^|[,;:(] ?|\\bcc )by(?: (?:sa|nc|nd))* v?\\d\\.\\d\\b|"
+  + `\\b(?:attribution|atribucion|reconocimiento) (?:${CC_MODIFIER}\\b|v?\\d\\.\\d\\b)`,
+);
+/** Only «Creative Commons»: the CC0 / public-domain veto applies to this alone (mirrors `_WEAK`). */
+const CC_WEAK = /\bcreative ?commons\b|creativecommons\.org/;
+const CC_NO_ATTRIBUTION = /\bcc0\b|\bcc ?zero\b|creative ?commons ?zero|publicdomain|public ?domain|dominio ?publico/;
+
 /**
  * For the panel's hint only (the server decides, `image_credits.is_creative_commons_attribution`): whether a licence
- * text speaks of a Creative Commons licence that requires attribution — CC BY* in any form, the long names
- * («Attribution», «Atribución», «Reconocimiento») with a version or a ShareAlike/NonCommercial/NoDerivatives wording, a
- * bare «BY-SA 4.0» — and not CC0 or a public-domain mark. «cc» alone (a copy line) is not.
+ * text speaks of a Creative Commons licence that requires attribution. An explicit attribution mention always counts
+ * («Public domain / CC BY-SA 4.0» too); a bare «Creative Commons» counts unless it is CC0 or a public-domain mark.
+ * «cc» alone (a copy line), «by 2/2026» or «reconocimiento de marca … 2.0» do not.
  */
 export function looksLikeCcAttribution(license: string): boolean {
   const text = license.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[\u2010-\u2015\u2212]/g, "-")
     .toLowerCase().replace(/[\s_/-]+/g, " ").trim();
-  if (/\bcc0\b|\bcc ?zero\b|creative ?commons ?zero|publicdomain|public ?domain|dominio ?publico/.test(text)) return false;
-  return /\bcc ?(?:by|attribution|atribucion|reconocimiento)\b|\bcreative ?commons\b|creativecommons\.org/.test(text)
-    || /\bby(?: (?:sa|nc|nd))* v?\d(?:\.\d)?\b/.test(text)
-    || /\b(?:attribution|atribucion|reconocimiento)\b.*?(?:\b\d\.\d\b|share ?alike|non ?commercial|no ?deriv|compartir ?igual|no ?comercial|sin ?obra ?derivada)/.test(text);
+  if (!text) return false;
+  return CC_STRONG.test(text) || (CC_WEAK.test(text) && !CC_NO_ATTRIBUTION.test(text));
 }
 
 /** What the panel says next to «verify» when a CC BY / CC BY-SA picture still lacks its credit (the server refuses). */
