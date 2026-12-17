@@ -159,7 +159,6 @@ test("una venta de mostrador muestra su desglose y produce un ticket de 80 mm", 
   expect(res.status()).toBe(200);
   expect(res.headers()["content-type"]).toContain("application/pdf");
   expect(await res.finished(), "la descarga del PDF no terminó bien").toBeNull();
-  expect(Number(res.headers()["content-length"])).toBeGreaterThan(800);
   // EL CONTENIDO SE PIDE OTRA VEZ, con la misma sesión. La página lee esta
   // respuesta como un blob para imprimirla, y desde Playwright 1.63 el cuerpo
   // de una respuesta así llega vacío al arnés aunque el navegador la recibió
@@ -168,6 +167,8 @@ test("una venta de mostrador muestra su desglose y produce un ticket de 80 mm", 
   // cuenta entre las llamadas que se vigilan más abajo.
   const bytes = await (await page.request.get(res.url())).body();
   expect(bytes.subarray(0, 4).toString(), "lo devuelto no es un PDF").toBe("%PDF");
+  // Desde Next 16.4.5 un route handler ya no reenvía `Content-Length`: el tamaño se mide en lo recibido.
+  expect(bytes.length, "el PDF del ticket es demasiado pequeño").toBeGreaterThan(800);
   expect(bytes.length).toBeGreaterThan(800);
 
   // La nota seleccionada ya existe: imprimir no debe crear otro documento.

@@ -127,9 +127,8 @@ async function expectPdfFor(page: Page, action: () => Promise<void>, kind: strin
   ]);
   expect(response.status(), kind).toBe(200);
   expect(response.headers()["content-type"], kind).toContain("application/pdf");
-  // `response.body()` llega vacío tras la redirección 308 del proxy: el tamaño se mide en la cabecera y, ya en la
-  // página, en el propio blob que alimenta el visor.
-  expect(Number(response.headers()["content-length"]), `tamaño del PDF ${kind}`).toBeGreaterThan(1024);
+  // `response.body()` llega vacío tras la redirección 308 del proxy, y desde Next 16.4.5 un route handler ya no
+  // reenvía `Content-Length`: el tamaño se mide en el propio blob que alimenta el visor.
   const href = await page.getByRole("link", { name: "Abrir PDF" }).getAttribute("href", { timeout: 30_000 });
   const blob = await page.evaluate(async (url) => {
     const blob = await (await fetch(url as string)).blob();
