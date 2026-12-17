@@ -14,7 +14,6 @@ its reasons instead.
 """
 from __future__ import annotations
 
-import io
 import logging
 from dataclasses import dataclass, field
 
@@ -155,7 +154,10 @@ class Logo:
         try:
             from PIL import Image
 
-            picture = Image.open(io.BytesIO(raw))
+            from ..image_formats import LOGO_DECODERS, open_image
+
+            # The frozen copy `fiscal_logo` writes, always a PNG (R25 IMG-FORMAT-STRICT-01).
+            picture = open_image(raw, LOGO_DECODERS)
             picture.load()
             picture = picture.convert('RGBA')
             paper = Image.new('RGB', picture.size, (255, 255, 255))

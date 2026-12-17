@@ -37,6 +37,8 @@ from django.conf import settings
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 
+from . import image_formats
+
 logger = logging.getLogger(__name__)
 
 # HEIC/HEIF: un iPhone con "Alta eficiencia" —el ajuste de fábrica— entrega
@@ -171,10 +173,14 @@ def _open(raw: bytes) -> tuple[Image.Image, tuple[int, int]]:
     seguros entre hilos (gunicorn). El aviso de Pillow no hace falta: el límite
     propio nunca supera el suyo.
     """
+    # Only the decoders of the accepted formats parse the file (R25 IMG-FORMAT-STRICT-01); the allowlist below
+    # checks what they report.
     try:
-        image = Image.open(io.BytesIO(raw))
+        image = image_formats.open_image(raw, image_formats.UPLOAD_DECODERS)
     except Image.DecompressionBombError:
         raise EvidenceImageError(_BOMB) from None
+    except image_formats.RefusedFormat as refused:
+        raise _format_error(refused.format) from None
     except UnidentifiedImageError:
         raise EvidenceImageError(
             'Ese archivo no es una imagen que podamos leer.'
@@ -184,11 +190,7 @@ def _open(raw: bytes) -> tuple[Image.Image, tuple[int, int]]:
 
     fmt = (image.format or '').upper()
     if fmt not in ACCEPTED_INPUT_FORMATS:
-        if fmt in ('HEIF', 'HEIC') and not HEIF_SUPPORTED:
-            raise EvidenceImageError(
-                'No se pueden procesar fotos HEIC en este servidor.'
-            )
-        raise EvidenceImageError(f'Formato no admitido para evidencias: {fmt or "?"}.')
+        raise _format_error(fmt)
 
     width, height = image.size
     if width < 1 or height < 1:
@@ -206,6 +208,13 @@ def _open(raw: bytes) -> tuple[Image.Image, tuple[int, int]]:
             'La imagen está incompleta o dañada.'
         ) from None
     return image, (width, height)
+
+
+def _format_error(fmt: str) -> EvidenceImageError:
+    """Un formato que no se admite, lo haya nombrado el decodificador o, sin ejecutarlo, su firma."""
+    if fmt in ('HEIF', 'HEIC') and not HEIF_SUPPORTED:
+        return EvidenceImageError('No se pueden procesar fotos HEIC en este servidor.')
+    return EvidenceImageError(f'Formato no admitido para evidencias: {fmt or "?"}.')
 
 
 def _draft(image: Image.Image) -> None:
@@ -383,7 +392,7 @@ def process(raw: bytes) -> ProcessedEvidenceImage:
     # abrir, es mejor descubrirlo aquí que cuando alguien intente mirar la
     # evidencia de una reparación que ya se entregó.
     try:
-        check = Image.open(io.BytesIO(data))
+        check = image_formats.open_image(data, image_formats.EVIDENCE_STORED_DECODERS)
         check.load()
     except Exception:  # pragma: no cover - fallo del encoder
         raise EvidenceImageError('No se pudo generar la imagen procesada.') from None

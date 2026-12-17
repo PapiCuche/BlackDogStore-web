@@ -43,7 +43,11 @@ def _normalised(raw: bytes) -> bytes:
     """PNG en RGB sobre blanco, sin metadatos y de tamaño acotado."""
     from PIL import Image
 
-    image = Image.open(io.BytesIO(raw))
+    from . import image_formats
+
+    # A StorefrontImage file: what `storefront_media` writes (R25 IMG-FORMAT-STRICT-01). Anything else raises, and
+    # the callers below issue or print without the logo, as for any unreadable one.
+    image = image_formats.open_image(raw, image_formats.STOREFRONT_STORED_DECODERS)
     image.load()
     image = image.convert('RGBA')
     if max(image.size) > MAX_EDGE:

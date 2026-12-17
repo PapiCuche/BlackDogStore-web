@@ -39,6 +39,7 @@ from django.db import models, transaction
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from . import evidence_storage as storage
+from . import image_formats
 # Registers the HEIC/HEIF opener (pillow-heif) once, for every pipeline. Without the plugin a HEIC is refused
 # with the same message as any unknown format, and nothing else changes.
 from .evidence_images import HEIF_SUPPORTED  # noqa: F401
@@ -118,8 +119,11 @@ def read_upload(uploaded) -> bytes:
 
 
 def _open(raw: bytes) -> Image.Image:
+    # Only the decoders of the formats below parse the file (R25 IMG-FORMAT-STRICT-01); `_FORMATS` checks it again.
     try:
-        image = Image.open(io.BytesIO(raw))
+        image = image_formats.open_image(raw, image_formats.UPLOAD_DECODERS)
+    except image_formats.RefusedFormat:
+        raise StorefrontImageError('Sube la imagen en PNG, JPEG, WebP o HEIC.') from None
     except UnidentifiedImageError:
         raise StorefrontImageError('Ese archivo no es una imagen que podamos leer.') from None
     except Exception:
