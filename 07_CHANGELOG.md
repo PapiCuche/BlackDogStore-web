@@ -3,6 +3,15 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-17 — R24 preparada (#546, #547; sin desplegar)
+
+- #546 SEC-BACKEND-01: Django 5.2.20, djangorestframework 3.18.3, PyJWT 2.15.1 y Pillow 13.0.0. `pip-audit` sin
+  vulnerabilidades conocidas. Suite completa del servidor 14373 OK.
+- #547: auditoría de las 205 imágenes de acabado importadas (154 renders, 43 con atribución obligatoria que la tienda
+  aún no muestra, 3 CC0 y 5 de Unsplash publicables tras verificación humana).
+- R24 `de2de49d` (R23 + #536–#547, sin migraciones): kit, imágenes `rc-de2de49`, ensayo `fails=0` y preflights `OK`.
+  Espera «GO despliegue R24 prod-02».
+
 ## 2026-12-17 — R23 en producción; Next 16.4.6 y MEDIA-P2-01 fusionados (#543, #544; sin desplegar)
 
 - R23 `4deacd48` (#528–#535, 0214–0217) desplegada en prod-02 con el GO del propietario: `D_DONE fails=0`,

@@ -5,9 +5,11 @@ documentación real, sin reemplazar su historial.
 
 ## 2026-12-11 — Inspección en la carga masiva y recepción más liviana (fusionado en `master`, sin desplegar)
 
-- **Producción:** R23 `4deacd48` desde el 2026-12-17 00:56 (esquema 0217, `D_DONE fails=0`, `R23POST_DONE fails=0`).
-  Vuelta atrás de código a R21 `release-28921a7` con «GO vuelta atrás R23 a 28921a7 prod-02». Fusionado y sin desplegar
-  (R24): #536–#541, #543 (Next 16.4.6) y #544 (MEDIA-P2-01).
+- **Producción:** R23 `4deacd48` desde el 2026-12-17 00:56 (esquema 0217).
+- **R24 `de2de49d` LISTA, sin desplegar** (#536–#547; sin migraciones). Espera «GO despliegue R24 prod-02». Kit
+  `release-r24` (MANIFEST `476911d2f742`), imágenes `rc-de2de49` be `34ae4bc347d0` / fe `74d8c9d81394`, ensayo
+  `R24_REHEARSAL_DONE fails=0` (397 s), preflights de despliegue, vuelta atrás y esquema `OK`. Vuelta atrás de código a
+  R23 `release-4deacd4` con «GO vuelta atrás R24 a 4deacd4 prod-02»; no hay vuelta atrás de esquema.
 - **#538 USED-INSPECTION-BULK-01** (merge `499ae792`, sin migración):
   - Cinco columnas nuevas al final de la plantilla de equipos y de la de stock de seminuevos, con nota y lista de
     valores: «Estado de la pantalla», «Estado de Face ID / Touch ID», «Estado de las cámaras», «Historial de
