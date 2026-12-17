@@ -27,6 +27,7 @@ BACKUP = ROOT / 'deploy' / 'backup.sh'
 RESTORE = ROOT / 'deploy' / 'restore.sh'
 HEALTH = ROOT / 'deploy' / 'healthcheck.sh'
 COMPOSE_FILE = ROOT / 'docker-compose.prod.yml'
+FRONTEND_DOCKERFILE = ROOT / 'frontend' / 'Dockerfile.prod'
 
 #: Plays `docker compose`. Every call is appended to $STUB_LOG. The dump is a
 #: complete one; the archive of stored files is whatever $STUB_FILES says.
@@ -379,6 +380,81 @@ class ComposeFileTest(SimpleTestCase):
         names = re.findall(r'(?m)^  (\w+):\n', services)
         self.assertEqual(sorted(names), ['backend', 'caddy', 'frontend', 'postgres'])
         self.assertEqual(services.count(f'logging: *{anchor.group(1)}'), len(names))
+
+
+@skipUnless(FRONTEND_DOCKERFILE.exists(), 'frontend/Dockerfile.prod is not part of this checkout')
+class FrontendRuntimeImageTest(SimpleTestCase):
+    """
+    FE-RUNTIME-PRUNE-01. The frontend image is built in one stage and served
+    from another. The build needs the devDependencies (TypeScript, Tailwind,
+    ESLint, Jest, Playwright...); `next start` needs only `dependencies`. A
+    `node_modules` copied as the build left it ships every dev-only package,
+    and every advisory against them, into production.
+    """
+
+    def _stages(self):
+        import re
+
+        text = FRONTEND_DOCKERFILE.read_text(encoding='utf-8')
+        # Comments say what the file does; only instructions count here, each
+        # one on a single line however many it spans in the file.
+        lines = [line for line in text.splitlines() if line.strip() and not line.lstrip().startswith('#')]
+        lines = re.sub(r'\\\n\s*', ' ', '\n'.join(lines)).splitlines()
+        stages, current = [], None
+        for line in lines:
+            match = re.match(r'FROM\s+\S+(?:\s+AS\s+(\S+))?\s*$', line, re.I)
+            if match:
+                current = {'name': match.group(1), 'lines': []}
+                stages.append(current)
+            elif current is not None:
+                current['lines'].append(line)
+        return stages
+
+    def test_the_runtime_stage_copies_node_modules_without_dev_dependencies(self):
+        import re
+
+        stages = self._stages()
+        self.assertGreaterEqual(len(stages), 2, 'the production image is no longer built in stages')
+        runtime = stages[-1]
+        copies = [line for line in runtime['lines']
+                  if line.startswith('COPY') and re.search(r'\bnode_modules\b', line)]
+        self.assertEqual(len(copies), 1, f'the runtime stage should copy node_modules exactly once: {copies}')
+        source = re.search(r'--from=(\S+)', copies[0])
+        self.assertIsNotNone(source, 'node_modules must come from an earlier stage')
+        named = {stage['name']: stage for stage in stages[:-1] if stage['name']}
+        self.assertIn(source.group(1), named)
+        steps = [line for line in named[source.group(1)]['lines'] if line.startswith('RUN')]
+
+        def last(pattern):
+            found = [i for i, line in enumerate(steps) if re.search(pattern, line)]
+            return found[-1] if found else -1
+
+        omit_dev = last(r'npm (?:ci|prune|install)\b.*--omit[= ]dev')
+        self.assertGreaterEqual(
+            omit_dev, 0,
+            f'stage {source.group(1)!r} never drops the devDependencies before its node_modules is shipped',
+        )
+        # Whatever the stage does after dropping them must not bring them back.
+        self.assertLess(last(r'npm (?:ci|install)\b(?!.*--omit[= ]dev)'), omit_dev)
+        self.assertLess(last(r'npm run build'), omit_dev, 'the build needs the devDependencies: drop them after it')
+        # npm keeps `@playwright/test` (dev for us, an optional peer of Next):
+        # the stage removes it by hand and then refuses to go on if any
+        # devDependency of package.json is still there.
+        self.assertIn('rm -rf node_modules/@playwright node_modules/playwright node_modules/playwright-core', steps[omit_dev])
+        self.assertGreaterEqual(last(r'devDependencies.*process\.exit\(1\)'), omit_dev)
+        # The image's npm may be older than the one that wrote the lockfile; a
+        # prune that saves rewrites it, and the runtime stage ships that copy.
+        self.assertRegex(steps[omit_dev], r'npm prune\b.*--no-save')
+        # Nor may the runtime stage install anything of its own afterwards.
+        installs = [line for line in runtime['lines']
+                    if line.startswith('RUN') and re.search(r'npm (?:ci|install|i)\b', line)
+                    and not re.search(r'--omit[= ]dev', line)]
+        self.assertEqual(installs, [], 'the runtime stage installs packages, devDependencies included')
+
+    def test_the_runtime_stage_still_starts_next_from_its_own_node_modules(self):
+        runtime = self._stages()[-1]
+        self.assertIn('CMD ["node_modules/.bin/next", "start", "-p", "3000"]', runtime['lines'])
+        self.assertIn('USER node', runtime['lines'])
 
 
 @skipUnless(BACKUP.exists(), 'deploy/ is not part of this checkout')
