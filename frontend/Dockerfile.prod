@@ -25,6 +25,30 @@ ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL \
 
 RUN npm run build
 
+# Para COMPILAR hacen falta las devDependencies (TypeScript, Tailwind, ESLint,
+# Jest, Playwright…); para SERVIR, no: `next start` sólo usa `dependencies` y
+# `optionalDependencies` (sharp). Se quitan aquí, DESPUÉS de compilar, para que
+# la imagen final no lleve a producción esos paquetes ni sus avisos de
+# seguridad. `next.config.ts` lo transpila Next con su propio SWC al arrancar:
+# no necesita `typescript`.
+#
+#  · `@playwright/test` sobrevive a `--omit=dev`: Next lo declara como
+#    dependencia «peer» OPCIONAL (sólo para su modo de pruebas), y npm conserva
+#    lo que es a la vez dev y opcional. `next start` no lo usa: se borra a mano,
+#    con `playwright` y `playwright-core`, que sólo él necesita.
+#  · npm deja vacías las carpetas de los ámbitos (`@jest`, `@types`…) que
+#    vació; se quitan para que `ls node_modules` diga la verdad.
+#  · Lo último comprueba que no queda NINGUNA devDependency de `package.json`:
+#    si una versión futura de npm o de Next deja otra, la imagen no se compila.
+RUN npm prune --omit=dev \
+ && rm -rf node_modules/@playwright node_modules/playwright node_modules/playwright-core \
+ && find node_modules -mindepth 1 -maxdepth 1 -type d -empty -delete \
+ && node -e ' \
+      const fs = require("fs"); \
+      const dev = Object.keys(require("./package.json").devDependencies || {}); \
+      const left = dev.filter((name) => fs.existsSync("node_modules/" + name)); \
+      if (left.length) { console.error("devDependencies en node_modules: " + left.join(", ")); process.exit(1); }'
+
 FROM node:22-alpine
 WORKDIR /app
 ENV NODE_ENV=production \
