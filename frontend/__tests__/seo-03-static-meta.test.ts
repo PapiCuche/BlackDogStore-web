@@ -25,6 +25,8 @@ const pages: [string, () => Mod, string][] = [
   ['privacidad', () => require('@/app/privacy/page'), '/privacy'],
   ['cookies', () => require('@/app/cookies/page'), '/cookies'],
   ['privacidad de WhatsApp', () => require('@/app/privacy/whatsapp/page'), '/privacy/whatsapp'],
+  // R25 IMAGE-CREDITS-01.
+  ['créditos de imágenes', () => require('@/app/creditos-imagenes/page'), '/creditos-imagenes'],
 ];
 /* eslint-enable @typescript-eslint/no-require-imports */
 

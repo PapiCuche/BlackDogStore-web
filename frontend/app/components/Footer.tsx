@@ -17,6 +17,7 @@ import { useStorefront } from "./StorefrontProvider";
 import { openConsentPreferences } from "../lib/consent";
 import { BrandLogo } from "./BrandLogo";
 import { categoryHref, useCatalogCategories } from "../lib/catalog-categories";
+import { IMAGE_CREDITS_PATH } from "../lib/image-credits";
 
 const WHATSAPP_SVG = (
   <svg className="h-4 w-4" fill="currentColor" viewBox="0 0 24 24">
@@ -243,6 +244,8 @@ export function Footer() {
           <Link href="/privacy" className="underline underline-offset-4 transition hover:text-foreground">Política de privacidad</Link>
           <Link href="/cookies" className="underline underline-offset-4 transition hover:text-foreground">Política de cookies</Link>
           <Link href="/privacy/whatsapp" className="underline underline-offset-4 transition hover:text-foreground">Privacidad de WhatsApp y CRM</Link>
+          {/* R25 IMAGE-CREDITS-01: the author and licence of the CC BY / CC BY-SA pictures that cards show too small. */}
+          <Link href={IMAGE_CREDITS_PATH} className="underline underline-offset-4 transition hover:text-foreground">Créditos de imágenes</Link>
           <button
             type="button"
             onClick={openConsentPreferences}

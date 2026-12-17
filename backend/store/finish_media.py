@@ -22,6 +22,7 @@ missing one.
 """
 from __future__ import annotations
 
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from django.conf import settings
@@ -30,7 +31,7 @@ from django.db.models import Max, OuterRef, Q, Subquery
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
-from . import storefront_media
+from . import image_credits, storefront_media
 from .models import (
     AdminAuditLog, ModelFinishImage, ModelOption, ProductModel, StorefrontImage, VariantAttribute, VariantOption,
 )
@@ -142,21 +143,43 @@ def stored_of(images) -> dict[str, StorefrontImage]:
             .select_related('license_verified_by')}
 
 
-def shop_states(addresses, company_ids) -> dict[tuple[int, str], tuple[bool, bool]]:
+class ShopFile(NamedTuple):
+    """What the shop may know of a file: whether it may show it, whether it is a demo, and its credit (or None)."""
+    verified: bool
+    demo: bool
+    credit: dict | None
+
+
+def shop_files(addresses, company_ids) -> dict[tuple[int, str], ShopFile]:
     """
-    `(company id, public id)` → `(licence verified, is a demo resource)` of the `StorefrontImage` behind each address
-    the shop itself serves (`storefront_media.shop_public_id`: the shop's own path at the START of the address — review
-    of #489). One query whatever the number of addresses (none without one). Any other address — another host carrying
-    our path, or a file of another company — has no entry: NOT PUBLIC. Callers look up with `shop_public_id` and serve
+    `(company id, public id)` → `ShopFile` of the `StorefrontImage` behind each address the shop itself serves
+    (`storefront_media.shop_public_id`: the shop's own path at the START of the address — review of #489). One query
+    whatever the number of addresses (none without one). Any other address — another host carrying our path, or a file
+    of another company — has no entry: NOT PUBLIC. Callers look up with `shop_public_id` and serve
     `storefront_media.shop_address(id)`, never the stored string.
+
+    `verified` is the shop's rule (`is_public`): licence verified by a person and, R25 IMAGE-CREDITS-01, never a
+    Creative Commons attribution file the shop cannot credit (`image_credits.blocks_shop`). `credit` is its public
+    credit (`image_credits.credit_from`), only for a file the shop shows.
     """
     ids = {storefront_media.shop_public_id(address) for address in addresses} - {None}
     if not ids or not company_ids:
         return {}
-    return {(company_id, public_id): (verified_at is not None, kind == StorefrontImage.SOURCE_DEMO)
-            for company_id, public_id, kind, verified_at in StorefrontImage.objects.filter(
-                company_id__in=set(company_ids), public_id__in=ids)
-            .values_list('company_id', 'public_id', 'source_kind', 'license_verified_at')}
+    out = {}
+    for company_id, public_id, kind, verified_at, license_text, attribution, source_url in (
+            StorefrontImage.objects.filter(company_id__in=set(company_ids), public_id__in=ids)
+            .values_list('company_id', 'public_id', 'source_kind', 'license_verified_at', 'license', 'attribution',
+                         'source_url')):
+        shown = verified_at is not None and not image_credits.blocks_shop(license_text, attribution, source_url)
+        out[(company_id, public_id)] = ShopFile(
+            shown, kind == StorefrontImage.SOURCE_DEMO,
+            image_credits.credit_from(license_text, attribution, source_url) if shown else None)
+    return out
+
+
+def shop_states(addresses, company_ids) -> dict[tuple[int, str], tuple[bool, bool]]:
+    """`shop_files` as `(licence verified, is a demo resource)`: what every caller before R25 reads."""
+    return {key: (found.verified, found.demo) for key, found in shop_files(addresses, company_ids).items()}
 
 
 def is_public(stored: StorefrontImage | None, company_id) -> bool:
@@ -166,7 +189,9 @@ def is_public(stored: StorefrontImage | None, company_id) -> bool:
     licence verified, whatever its source kind (a verified demo is shown and said). The rule `public_model` and
     `device_catalog.variant_pictures` apply through `shop_states`; this is the panel's reading of it.
     """
-    return stored is not None and stored.company_id == company_id and stored.license_verified_at is not None
+    return (stored is not None and stored.company_id == company_id and stored.license_verified_at is not None
+            # R25 IMAGE-CREDITS-01: a Creative Commons attribution file the shop cannot credit is never shown.
+            and not image_credits.blocks_shop(stored.license, stored.attribution, stored.source_url))
 
 
 def source_payload(stored: StorefrontImage | None) -> dict:
@@ -268,9 +293,10 @@ def listing(model) -> dict:
     ]}
 
 
-def public_payload(image: ModelFinishImage, *, is_demo: bool, alt: str = '') -> dict:
+def public_payload(image: ModelFinishImage, *, is_demo: bool, alt: str = '', credit: dict | None = None) -> dict:
     """
-    What the shop sees: an allowlist. Of the provenance, only whether it is a demo resource. The address is the
+    What the shop sees: an allowlist. Of the provenance, only whether it is a demo resource and, R25
+    IMAGE-CREDITS-01, its public credit (`image_credits`; None when its licence needs none). The address is the
     canonical one of its file (`shop_address`), never the stored string (review of #489); callers pass only pictures
     whose address the shop serves.
     """
@@ -284,6 +310,7 @@ def public_payload(image: ModelFinishImage, *, is_demo: bool, alt: str = '') -> 
         'width': image.width,
         'height': image.height,
         'is_demo': is_demo,
+        'credit': credit,
     }
 
 
@@ -517,7 +544,9 @@ def apply_provenance(stored: StorefrontImage, *, actor, provenance=None, license
 
     `provenance` is a partial dict of `PROVENANCE_FIELDS`, merged with the current one and validated whole; any change
     clears the licence check (it has to be verified again). `license_verified` True records who and when; it needs a
-    known source first. `audit(action, **metadata)` records each change against the caller's slot.
+    known source first and, R25 IMAGE-CREDITS-01, a Creative Commons attribution licence needs its credit complete
+    (`image_credits.verification_refusal`: a recognised CC BY / CC BY-SA with its author and its source; NC/ND or an
+    unrecognised form is refused). `audit(action, **metadata)` records each change against the caller's slot.
     """
     if provenance:
         current = {field: getattr(stored, field) for field in PROVENANCE_FIELDS}
@@ -531,6 +560,10 @@ def apply_provenance(stored: StorefrontImage, *, actor, provenance=None, license
     if license_verified is True and stored.license_verified_at is None:
         if stored.source_kind not in UPLOAD_SOURCE_KINDS:
             raise FinishMediaError('Registra primero de dónde sale la imagen.', field='source_kind')
+        refused = image_credits.verification_refusal(stored.license, stored.attribution, stored.source_url)
+        if refused is not None:
+            field, code, message = refused
+            raise FinishMediaError(message, field=field, code=code)
         stored.license_verified_by, stored.license_verified_at = actor, timezone.now()
         stored.save(update_fields=['license_verified_by', 'license_verified_at'])
         audit('storefront_image_license_verified', public_id=stored.public_id, source_kind=stored.source_kind)

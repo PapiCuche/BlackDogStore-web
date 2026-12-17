@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { DEFAULT_CURRENCY, toItem } from "../lib/analytics/items";
 import { track } from "../lib/analytics/service";
+import { ImageCreditCaption } from "./ImageCreditCaption";
 import { ProductImage } from "./ProductImage";
 import Link from "next/link";
 import { API_BASE } from "../lib/api";
@@ -11,6 +12,7 @@ import { emitCartChange } from "../lib/cart";
 import { CartError, SOLD_OUT_LABEL, addProductToCart, onOrderLabel, overStockOffer, type OnOrder } from "../lib/catalog-models";
 import { photoLabel } from "../lib/model-configurator";
 import { formatMoney } from "../lib/format";
+import type { ImageCredit } from "../lib/image-credits";
 import { v3ModelPath, v3VariantPath } from "../lib/structured-data";
 import { ImagePending } from "./ImagePending";
 import { OnOrderOfferPrompt, OverStockOnOrderOption } from "./OnOrderOffer";
@@ -31,7 +33,11 @@ type Product = {
   inventory: number;
   image_url?: string;
   /** La galería que la tienda subió. `image_url` es su principal. */
-  images?: { url: string; alt_text: string; is_primary: boolean; width: number; height: number; is_demo?: boolean }[];
+  images?: {
+    url: string; alt_text: string; is_primary: boolean; width: number; height: number; is_demo?: boolean;
+    /** R25 IMAGE-CREDITS-01: its CC BY / CC BY-SA credit, shown under it; null or absent = none needed. */
+    credit?: ImageCredit | null;
+  }[];
   average_rating?: number | null;
   review_count?: number;
   category?: Category;
@@ -296,6 +302,8 @@ export default function ProductDetail({ product }: { product: Product }) {
               </div>
             )}
           </div>
+          {/* R25 IMAGE-CREDITS-01: the credit of the photo on show, under its box. */}
+          {shown ? <ImageCreditCaption credit={shown.credit} className="mt-2" /> : null}
           {gallery.length > 1 ? (
             <div role="group" aria-label="Imágenes del producto" className="mt-3 flex gap-2 overflow-x-auto pb-1">
               {gallery.map((image, index) => (

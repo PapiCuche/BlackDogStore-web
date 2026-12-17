@@ -34,6 +34,7 @@
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { ImageCreditCaption } from "../ImageCreditCaption";
 import { ImagePending } from "../ImagePending";
 import { ProductImage } from "../ProductImage";
 import { CrossfadeStage } from "./CrossfadeStage";
@@ -44,6 +45,7 @@ import { UsedUnitCardV4 } from "./UsedUnitCardV4";
 import { SupportStripV4 } from "./SupportStripV4";
 import { AccessoriesV4 } from "./AccessoriesV4";
 import { formatMoney } from "../../lib/format";
+import type { ImageCredit } from "../../lib/image-credits";
 import {
   NO_UNIT_PHOTOS_TEXT,
   SOLD_OUT_LABEL,
@@ -235,8 +237,11 @@ function AttributeChips({
 // Gallery
 // ---------------------------------------------------------------------------
 
-/** UNIT-PHOTO-02: a device's photo also says which side it shows (`view_label`), said next to its caption. */
-type Picture = { url: string; alt_text: string; is_demo?: boolean; view_label?: string };
+/**
+ * UNIT-PHOTO-02: a device's photo also says which side it shows (`view_label`), said next to its caption. R25
+ * IMAGE-CREDITS-01: a CC BY / CC BY-SA picture carries its `credit`, shown under the photo box.
+ */
+type Picture = { url: string; alt_text: string; is_demo?: boolean; view_label?: string; credit?: ImageCredit | null };
 
 /**
  * P2 · F2 — how wide the stage really is (the LCP image): the whole screen
@@ -345,6 +350,8 @@ function Gallery({
           )}
         </div>
       </div>
+      {/* R25 IMAGE-CREDITS-01: the credit of the photo on show, under its box (never over the photo). */}
+      {shown && !pending ? <ImageCreditCaption credit={shown.credit} className="mt-2" /> : null}
       {pictures.length > 1 ? (
         // V4-QA: the padding keeps the focus ring (2 px + 3 px offset) inside the scroller, which would clip it; the
         // negative margin and the shorter top margin leave the strip where it was.
@@ -824,7 +831,7 @@ export function ModelConfiguratorV4({
             <Slots
               gallery={
                 <Gallery
-                  pictures={model.image_url ? [{ url: model.image_url, alt_text: "", is_demo: model.image_is_demo }] : []}
+                  pictures={model.image_url ? [{ url: model.image_url, alt_text: "", is_demo: model.image_is_demo, credit: model.image_credit }] : []}
                   index={0}
                   onIndex={() => {}}
                   source="catalog"
