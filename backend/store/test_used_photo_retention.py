@@ -189,6 +189,23 @@ class PlanCostTest(RetentionBase):
         self.assertGreater(len(decided), len(units))
         self.assertEqual((sale.call_count, service.call_count, hold.call_count), (len(units),) * 3)
 
+    def test_with_the_policy_off_the_shared_file_search_never_runs(self):
+        # Audit of R23 (P2): `reference_count` searches every image field of every company with LIKE. The storage
+        # panel runs the simulation on each read, and with the policy off (as created) nothing can change a file,
+        # so the search must not run at all.
+        self.set_policy(compact=False, months=None, warranty=90)
+        with mock.patch.object(storefront_media, 'reference_count', side_effect=AssertionError('searched')):
+            decided = self.decisions()
+        self.assertTrue(all(d.action == 'keep' for d in decided.values()))
+        self.assertIn('compact_off', decided[self.back.pk].reasons)
+
+    def test_the_shared_file_search_runs_only_for_a_photo_the_policy_would_change(self):
+        with mock.patch.object(storefront_media, 'reference_count', return_value=1) as count:
+            decided = self.decisions()
+        acting = [d for d in decided.values() if d.action != 'keep']
+        self.assertTrue(acting)
+        self.assertEqual(count.call_count, len(acting))
+
     def test_the_cache_never_leaks_one_photo_s_reasons_into_another(self):
         decided = self.decisions()
         self.assertEqual(decided[self.defect.pk].reasons, ['evidence_defect'])
@@ -238,6 +255,15 @@ class BlockedTest(RetentionBase):
                                          view='front')
         self.assertTrue(other.pk)
         self.assert_kept('shared_file')
+
+    def test_a_shared_file_the_policy_keeps_anyway_says_the_policy_s_reason(self):
+        # Audit of R23 (P2): the shared-file search is asked only when the policy would act.
+        UnitPhoto.objects.create(company=self.company, unit=self.used_b, image_url=self.back.image_url, view='front')
+        self.set_policy(compact=False, months=None, warranty=90)
+        decided = self.decisions()[self.back.pk]
+        self.assertEqual(decided.action, 'keep')
+        self.assertIn('compact_off', decided.reasons)
+        self.assertNotIn('shared_file', decided.reasons)
 
     def test_an_earlier_sale_never_stands_for_the_current_one(self):
         # Review of #529: a device returned after its handover keeps that OrderUnit row (by design) and its old order

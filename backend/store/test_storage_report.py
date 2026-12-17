@@ -1,12 +1,13 @@
 """MEDIA-OPT-01 · E — Configuración › Almacenamiento: the company's own figures, read-only, `company.manage` only."""
 from datetime import timedelta
+from unittest import mock
 
 from django.test import override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
 from store import used_photo_retention as retention
-from store.models import AdminAuditLog, MediaRetentionRun, OrderUnit, StorefrontImage, UnitPhoto
+from store.models import AdminAuditLog, CompanySettings, MediaRetentionRun, OrderUnit, StorefrontImage, UnitPhoto
 from store.test_used_photo_retention import _ROOT, RetentionBase
 from store.tests import _p2d_member, _p3_company
 
@@ -63,3 +64,46 @@ class StorageReportTest(RetentionBase):
         self.assertEqual(body['storage']['commercial'], {'count': 0, 'bytes': 0})
         self.assertEqual(body['simulation']['purge'], 0)
         self.assertNotEqual(self.get(stranger).status_code, 200)
+
+
+@override_settings(EVIDENCE_STORAGE_BACKEND='filesystem', EVIDENCE_STORAGE_ROOT=_ROOT,
+                   ALLOWED_HOSTS=['.tienda.pe', 'testserver'])
+class PhotoPolicyAuditTest(RetentionBase):
+    """Audit of R23 (P2): a change to the photo policy says what it was and what it is now."""
+
+    def setUp(self):
+        super().setUp()
+        self.manager, _ = _p2d_member(self.company, 'pol_admin', ['company.view', 'company.manage'])
+        self.set_policy(compact=False, months=None, legal=None, warranty=90)
+
+    def patch(self, body):
+        client = APIClient()
+        client.force_authenticate(self.manager)
+        return client.patch(f'/api/admin/company-settings/?company={self.company.pk}', body, format='json')
+
+    def test_a_policy_change_records_the_old_and_new_values(self):
+        res = self.patch({'used_photo_compact_after_sale': True, 'used_photo_retention_months': 6})
+        self.assertEqual(res.status_code, 200, res.content)
+        log = AdminAuditLog.objects.get(action='used_photo_policy_changed')
+        self.assertEqual(log.company_id, self.company.pk)
+        self.assertEqual(log.metadata['changes'], {
+            'used_photo_compact_after_sale': {'old': False, 'new': True},
+            'used_photo_retention_months': {'old': None, 'new': 6},
+        })
+
+    def test_the_legal_term_is_recorded_too(self):
+        res = self.patch({'used_photo_legal_retention_months': 24})
+        self.assertEqual(res.status_code, 200, res.content)
+        log = AdminAuditLog.objects.get(action='used_photo_policy_changed')
+        self.assertEqual(log.metadata['changes'], {'used_photo_legal_retention_months': {'old': None, 'new': 24}})
+
+    def test_the_entry_and_the_change_are_saved_together(self):
+        with mock.patch.object(AdminAuditLog, 'log', side_effect=RuntimeError('audit down')):
+            with self.assertRaises(RuntimeError):
+                self.patch({'used_photo_retention_months': 6})
+        self.assertIsNone(CompanySettings.objects.get(company=self.company).used_photo_retention_months)
+
+    def test_other_settings_leave_no_policy_entry(self):
+        res = self.patch({'phone': '+51 999 111 222', 'used_photo_retention_months': None})
+        self.assertEqual(res.status_code, 200, res.content)
+        self.assertFalse(AdminAuditLog.objects.filter(action='used_photo_policy_changed').exists())

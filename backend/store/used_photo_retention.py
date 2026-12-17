@@ -205,12 +205,22 @@ def decide(photo: UnitPhoto, *, now, policy: Policy, unit_cache: dict | None = N
         decision.sold_at = handed.left_at
     if photo.view == UnitPhoto.VIEW_DEFECT:
         reasons.append('evidence_defect')
-    if not reasons and storefront_media.reference_count(storefront_media.managed_public_id(photo.image_url)) > 1:
-        reasons.append('shared_file')
     if reasons:
         decision.reasons = reasons
         return decision
+    decision = _policy_decision(photo, decision, handed=handed, unit=unit, now=now, policy=policy)
+    # Audit of R23 (P2): a file another record also names is never changed. The search runs over every image field
+    # of every company, so it is asked last and only of a photo the policy would act on: with the policy off (as
+    # created) the storage panel never runs it.
+    if decision.action != 'keep' and storefront_media.reference_count(
+            storefront_media.managed_public_id(photo.image_url)) > 1:
+        decision.action = 'keep'
+        decision.reasons = ['shared_file']
+    return decision
 
+
+def _policy_decision(photo: UnitPhoto, decision: Decision, *, handed, unit, now, policy: Policy) -> Decision:
+    """The company's policy applied to a photo nothing blocks."""
     # Removal: the company's term (a legal one prevails), the warranty over, the term passed.
     removal_reasons = []
     term = policy.term
