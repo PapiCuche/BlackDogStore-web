@@ -65,6 +65,7 @@ EXTERNAL_INPUTS: dict[str, tuple[str, ...]] = {
         'store.test_request_limits.ProxyAgreesTest',
     ),
     'docker-compose.prod.yml': ('store.test_deploy_scripts.ComposeFileTest',),
+    'frontend/Dockerfile.prod': ('store.test_deploy_scripts.FrontendRuntimeImageTest',),
     'docs/internal-parity-matrix.md': ('store.tests.Ip1ParityManifestTest',),
     'docs/finish-images-manifest.example.csv': ('store.test_finish_manifest.ExampleManifestTest',),
     'docs/catalog-commercial/**': ('store.test_configuration_resolver',),
