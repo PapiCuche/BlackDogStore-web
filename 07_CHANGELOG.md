@@ -3,6 +3,13 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-17 — R24 en producción
+
+- R24 `de2de49d` (R23 + #536–#547, sin migraciones) desplegada en prod-02 con el GO del propietario «GO despliegue R24
+  prod-02»: intento 1 a las 08:09, cambio 08:10:45, `D_DONE fails=0` 08:13, `R24POST_DONE fails=0` 08:15. Copia previa
+  `db-20261217-081021.sql.gz`. Esquema 0217, numeración SUNAT (F001 62, B001 194), crontab `b054928e7ea7` y Caddy sin
+  cambios; 37 rutas con el código esperado; sin trazas de error desde el cambio.
+
 ## 2026-12-17 — R24 preparada (#546, #547; sin desplegar)
 
 - #546 SEC-BACKEND-01: Django 5.2.20, djangorestframework 3.18.3, PyJWT 2.15.1 y Pillow 13.0.0. `pip-audit` sin
