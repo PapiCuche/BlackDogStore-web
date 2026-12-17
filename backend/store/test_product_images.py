@@ -337,9 +337,10 @@ class LegacyImageAddressTest(ProductMediaBase):
         added = self._add(self.manager, alt_text='Frontal').json()
         public = self._as(None).get(f'/api/v1/storefront/{self.company.slug}/products/telefono/')
         self.assertEqual(public.json()['image_url'], added['url'])
+        # R25 IMAGE-CREDITS-01 added `credit` to the v1 pictures (null: a product without a model has none).
         self.assertEqual(public.json()['images'], [
             {'url': added['url'], 'alt_text': 'Frontal', 'is_primary': True,
-             'width': 120, 'height': 80},
+             'width': 120, 'height': 80, 'credit': None},
         ])
         row = AdminAuditLog.objects.filter(action='product_image_added').get()
         self.assertEqual(row.metadata['replaced_address'], LEGACY)

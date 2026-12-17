@@ -17,6 +17,7 @@
 import { useRef, useState } from "react";
 
 import type { AdminProductImage, ProductImagePatch } from "../../lib/admin";
+import { CREDIT_MISSING_NOTICE, creditMissing } from "../../lib/image-credits";
 import { isManagedStorefrontImage } from "../../lib/storefront-media";
 import { provenanceErrors, type Provenance, type SourceKind } from "../lib/catalog-presentation-api";
 import { ProvenanceFields, SOURCE_KIND_LABELS } from "./ProvenanceFields";
@@ -97,7 +98,13 @@ export function ProductImageLicence({
         </div>
       </dl>
       {hidden ? (
-        <p data-testid="product-image-not-public" className="font-semibold text-warning">{NOT_PUBLIC_NOTICE}</p>
+        <p data-testid="product-image-not-public" className="font-semibold text-warning">
+          {image.hidden_reason ? `No visible en la tienda: ${image.hidden_reason}` : NOT_PUBLIC_NOTICE}
+        </p>
+      ) : null}
+      {/* R25 IMAGE-CREDITS-01: said before the server refuses to verify it. */}
+      {managed && !verified && !unknown && creditMissing(source) ? (
+        <p data-testid="cc-credit-missing" className="text-warning">{CREDIT_MISSING_NOTICE}</p>
       ) : null}
       {!managed ? (
         <p className="text-muted">

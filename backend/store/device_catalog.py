@@ -1560,7 +1560,7 @@ def variant_galleries(products) -> dict[int, dict]:
     `product_media.public_payload` + `is_demo`; finish pictures `finish_media.public_payload`. A bounded number of
     queries whatever the number of products (review of #377).
     """
-    from .finish_media import colour_attribute_ids, public_payload as finish_public_payload, shop_states
+    from .finish_media import colour_attribute_ids, public_payload as finish_public_payload, shop_files
     from .models import ModelFinishImage, ProductImage
 
     products = [product for product in products if product is not None and product.product_model_id]
@@ -1590,8 +1590,8 @@ def variant_galleries(products) -> dict[int, dict]:
                 color_option_id__in={colour_of[p.pk][0] for p in coloured})
                 .order_by('model_id', 'color_option_id', 'sort_order', 'pk')):
             finishes.setdefault((row.model_id, row.color_option_id), []).append(row)
-    # Licence and demo flag of every candidate file — own, own address and finish — in one query.
-    states = shop_states(
+    # Licence, demo flag and credit of every candidate file — own, own address and finish — in one query.
+    states = shop_files(
         [row['image_url'] for rows in own.values() for row in rows] + [p.image_url for p in products]
         + [row.image_url for rows in finishes.values() for row in rows]
         + [cover for _name, cover in models.values() if cover],
@@ -1599,12 +1599,14 @@ def variant_galleries(products) -> dict[int, dict]:
 
     def public(product, address):
         """
-        `(canonical address, is a demo)` of a file the shop serves (its own path, a file of the product's company, licence
-        verified); None when the shop may not show it. Review of #489: never the stored string, never another host.
+        `(canonical address, is a demo, credit)` of a file the shop serves (its own path, a file of the product's
+        company, licence verified); None when the shop may not show it. Review of #489: never the stored string, never
+        another host. R25 IMAGE-CREDITS-01: its credit (`image_credits`), None when its licence needs none.
         """
         public_id = storefront_media.shop_public_id(address)
         found = states.get((product.company_id, public_id)) if public_id else None
-        return (storefront_media.shop_address(public_id), found[1]) if found is not None and found[0] else None
+        return ((storefront_media.shop_address(public_id), found.demo, found.credit)
+                if found is not None and found.verified else None)
 
     out: dict[int, tuple[str, list]] = {}
     plain = []
@@ -1614,12 +1616,13 @@ def variant_galleries(products) -> dict[int, dict]:
             found = public(product, row['image_url'])
             if found:
                 gallery.append({'url': found[0], 'alt_text': row['alt_text'], 'is_primary': row['is_primary'],
-                                'width': row['width'], 'height': row['height'], 'is_demo': found[1]})
+                                'width': row['width'], 'height': row['height'], 'is_demo': found[1],
+                                'credit': found[2]})
         if not gallery and product.image_url:
             found = public(product, product.image_url)
             if found:
                 gallery = [{'url': found[0], 'alt_text': '', 'is_primary': True, 'width': 0, 'height': 0,
-                            'is_demo': found[1]}]
+                            'is_demo': found[1], 'credit': found[2]}]
         if not gallery and product.pk in colour_of:
             source = 'finish'
             option_id, label = colour_of[product.pk]
@@ -1627,7 +1630,8 @@ def variant_galleries(products) -> dict[int, dict]:
             for row in finishes.get((product.product_model_id, option_id), ()):
                 found = public(product, row.image_url)
                 if found:
-                    gallery.append(finish_public_payload(row, is_demo=found[1], alt=f'{model_name} {label}'))
+                    gallery.append(finish_public_payload(row, is_demo=found[1], alt=f'{model_name} {label}',
+                                                         credit=found[2]))
         if not gallery and product.pk not in colour_of:
             plain.append(product)
         out[product.pk] = (source if gallery else '', gallery)
@@ -1643,7 +1647,7 @@ def variant_galleries(products) -> dict[int, dict]:
             found = public(product, cover) if cover and product.product_model_id not in with_colour else None
             if found:
                 out[product.pk] = ('cover', [{'url': found[0], 'alt_text': '', 'is_primary': True, 'width': 0,
-                                              'height': 0, 'is_demo': found[1]}])
+                                              'height': 0, 'is_demo': found[1], 'credit': found[2]}])
     result = {}
     for product_id, (source, gallery) in out.items():
         primary = next((image for image in gallery if image['is_primary']), gallery[0] if gallery else None)
@@ -1667,18 +1671,26 @@ def public_covers(models) -> dict[int, tuple[str, bool]]:
     — the panel still keeps it as the company saved it (`cover_public` says so). A verified demo resource is served and
     flagged, as the shop labels it «Imagen referencial». One query whatever the number of models.
     """
-    from .finish_media import shop_states
+    return {pk: (address, demo) for pk, (address, demo, _credit) in public_cover_files(models).items()}
+
+
+def public_cover_files(models) -> dict[int, tuple[str, bool, dict | None]]:
+    """
+    `public_covers` with the cover's credit (R25 IMAGE-CREDITS-01, `image_credits`; None when its licence needs none):
+    model id → `(address, is a demo resource, credit)`, `('', False, None)` when it may show none. One query.
+    """
+    from .finish_media import shop_files
 
     models = [model for model in models if model is not None]
-    states = shop_states([model.image_url for model in models if model.image_url],
-                         {model.company_id for model in models})
-    out: dict[int, tuple[str, bool]] = {}
+    states = shop_files([model.image_url for model in models if model.image_url],
+                        {model.company_id for model in models})
+    out: dict[int, tuple[str, bool, dict | None]] = {}
     for model in models:
         # Review of #489: only the shop's own path (never the same path under another host), served canonically.
         public_id = storefront_media.shop_public_id(model.image_url)
         found = states.get((model.company_id, public_id)) if public_id else None
-        out[model.pk] = ((storefront_media.shop_address(public_id), found[1]) if found is not None and found[0]
-                         else ('', False))
+        out[model.pk] = ((storefront_media.shop_address(public_id), found.demo, found.credit)
+                         if found is not None and found.verified else ('', False, None))
     return out
 
 
@@ -1729,13 +1741,13 @@ def public_model(model, branch) -> dict:
     — except on a model none of whose variants (any) has an option of a
     `color` role or `color` kind attribute (D-PRC-8). A variant's `image_url`
     and `images` are that same gallery's (never an unverified own picture).
-    Of a picture's provenance only `is_demo` is public.
+    Of a picture's provenance only `is_demo` and, R25 IMAGE-CREDITS-01, `credit` (`image_credits`) are public.
     """
     from django.db.models import OuterRef, Prefetch, Subquery, Value
     from django.db.models.functions import Coalesce
 
     from .accessory_compat import for_model_public
-    from .finish_media import colour_attribute_ids, public_payload as finish_public_payload, shop_states
+    from .finish_media import ShopFile, colour_attribute_ids, public_payload as finish_public_payload, shop_files
     from .models import ModelFinishImage, ModelOption
     from .storefront_media import shop_public_id
     from .supply_services import on_order_payload
@@ -1829,22 +1841,23 @@ def public_model(model, branch) -> dict:
                                         color_option_id__in=set(colour_of.values()))
         .select_related('color_option').order_by('sort_order', 'pk')
     ) if colour_of else []
-    states = shop_states([row.image_url for row in finish_rows], {model.company_id})
+    states = shop_files([row.image_url for row in finish_rows], {model.company_id})
+    nothing = ShopFile(False, False, None)
 
-    def state(address) -> tuple[bool, bool]:
+    def state(address) -> ShopFile:
         """
-        (licence verified, is a demo) of a file of this company the shop serves (its own path at the start, review of
-        #489); (False, False) for any other address.
+        (licence verified, is a demo, credit) of a file of this company the shop serves (its own path at the start,
+        review of #489); nothing for any other address.
         """
-        return states.get((model.company_id, shop_public_id(address)), (False, False))
+        return states.get((model.company_id, shop_public_id(address)), nothing)
 
     # Owner, 2026-11-23: a finish picture is on the shop only once its licence is verified (`finish_media.is_public`);
     # until then the finish is `image_pending` here and the picture stays in the panel.
-    finish_rows = [row for row in finish_rows if state(row.image_url)[0]]
+    finish_rows = [row for row in finish_rows if state(row.image_url).verified]
     for row in finish_rows:
         finishes.setdefault(row.color_option_id, []).append(finish_public_payload(
-            row, is_demo=state(row.image_url)[1],
-            alt=f'{model.name} {row.color_option.label}'))
+            row, is_demo=state(row.image_url).demo,
+            alt=f'{model.name} {row.color_option.label}', credit=state(row.image_url).credit))
     # IMG-GATE-01: one rule for every surface — the variant's own VERIFIED pictures, else its colour's finish, else
     # the cover of a colourless model, else nothing (`variant_galleries`).
     galleries = variant_galleries([product for product in variants
@@ -1873,7 +1886,7 @@ def public_model(model, branch) -> dict:
             used_units.append(public_unit(unit, product, labels, default_warranty_days=default_warranty))
 
     labels = line_labels(model.company)
-    cover, cover_is_demo = public_covers([model])[model.pk]
+    cover, cover_is_demo, cover_credit = public_cover_files([model])[model.pk]
     return {
         'slug': model.slug,
         'name': model.name,
@@ -1883,6 +1896,8 @@ def public_model(model, branch) -> dict:
         'image_url': cover,
         # Only on a demo cover (the shop labels it «Imagen referencial»): every other page keeps its known shape.
         **({'image_is_demo': True} if cover_is_demo else {}),
+        # R25 IMAGE-CREDITS-01: only on a cover whose licence requires a credit (`image_credits`), like the demo flag.
+        **({'image_credit': cover_credit} if cover_credit else {}),
         'category': (
             {'slug': model.category.slug, 'name': model.category.name} if model.category_id else None
         ),

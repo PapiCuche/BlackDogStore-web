@@ -326,8 +326,9 @@ class ProductSerializer(serializers.ModelSerializer):
 
             data['image_url'] = gated['image_url']
             # Review of #408: each picture says whether it is a demo resource («Imagen referencial» on the page).
-            data['images'] = [{**{key: image[key] for key in PUBLIC_IMAGE_KEYS}, 'is_demo': image['is_demo']}
-                              for image in gated['gallery']]
+            # R25 IMAGE-CREDITS-01: and its credit (`image_credits`; None when its licence needs none).
+            data['images'] = [{**{key: image[key] for key in PUBLIC_IMAGE_KEYS}, 'is_demo': image['is_demo'],
+                               'credit': image.get('credit')} for image in gated['gallery']]
             data['image_pending'] = gated['image_pending']
             data['image_is_demo'] = gated['image_is_demo']
         return data

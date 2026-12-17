@@ -15,6 +15,7 @@
 import { API_BASE, apiUrl } from "./api";
 import { fetchWithAuth } from "./auth";
 import { getSessionKey } from "./cart";
+import type { ImageCredit } from "./image-credits";
 
 // ---------------------------------------------------------------------------
 // Types — exactly the public contract
@@ -80,6 +81,8 @@ export type VariantImage = {
   is_demo?: boolean;
   /** FASE 1.2 · Y: a finish picture's view (main, front, back, side, other; '' or absent = not said). */
   view?: string;
+  /** R25 IMAGE-CREDITS-01: its CC BY / CC BY-SA credit, shown under it; null or absent = none needed. */
+  credit?: ImageCredit | null;
 };
 
 /**
@@ -195,6 +198,8 @@ export type CatalogModel = {
   image_url: string;
   /** Sent only on a demo cover: shown as «Imagen referencial», never presented as the product (JSON-LD). */
   image_is_demo?: boolean;
+  /** R25 IMAGE-CREDITS-01: sent only on a cover whose licence requires a credit (CC BY / CC BY-SA). */
+  image_credit?: ImageCredit;
   category: CategoryRef;
   attributes: ModelAttribute[];
   lines: Lines;

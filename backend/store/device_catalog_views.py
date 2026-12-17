@@ -161,6 +161,25 @@ class PublicModelListView(APIView):
         })
 
 
+class PublicImageCreditsView(APIView):
+    """
+    GET /api/storefront/image-credits/ — R25 IMAGE-CREDITS-01: the author and licence of every picture the shop shows
+    whose licence requires attribution (CC BY / CC BY-SA, `image_credits.public_credits`). The company is the
+    storefront's (Host); a query parameter never chooses it. An unresolved host gets an empty list, as the catalogue.
+    """
+
+    permission_classes = [permissions.AllowAny]
+    authentication_classes = []
+
+    def get(self, request):
+        from . import image_credits
+
+        company = resolve_storefront_company(request)
+        response = Response({'credits': image_credits.public_credits(company)})
+        response['Vary'] = 'Host'
+        return response
+
+
 class PublicModelDetailView(APIView):
     """GET /api/catalog/models/<slug>/"""
 

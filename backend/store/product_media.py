@@ -68,7 +68,7 @@ def payload(image: ProductImage, stored=_UNREAD, *, requires_license=None) -> di
     (`requires_license`) sólo se muestra con la licencia verificada; la de un producto sin modelo, como hasta ahora.
     `stored` y `requires_license` los pasa quien lista varias, para leerlos una vez (`payloads`).
     """
-    from .finish_media import is_public, source_payload, stored_of
+    from .finish_media import hidden_reason, is_public, source_payload, stored_of
 
     if stored is _UNREAD:
         stored = stored_of([image]).get(storefront_media.managed_public_id(image.image_url))
@@ -85,6 +85,8 @@ def payload(image: ProductImage, stored=_UNREAD, *, requires_license=None) -> di
         'source': source_payload(stored),
         'requires_license': requires_license,
         'public': is_public(stored, image.company_id) if requires_license else True,
+        # R25 (review of #553): why a verified picture is still not on the shop ('' when nothing to say).
+        'hidden_reason': hidden_reason(stored) if requires_license else '',
     }
 
 

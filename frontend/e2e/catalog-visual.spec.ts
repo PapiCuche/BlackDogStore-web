@@ -175,7 +175,9 @@ test("B · la ficha pública de A sólo trae fotos verificadas de A, nunca las d
     [seed.colour.negro, seed.colour.plata, seed.colour.azul].map(String).sort());
   for (const images of Object.values(model.finish_images)) {
     for (const image of images) {
-      expect(Object.keys(image).sort()).toEqual(["alt_text", "height", "is_demo", "is_primary", "url", "view", "width"]);
+      // R25 IMAGE-CREDITS-01 (D-PRC-9): `credit` joined the allowlist; null here, no seeded licence requires attribution.
+      expect(Object.keys(image).sort()).toEqual(["alt_text", "credit", "height", "is_demo", "is_primary", "url", "view", "width"]);
+      expect((image as { credit?: unknown }).credit).toBeNull();
     }
   }
   const pending = Object.fromEntries(model.variants.map((variant) => [variant.slug, variant.image_pending]));
