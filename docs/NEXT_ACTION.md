@@ -1,5 +1,17 @@
 # NEXT ACTION — 2026-12-11
 
+## R24 — LISTA PARA PRODUCCIÓN, ESPERA GO (2026-12-17)
+- SHA `de2de49d6cb1e5c860c081a116bd4ffe33612fff`: R23 + #536–#547. Sin migraciones (sigue 0217).
+- Seguridad: Next 16.3.8 → 16.4.6 (#543); Django 5.2.20, DRF 3.18.3, PyJWT 2.15.1 y Pillow 13.0.0 (#546; cambio de
+  alcance: inyección SQL crítica de Django y avisos altos/críticos de DRF, PyJWT y Pillow, ya presentes en R23).
+- Pruebas: servidor 14373 OK (10 omitidas) con las dependencias nuevas; frontend tsc 0, lint 0 errores, jest 5729/5729,
+  build OK; CI de `de2de49d` en verde (Backend PostgreSQL + 5 E2E).
+- Kit `~/Library/Caches/blackdog-preflight/release-r24/` = prod-02 `backups/release-r24` (MANIFEST `476911d2f742`);
+  arnés 229/0; imágenes `rc-de2de49` (be `34ae4bc347d0`, fe `74d8c9d81394`); ensayo `fails=0` 397 s; preflights OK.
+- Despliegue con «GO despliegue R24 prod-02»: ver `RUNBOOK-r24-prod02.md` §Pasos 6 (lanzador desacoplado, ventanas
+  :54–:58 / :09–:13), después R24POST.
+- Imágenes de acabado: auditoría en `docs/finish-images-audit-2026-12-17.md`; ninguna licencia verificada.
+
 ## R23 — EN PRODUCCIÓN desde el 2026-12-17 00:56 (esquema 0217)
 - GO del propietario «GO despliegue 4deacd4 prod-02». Lanzador 00:31, intento 1 a las 00:54, cambio 00:55:46,
   `D_DONE fails=0` 00:58; migración 0214–0217 en 34,6 s; copia `db-20261217-005453.sql.gz`; crontab `b054928e7ea7` sin
