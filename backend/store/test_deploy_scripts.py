@@ -442,6 +442,14 @@ class FrontendRuntimeImageTest(SimpleTestCase):
         # devDependency of package.json is still there.
         self.assertIn('rm -rf node_modules/@playwright node_modules/playwright node_modules/playwright-core', steps[omit_dev])
         self.assertGreaterEqual(last(r'devDependencies.*process\.exit\(1\)'), omit_dev)
+        # The image's npm may be older than the one that wrote the lockfile; a
+        # prune that saves rewrites it, and the runtime stage ships that copy.
+        self.assertRegex(steps[omit_dev], r'npm prune\b.*--no-save')
+        # Nor may the runtime stage install anything of its own afterwards.
+        installs = [line for line in runtime['lines']
+                    if line.startswith('RUN') and re.search(r'npm (?:ci|install|i)\b', line)
+                    and not re.search(r'--omit[= ]dev', line)]
+        self.assertEqual(installs, [], 'the runtime stage installs packages, devDependencies included')
 
     def test_the_runtime_stage_still_starts_next_from_its_own_node_modules(self):
         runtime = self._stages()[-1]
