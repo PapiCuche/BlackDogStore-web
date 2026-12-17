@@ -32,7 +32,6 @@ as before. NOT VERIFIED ON A PRINTER.
 """
 from __future__ import annotations
 
-import io
 import logging
 import re
 import textwrap
@@ -253,8 +252,11 @@ def _raster(png: bytes | None, *, max_width: int, max_height: int, enlarge: bool
         return None
     from PIL import Image, ImageOps
 
+    from ..image_formats import LOGO_DECODERS, open_image
+
     try:
-        picture = Image.open(io.BytesIO(png))
+        # The frozen copy `fiscal_logo` writes, always a PNG (R25 IMG-FORMAT-STRICT-01).
+        picture = open_image(png, LOGO_DECODERS)
         picture.load()
         picture = picture.convert('RGBA')
     except Exception:  # noqa: BLE001 - a logo never stops a print
