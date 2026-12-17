@@ -464,6 +464,13 @@ class AdminCompanySettingsView(APIView):
                     except DjangoValidationError as exc:
                         return Response(exc.message_dict, status=status.HTTP_400_BAD_REQUEST)
                 settings_ser.save()
+                if photo_policy_changes:
+                    # In the same transaction as the save: a policy change never lands without its entry.
+                    AdminAuditLog.log(
+                        actor=request.user, action='used_photo_policy_changed',
+                        target_type='company', target_id=company.pk, company=company, request=request,
+                        metadata={'company_id': company.pk, 'changes': photo_policy_changes},
+                    )
                 if 'fiscal_copy_email' in settings_changed:
                     # FISCAL-MAIL-COPY: the catch-up of `send_fiscal_copies` never mails what was settled
                     # before the address existed.
@@ -491,12 +498,6 @@ class AdminCompanySettingsView(APIView):
                         [previous_logo], company=company, actor=request.user, request=request)
             changed.extend(settings_changed)
 
-        if photo_policy_changes:
-            AdminAuditLog.log(
-                actor=request.user, action='used_photo_policy_changed',
-                target_type='company', target_id=company.pk, company=company, request=request,
-                metadata={'company_id': company.pk, 'changes': photo_policy_changes},
-            )
 
         if changed:
             AdminAuditLog.log(

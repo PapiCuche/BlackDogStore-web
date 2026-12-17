@@ -256,6 +256,15 @@ class BlockedTest(RetentionBase):
         self.assertTrue(other.pk)
         self.assert_kept('shared_file')
 
+    def test_a_shared_file_the_policy_keeps_anyway_says_the_policy_s_reason(self):
+        # Audit of R23 (P2): the shared-file search is asked only when the policy would act.
+        UnitPhoto.objects.create(company=self.company, unit=self.used_b, image_url=self.back.image_url, view='front')
+        self.set_policy(compact=False, months=None, warranty=90)
+        decided = self.decisions()[self.back.pk]
+        self.assertEqual(decided.action, 'keep')
+        self.assertIn('compact_off', decided.reasons)
+        self.assertNotIn('shared_file', decided.reasons)
+
     def test_an_earlier_sale_never_stands_for_the_current_one(self):
         # Review of #529: a device returned after its handover keeps that OrderUnit row (by design) and its old order
         # stays paid. Sold again, it is `sold` with the NEW order and no handover row yet: the old sale must not count.
