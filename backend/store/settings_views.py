@@ -83,6 +83,11 @@ SALES_POLICY_OPTIONS = frozenset({
     'return_simple_days',
 })
 
+#: MEDIA-OPT-01 — the sold used-device photo policy; a change is audited with its values (audit of R23, P2).
+USED_PHOTO_POLICY_OPTIONS = frozenset({
+    'used_photo_compact_after_sale', 'used_photo_retention_months', 'used_photo_legal_retention_months',
+})
+
 _NOT_FOUND = 'Empresa no encontrada o sin acceso.'
 #: SUPPLY-MARGIN-01 — the margin of the suggested price is cost information.
 MARGIN_REQUIRES_COSTS = 'Necesitas el permiso «Ver costos y márgenes» para cambiar el margen del precio sugerido.'
@@ -438,6 +443,12 @@ class AdminCompanySettingsView(APIView):
             field for field, value in settings_ser.validated_data.items()
             if getattr(settings_row, field) != value
         ]
+        # Audit of R23 (P2): the sold used-device photo policy decides what is compacted and removed. Its change
+        # records what it was and what it is now (small numbers and a switch, nothing personal).
+        photo_policy_changes = {
+            field: {'old': getattr(settings_row, field), 'new': settings_ser.validated_data[field]}
+            for field in settings_changed if field in USED_PHOTO_POLICY_OPTIONS
+        }
         if settings_changed:
             # El logotipo de los comprobantes es una imagen subida: se reclama
             # con la fila bloqueada antes de guardar y la anterior se libera
@@ -479,6 +490,13 @@ class AdminCompanySettingsView(APIView):
                     storefront_media.release(
                         [previous_logo], company=company, actor=request.user, request=request)
             changed.extend(settings_changed)
+
+        if photo_policy_changes:
+            AdminAuditLog.log(
+                actor=request.user, action='used_photo_policy_changed',
+                target_type='company', target_id=company.pk, company=company, request=request,
+                metadata={'company_id': company.pk, 'changes': photo_policy_changes},
+            )
 
         if changed:
             AdminAuditLog.log(
