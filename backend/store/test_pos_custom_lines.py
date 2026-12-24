@@ -636,3 +636,153 @@ class CustomLineLifecycleTest(CustomLineBase):
             self.assertNotIn(CUSTOM, caps)
         for role in CompanyRole.objects.filter(company=self.company).exclude(slug__startswith='ip1-'):
             self.assertNotIn(CUSTOM, role.capabilities, role.slug)
+
+
+class CustomLineReviewFixesTest(CustomLineBase):
+    """Independent review of POS-CUSTOM-01: what a typo, a collision or a revoked grant must never do."""
+
+    def test_a_character_no_xml_holds_is_refused_when_typed(self):
+        for text in ('Funda \ufffe rara', 'Funda \uffff rara', 'Cable \x9f especial', 'Equipo \u0378 raro'):
+            with self.subTest(text=repr(text)):
+                res = self.sell(items=[], custom_lines=[good(description=text)], amount_received='59.00')
+                self.assertEqual(res.status_code, 400, res.content)
+        raw = ('{"branch": %d, "items": [], "payment_method": "cash", "amount_received": "59.00", '
+               '"idempotency_key": "ip1-sale-surrogate", "terms_confirmed": true, "custom_lines": '
+               '[{"kind": "good", "description": "Funda \\ud800 rota", "quantity": 1, "unit_price": "59.00", '
+               '"availability": "to_deliver"}]}') % self.branch_a.pk
+        res = self.client.post('/api/admin/pos/sales/', raw, content_type='application/json')
+        self.assertEqual(res.status_code, 400, res.content)
+        self.assertEqual(Order.objects.count(), 0)
+
+    def test_ordinary_unicode_is_welcome(self):
+        res = self.sell(items=[], custom_lines=[good(description='Funda ñandú «edición» — 100% ✓ 😀')],
+                        amount_received='59.00')
+        self.assertEqual(res.status_code, 201, res.content)
+
+    def test_a_catalogue_slug_does_not_block_the_system_product(self):
+        Product.objects.create(company=self.company, name='Otra cosa', slug='sistema-producto-personalizado',
+                               price='10.00')
+        res = self.sell(items=[], custom_lines=[good()], amount_received='59.00')
+        self.assertEqual(res.status_code, 201, res.content)
+        system = Product.objects.get(company=self.company, system_role=Product.SYSTEM_CUSTOM_GOOD)
+        self.assertEqual(system.slug, 'sistema-producto-personalizado-2')
+
+    def test_a_sale_of_absurd_custom_money_is_a_message_not_a_database_error(self):
+        lines = [good(description=f'Línea enorme {n}', quantity=1000, unit_price='999999.99') for n in range(20)]
+        res = self.sell(items=[], custom_lines=lines, amount_received='1.00')
+        self.assertEqual(res.status_code, 400, res.content)
+        self.assertIn('sumar', res.json()['detail'])
+        self.assertEqual(self.preview(custom_lines=lines).status_code, 400)
+
+    def test_a_replay_does_not_outlive_the_capability(self):
+        first = self.sell(items=[], custom_lines=[good()], amount_received='59.00')
+        self.assertEqual(first.status_code, 201, first.content)
+        client = self.caps(*BASE, slug='revocado')
+        again = self.sell(client=client, items=[], custom_lines=[good()], amount_received='59.00')
+        self.assertEqual(again.status_code, 403, again.content)
+        self.assertEqual(Order.objects.count(), 1)
+
+    def test_the_sales_note_prints_a_service_unit_and_no_code(self):
+        from store.pdf_services import order_lines
+        res = self.sell(items=[{'product': self.cable.pk, 'quantity': 1}], custom_lines=[service(), good()],
+                        amount_received='300.00')
+        rows = order_lines(Order.objects.get(pk=res.json()['order_id']))
+        self.assertEqual([(r['name'], r['unit']) for r in rows],
+                         [('Cable USB-C', 'UND'), ('Configuración y migración de datos', 'SERV'),
+                          ('Adaptador especial de importación', 'UND')])
+        self.assertEqual([r['code'] for r in rows[1:]], ['', ''])
+
+    def test_no_catalogue_path_reaches_a_system_product(self):
+        from store.import_services import CatalogueIndex
+        self.sell(items=[], custom_lines=[good(), service()], amount_received='200.00')
+        system = Product.objects.filter(company=self.company).exclude(system_role='')
+        index = CatalogueIndex(self.company)
+        for product in system:
+            self.assertNotIn(product.pk, index.product_ids)
+            self.assertNotIn(product.name.lower(), index.by_name)
+        client = self.caps(*BASE, CUSTOM, 'products.view', 'products.manage', 'inventory.view', 'inventory.adjust',
+                           slug='catalogo-total')
+        for product in system:
+            for url in (f'/api/admin/products/{product.pk}/images/', f'/api/admin/products/{product.pk}/barcodes/'):
+                with self.subTest(url=url):
+                    self.assertEqual(client.get(url).status_code, 404)
+            self.assertEqual(client.patch(f'/api/admin/products/{product.pk}/sale-mode/',
+                                         {'sale_mode': 'stock'}, format='json').status_code, 404)
+
+
+@override_settings(**_beta_issuing_settings(RUC))
+class CustomLineFiscalReviewTest(CustomLineBase):
+    def setUp(self):
+        super().setUp()
+        FiscalSeries.objects.create(company=self.company, document_type=FiscalDocumentType.INVOICE, series='F001')
+        FiscalSeries.objects.create(company=self.company, document_type=FiscalDocumentType.RECEIPT, series='B001')
+        self.ruc = Customer.objects.create(
+            company=self.company, customer_type=Customer.TYPE_BUSINESS, business_name='CLIENTE SAC',
+            document_type=Order.DocumentType.RUC, document_number='20000000001')
+        self.key, self.cert = self_signed_pem(RUC)
+
+    def test_a_catalogue_name_no_xml_holds_unwinds_the_sale_and_its_number(self):
+        Product.objects.filter(pk=self.cable.pk).update(name='Cable \ufffe USB')
+        res = self.sell(receipt_type='boleta', expected_environment='beta', payment_method='card',
+                        amount_received=None)
+        self.assertEqual(res.status_code, 400, res.content)
+        self.assertEqual(Order.objects.count(), 0)
+        self.assertEqual(FiscalDocument.objects.count(), 0)
+        self.assertEqual(FiscalSeries.objects.get(company=self.company, series='B001').next_number, 1)
+
+    def test_a_credit_note_keeps_the_service_unit_of_the_original(self):
+        from store.fiscal_note_services import _note_lines, create_fiscal_note
+        FiscalSeries.objects.create(company=self.company, document_type=FiscalDocumentType.CREDIT_NOTE,
+                                    series='FC01')
+
+        class Up:
+            def submit_invoice(self, *, filename, zip_bytes):
+                return _answering(_accepted(), filename)
+
+        res = self.sell(receipt_type='factura', expected_environment='beta', payment_method='card',
+                        amount_received=None, customer=self.ruc.pk, items=[{'product': self.cable.pk, 'quantity': 1}],
+                        custom_lines=[service()])
+        self.assertEqual(res.status_code, 201, res.content)
+        document = FiscalDocument.objects.get(order_id=res.json()['order_id'])
+        signed = sign_fiscal_document(document, key_pem=self.key, cert_pem=self.cert)
+        accepted = submit_fiscal_document(signed, Up())
+        self.assertTrue(accepted.is_accepted)
+        note, _ = create_fiscal_note(accepted, note_type=FiscalDocumentType.CREDIT_NOTE, reason_code='01',
+                                     reason_description='ANULACION DE LA OPERACION', request_key='cn-custom')
+        self.assertEqual([(line.description, line.unit_code) for line in _note_lines(note)],
+                         [('Cable USB-C', 'NIU'), ('Configuración y migración de datos', 'ZZ')])
+
+
+@override_settings(**_beta_issuing_settings(RUC))
+class CustomLineRollbackGateTest(CustomLineBase):
+    def run_gate(self):
+        from io import StringIO
+
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+        out = StringIO()
+        try:
+            call_command('check_custom_line_rollback', stdout=out)
+            return 0, out.getvalue()
+        except CommandError as exc:
+            return exc.returncode, out.getvalue()
+
+    def test_the_gate_holds_while_a_custom_document_is_unsigned_or_the_grant_lives(self):
+        FiscalSeries.objects.create(company=self.company, document_type=FiscalDocumentType.RECEIPT, series='B001')
+        res = self.sell(receipt_type='boleta', expected_environment='beta', payment_method='card',
+                        amount_received=None, items=[], custom_lines=[service(description='Servicio 356938035643809')])
+        self.assertEqual(res.status_code, 201, res.content)
+        code, out = self.run_gate()
+        self.assertEqual(code, 2)
+        self.assertIn('unsigned_documents=1', out)
+        self.assertIn('roles_with_capability=1', out)
+        self.assertNotIn('356938035643809', out)
+        key, cert = self_signed_pem(RUC)
+        sign_fiscal_document(FiscalDocument.objects.get(order_id=res.json()['order_id']), key_pem=key, cert_pem=cert)
+        from store.models import CompanyRole
+        for role in CompanyRole.objects.filter(company=self.company):
+            role.capabilities = [c for c in role.capabilities if c != CUSTOM]
+            role.save(update_fields=['capabilities'])
+        code, out = self.run_gate()
+        self.assertEqual(code, 0, out)
+        self.assertIn('CUSTOM_LINE_ROLLBACK_OK', out)

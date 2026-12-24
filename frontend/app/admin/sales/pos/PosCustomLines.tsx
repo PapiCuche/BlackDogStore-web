@@ -184,6 +184,7 @@ export function PosCustomLines({ lines, onChange, allowed, disabled = false }: {
                   type="button"
                   onClick={() => setEditing(line)}
                   aria-label={`Editar ${line.description}`}
+                  disabled={disabled}
                   className="text-xs text-muted transition hover:text-foreground"
                 >
                   Editar
@@ -192,6 +193,7 @@ export function PosCustomLines({ lines, onChange, allowed, disabled = false }: {
                   type="button"
                   onClick={() => onChange(lines.filter((other) => other.key !== line.key))}
                   aria-label={`Quitar ${line.description}`}
+                  disabled={disabled}
                   className="text-xs text-muted transition hover:text-danger"
                 >
                   ✕

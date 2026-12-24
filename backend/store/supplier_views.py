@@ -382,7 +382,7 @@ class AdminProductSaleModeView(APIView):
         company, error = _manage(request)
         if error:
             return error
-        product = Product.objects.filter(company=company, pk=pk).first()
+        product = Product.objects.filter(company=company, pk=pk, system_role='').first()
         if product is None:
             return Response(_NOT_FOUND, status=status.HTTP_404_NOT_FOUND)
         try:
@@ -662,7 +662,7 @@ class AdminSupplierProductRefView(APIView):
 
         supplier = Supplier.objects.filter(company=company, pk=pk).first()
         product_id = supply_services._pk(request.data.get('product_id'))
-        product = Product.objects.filter(company=company, pk=product_id).first()
+        product = Product.objects.filter(company=company, pk=product_id, system_role='').first()
         if supplier is None or product is None:
             return Response(_NOT_FOUND, status=status.HTTP_404_NOT_FOUND)
         try:

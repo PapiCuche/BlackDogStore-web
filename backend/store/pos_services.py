@@ -1603,6 +1603,9 @@ def create_pos_sale(
                 capability = 'sales.notes.manage' if receipt_type == 'sales_note' else 'sales.fiscal.issue'
                 if not has_capability(actor, company, capability):
                     raise PosPermissionError('No tienes permiso para emitir este documento.')
+            # POS-CUSTOM-01: nor does it outlive the capability that typed its lines.
+            if normalized_custom and not may_sell_custom_lines:
+                raise PosPermissionError('No tienes permiso para vender productos o servicios personalizados.')
             return existing, False
         raise PosIdempotencyConflict(existing)
 
@@ -1786,7 +1789,11 @@ def create_pos_sale(
     ])
     # POS-CUSTOM-01 — the typed lines, after the catalogue's (the receipt declares lines in `pk` order).
     if priced['custom_lines']:
-        OrderItem.objects.bulk_create(pos_custom_lines.order_items(order, priced['custom_lines']))
+        try:
+            custom_items = pos_custom_lines.order_items(order, priced['custom_lines'])
+        except pos_custom_lines.CustomLineError as exc:
+            raise PosValidationError(str(exc)) from None
+        OrderItem.objects.bulk_create(custom_items)
         AdminAuditLog.log(
             actor=actor, company=company, request=request, action='pos_custom_lines_sold',
             target_type='order', target_id=order.pk,

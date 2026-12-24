@@ -627,7 +627,7 @@ def search_products(count, term: str) -> list[dict]:
     if not term or '\x00' in term:
         return []
     products = list(
-        Product.objects.filter(company=count.company)
+        Product.objects.filter(company=count.company, system_role='')
         .filter(Q(name__icontains=term) | Q(slug__icontains=term) | Q(barcodes__code__istartswith=term))
         .distinct().order_by('name', 'pk')[:SEARCH_LIMIT]
     )

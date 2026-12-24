@@ -75,6 +75,8 @@ _FULFILLMENT_LABELS = {
 #: The unit of measure of an internal document. Everything this catalogue sells
 #: is counted in units; the fiscal documents carry SUNAT's own code instead.
 UNIT_LABEL = 'UND'
+#: POS-CUSTOM-01: a service line typed at the till is a unit of service (`ZZ` on the receipt).
+SERVICE_UNIT_LABEL = 'SERV'
 
 
 def delivery_label(method: str, city: str = '') -> str:
@@ -186,7 +188,8 @@ def order_lines(order) -> list[dict]:
         price = Decimal(str(item.price))
         lines.append({
             'line_number': number,
-            'code': codes.get(item.product_id, ''),
+            # POS-CUSTOM-01: a typed line has no code of its own (its system product is nobody's article).
+            'code': '' if getattr(item, 'is_custom', False) else codes.get(item.product_id, ''),
             # ORDERITEM-SNAPSHOT-01: the description frozen with the sale; the
             # live name only for a line written before it.
             'name': line_description(item),
@@ -194,7 +197,7 @@ def order_lines(order) -> list[dict]:
             # old line). Data for the renderers; none prints them yet.
             'variant': item.variant_snapshot,
             'list_price_snapshot': item.list_price_snapshot,
-            'unit': UNIT_LABEL,
+            'unit': SERVICE_UNIT_LABEL if getattr(item, 'unit_code', '') == 'ZZ' else UNIT_LABEL,
             'list_price': price,
             'discount': Decimal('0.00'),
             'unit_price': price,

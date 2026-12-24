@@ -542,7 +542,7 @@ class AdminProductBarcodeView(APIView):
     throttle_classes = [AdminPosThrottle]
 
     def _product(self, company, pk):
-        return Product.objects.filter(company=company).filter(pk=pk).first()
+        return Product.objects.filter(company=company, system_role='').filter(pk=pk).first()
 
     def _rows(self, product):
         from . import product_codes
@@ -709,7 +709,7 @@ class AdminProductCodeGenerateView(APIView):
             return error
         try:
             with transaction.atomic():
-                product = Product.objects.select_for_update().filter(company=company, pk=pk).first()
+                product = Product.objects.select_for_update().filter(company=company, pk=pk, system_role='').first()
                 if product is None:
                     return Response({'detail': _NOT_FOUND}, status=status.HTTP_404_NOT_FOUND)
                 if not product.is_active:

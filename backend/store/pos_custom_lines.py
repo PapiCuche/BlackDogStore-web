@@ -31,6 +31,9 @@ MAX_DESCRIPTION = 250
 MAX_NOTE = 300
 MAX_REFERENCE = 100
 MAX_UNIT_PRICE = Decimal('999999.99')
+#: What the custom lines of ONE sale may add up to: far below what an order's columns hold, so a typo of zeros
+#: is a message and never a database error.
+MAX_CUSTOM_SUBTOTAL = Decimal('9999999.99')
 CENT = Decimal('0.01')
 
 GOOD = 'good'
@@ -42,6 +45,24 @@ KINDS = {GOOD: ('custom_good', 'NIU'), SERVICE: ('custom_service', 'ZZ')}
 AVAILABILITY = ('to_deliver', 'on_order')
 
 _CONTROL = re.compile(r'[\x00-\x1f\x7f]')
+def xml_safe(text: str) -> bool:
+    """
+    Whether `text` can be written into the receipt's XML as it is.
+
+    XML 1.0 admits #x9 #xA #xD, #x20–#xD7FF, #xE000–#xFFFD and #x10000–#x10FFFF; lxml refuses anything else
+    when the document is BUILT, which is at signing — long after the number was spent. So it is refused when
+    typed, with the same rule `fiscal.rules` applies when the document is prepared.
+    """
+    import unicodedata
+
+    from .fiscal.rules import xml_text_problem
+
+    if xml_text_problem(text) is not None:
+        return False
+    # Typed at the till, stricter still: no control (C0/C1), surrogate or unassigned code point.
+    return not any(unicodedata.category(char) in ('Cc', 'Cs', 'Cn') for char in text)
+
+
 _TOKENS = re.compile(r'[0-9A-Za-z]{6,}')
 
 
@@ -55,7 +76,7 @@ def _text(value, label: str, limit: int) -> str:
     if not isinstance(value, str):
         raise CustomLineError(f'{label} no es un texto.')
     text = ' '.join(value.split())
-    if _CONTROL.search(text):
+    if _CONTROL.search(text) or not xml_safe(text):
         raise CustomLineError(f'{label} tiene caracteres no válidos.')
     if len(text) > limit:
         raise CustomLineError(f'{label} admite {limit} caracteres.')
@@ -136,6 +157,8 @@ def normalize_custom_lines(raw) -> list[dict]:
             'note': _text(entry.get('note'), 'La observación interna', MAX_NOTE),
             'reference': _text(entry.get('reference'), 'La referencia', MAX_REFERENCE),
         })
+    if subtotal(lines) > MAX_CUSTOM_SUBTOTAL:
+        raise CustomLineError(f'Las líneas personalizadas de una venta no pueden sumar más de {MAX_CUSTOM_SUBTOTAL}.')
     return lines
 
 
@@ -215,22 +238,27 @@ def system_product(company, line_kind: str):
     existing = Product.objects.filter(company=company, system_role=line_kind).first()
     if existing is not None:
         return existing
-    name, slug = SYSTEM_NAMES[line_kind]
-    try:
-        with transaction.atomic():
-            return Product.objects.create(
-                company=company, system_role=line_kind, name=name, slug=slug, price=Decimal('0.00'),
-                inventory=0, is_active=False, is_published_online=False, is_serialized=False,
-                archived_at=timezone.now(),
-                archive_reason='Producto de sistema: líneas personalizadas de caja. No se vende por catálogo.',
-            )
-    except IntegrityError:
-        # Another till created it a moment ago (the unique system role), or a catalogue product already uses
-        # the slug: the first case answers below, the second is a real conflict and is raised.
-        found = Product.objects.filter(company=company, system_role=line_kind).first()
-        if found is None:
-            raise
-        return found
+    name, base = SYSTEM_NAMES[line_kind]
+    # A catalogue product of the company may already use the slug: the system product takes the next free one,
+    # never the catalogue's, and never fails the sale over a slug.
+    for attempt in range(1, 21):
+        slug = base if attempt == 1 else f'{base}-{attempt}'
+        if Product.objects.filter(company=company, slug=slug).exists():
+            continue
+        try:
+            with transaction.atomic():
+                return Product.objects.create(
+                    company=company, system_role=line_kind, name=name, slug=slug, price=Decimal('0.00'),
+                    inventory=0, is_active=False, is_published_online=False, is_serialized=False,
+                    archived_at=timezone.now(),
+                    archive_reason='Producto de sistema: líneas personalizadas de caja. No se vende por catálogo.',
+                )
+        except IntegrityError:
+            # Another till created it a moment ago (the unique system role) — or took this slug: look again.
+            found = Product.objects.filter(company=company, system_role=line_kind).first()
+            if found is not None:
+                return found
+    raise CustomLineError('No se pudo preparar la venta personalizada de esta empresa. Consulta a soporte.')
 
 
 def order_items(order, lines) -> list:

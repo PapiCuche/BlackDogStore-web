@@ -52,7 +52,7 @@ class _ProductGalleryView(APIView):
         )
         if error:
             return None, error
-        product = Product.objects.filter(company=company, pk=pk).first()
+        product = Product.objects.filter(company=company, pk=pk, system_role='').first()
         if product is None:
             return None, Response(_NOT_FOUND, status=status.HTTP_404_NOT_FOUND)
         return product, None

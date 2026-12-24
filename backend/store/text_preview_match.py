@@ -220,10 +220,10 @@ def match_accessory(company, candidate) -> dict:
     name = candidate['model']
     if not name:
         return {'status': 'none', 'reason': 'Sin nombre de producto.', 'options': []}
-    exact = Product.objects.filter(company=company, name__iexact=name).order_by('pk')
+    exact = Product.objects.filter(company=company, system_role='', name__iexact=name).order_by('pk')
     if exact.exists():
         return _answer(exact, '', exact=True)
-    fitting = Product.objects.filter(company=company)
+    fitting = Product.objects.filter(company=company, system_role='')
     for word in name.split():
         fitting = fitting.filter(name__icontains=word)
     found = _answer(fitting.order_by('name', 'pk'), 'No existe un producto con ese nombre.')
