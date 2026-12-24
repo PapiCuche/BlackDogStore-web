@@ -3,6 +3,16 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-24 — R25 preparada (#551–#553; sin desplegar)
+
+- #551 IMG-FORMAT-STRICT-01: lectura de imágenes sólo con decodificadores de Pillow permitidos por sitio.
+- #552 FE-RUNTIME-PRUNE-01: imagen de ejecución del frontend sin dependencias de desarrollo (458 → 18 en
+  `node_modules`; `npm audit --omit=dev` 0).
+- #553 IMAGE-CREDITS-01: créditos de autor y licencia para fotos CC BY / BY-SA verificadas; no se puede verificar una
+  sin autor y origen; página «Créditos de imágenes».
+- R25 `2de04cb1` (R24 + #551–#553, sin migraciones): kit, imágenes `rc-2de04cb`, ensayo `fails=0` y preflights `OK`.
+  Espera «GO despliegue R25 prod-02».
+
 ## 2026-12-17 — R24 en producción
 
 - R24 `de2de49d` (R23 + #536–#547, sin migraciones) desplegada en prod-02 con el GO del propietario «GO despliegue R24

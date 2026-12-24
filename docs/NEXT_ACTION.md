@@ -1,5 +1,14 @@
 # NEXT ACTION — 2026-12-11
 
+## R25 — LISTA PARA PRODUCCIÓN, ESPERA GO (2026-12-24)
+- SHA `2de04cb14c1b5f8e43da790337e2430c552b6e4b`: R24 + #551 (formatos de imagen), #552 (imagen del frontend sin
+  devDependencies) y #553 (créditos CC BY/BY-SA). Sin migraciones (sigue 0217).
+- Kit `~/Library/Caches/blackdog-preflight/release-r25/` = prod-02 `backups/release-r25` (MANIFEST `e1c566d66a71`);
+  arnés 253/0; imágenes `rc-2de04cb` (be `65cf66ac79da`, fe `3d2ab4f7a0fc`); ensayo `fails=0` 466 s; preflights OK.
+- Despliegue con «GO despliegue R25 prod-02»: `RUNBOOK-r25-prod02.md` (lanzador desacoplado, ventanas :54–:58 /
+  :09–:13), después R25POST. Vuelta atrás: «GO vuelta atrás R25 a de2de49 prod-02».
+- Imágenes de acabado: 0 licencias verificadas; los créditos sólo aparecen cuando una persona verifica una licencia.
+
 ## R24 — EN PRODUCCIÓN desde el 2026-12-17 08:10 (esquema 0217)
 - GO del propietario «GO despliegue R24 prod-02». SHA `de2de49d6cb1e5c860c081a116bd4ffe33612fff` (R23 + #536–#547).
 - Lanzador 08:04, intento 1 a las 08:09, cambio 08:10:45, sano 08:11:03, `D_DONE fails=0` 08:13:31;
