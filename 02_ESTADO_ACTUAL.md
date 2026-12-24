@@ -3,6 +3,30 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-24 — R25: seguridad de imágenes y créditos (fusionado en `master`, sin desplegar)
+
+- **Producción:** sigue R24 `de2de49d` (esquema 0217).
+- **R25 `2de04cb1` LISTA, sin desplegar** (#551–#553; sin migraciones). Espera «GO despliegue R25 prod-02». Kit
+  `release-r25` (MANIFEST `e1c566d66a71`), imágenes `rc-2de04cb` be `65cf66ac79da` / fe `3d2ab4f7a0fc`, ensayo
+  `R25_REHEARSAL_DONE fails=0` (466 s), preflights de despliegue, vuelta atrás y esquema `OK`. Vuelta atrás de código a
+  R24 `release-de2de49` con «GO vuelta atrás R25 a de2de49 prod-02»; no hay vuelta atrás de esquema.
+- **#551 IMG-FORMAT-STRICT-01** (`aac0ea97`): toda lectura de imagen pasa por `store/image_formats.open_image` con una
+  lista explícita de decodificadores de Pillow. Subidas: JPEG, PNG, WebP y HEIF (si `pillow-heif` está registrado);
+  logotipo fiscal guardado: PNG, JPEG y WebP; logotipo de etiquetas y ticket: PNG. Ningún otro decodificador llega a
+  ejecutarse. Los mensajes al usuario no cambian, salvo los formatos sin firma (TGA, IM…), que reciben «Ese archivo no
+  es una imagen que podamos leer.». Los 221 archivos de la tienda y el logotipo fiscal de producción se leen igual con
+  R24 y con R25 (comprobado en el ensayo, en sólo lectura).
+- **#552 FE-RUNTIME-PRUNE-01** (`f9e2afb4`): la imagen de ejecución del frontend ya no lleva devDependencies
+  (`npm prune --omit=dev --no-save`, Playwright quitado a mano, comprobación que detiene la compilación si queda
+  alguna). `node_modules` pasa de 458 a 18 entradas; `npm audit --omit=dev` 0. `next.config.ts` lo transpila Next con
+  su SWC, sin `typescript`.
+- **#553 IMAGE-CREDITS-01** (`2de04cb1`): créditos visibles para fotos CC BY / CC BY-SA 2.0–4.0 ya públicas (licencia
+  verificada por una persona): pie bajo la foto en la ficha del modelo y del producto, página `/creditos-imagenes` y
+  API `/api/storefront/image-credits/`; campo `credit` en las cargas públicas y en `/api/v1/`. Verificar una licencia de
+  la familia CC de atribución exige autor y dirección de origen; NC/ND y formas no reconocidas se rechazan; un archivo
+  así verificado antes no se muestra (`hidden_reason` en el panel). Decisión D-PRC-9 en
+  `docs/adr-catalog-reference.md`. No verifica ni publica ninguna imagen: en producción hay 0 licencias verificadas.
+
 ## 2026-12-11 — Inspección en la carga masiva y recepción más liviana (en producción con R24)
 
 - **Producción:** R24 `de2de49d` desde el 2026-12-17 08:10 (esquema 0217 sin cambios; R23 + #536–#547). GO del
