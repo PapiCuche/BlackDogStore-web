@@ -3,6 +3,14 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-24 — POS-CUSTOM-01: venta personalizada en caja (rama, sin fusionar)
+
+- Caja: «Agregar producto o servicio personalizado», con boleta, factura o nota de venta y mezclado con el
+  catálogo. Sin stock, con entrega pendiente para productos, permiso explícito `sales.pos.custom_lines` y auditoría
+  `pos_custom_lines_sold` sin el texto escrito. Migración 0218.
+- La app móvil v1 rechaza `custom_lines` en lugar de ignorarlas; la devolución de esas ventas queda bloqueada con
+  su motivo hasta que el propietario decida (D-CUS-7).
+
 ## 2026-12-24 — R25 preparada (#551–#553; sin desplegar)
 
 - #551 IMG-FORMAT-STRICT-01: lectura de imágenes sólo con decodificadores de Pillow permitidos por sitio.
