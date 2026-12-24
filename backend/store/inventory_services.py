@@ -315,6 +315,11 @@ def create_stock_movement(
             raise InvalidMovementError(
                 'El pedido no pertenece a la empresa de esta sucursal.'
             )
+        # POS-CUSTOM-01 — the one writer refuses ANY movement of a system product, whichever door asks: what a
+        # custom line sold was never stock, and nothing may make it stock (an adjustment, an import, a count).
+        if product.system_role:
+            raise InvalidMovementError(
+                f'«{product.name}» es un producto de sistema de las ventas personalizadas: no tiene stock.')
         # INV-INTAKE-GUARD-01 — the one writer refuses a quantity INTAKE of a used variant, whichever door asks
         # (movements, v1, opening stock, supplier reception, Excel stock). A device variant counted by unit never
         # reaches this with a bare quantity (`receive_units` brings its units); stock already there still moves.
@@ -702,9 +707,10 @@ def record_sale_stock_movements(
             .values_list('product_id', flat=True)
         )
 
+        # POS-CUSTOM-01: a line typed at the till is never stock — no exit, no lock, no shortfall.
         items = [
             item for item in order.items.select_related('product').all()
-            if item.supply_origin != OrderItem.SUPPLY_SUPPLIER
+            if item.supply_origin != OrderItem.SUPPLY_SUPPLIER and item.line_kind == OrderItem.LINE_CATALOG
         ]
 
         if strict:
@@ -965,6 +971,8 @@ def _flag_stock_shortfall(order: Order, item, message: str) -> None:
 
 #: DC3 — on-order lines whose goods have not arrived: not a shelf shortfall.
 _ON_ORDER_NOT_RECEIVED = Q(supply_origin=OrderItem.SUPPLY_SUPPLIER) & ~Q(supply_status=OrderItem.SUPPLY_RECEIVED)
+#: POS-CUSTOM-01 — a line typed at the till owes nothing to any shelf, ever.
+_CUSTOM_LINE = ~Q(line_kind=OrderItem.LINE_CATALOG)
 
 
 def order_stock_shortfall(order: Order) -> list[dict]:
@@ -994,7 +1002,7 @@ def shortfall_rows(order: Order) -> list[dict]:
     chosen: set[int] = set()
     plain: set[int] = set()
     # DC3 — a line on order owes nothing to the shelf until its goods arrived.
-    for item in order.items.select_related('product').exclude(_ON_ORDER_NOT_RECEIVED):
+    for item in order.items.select_related('product').exclude(_ON_ORDER_NOT_RECEIVED).exclude(_CUSTOM_LINE):
         ordered[item.product_id] = ordered.get(item.product_id, 0) + item.quantity
         names[item.product_id] = item.product.name
         (chosen if item.stock_unit_id else plain).add(item.product_id)
@@ -1047,7 +1055,7 @@ def order_ids_with_stock_shortfall(order_ids) -> set[int]:
 
     ordered: dict[tuple[int, int], int] = {}
     for row in (
-        OrderItem.objects.filter(order_id__in=order_ids).exclude(_ON_ORDER_NOT_RECEIVED)
+        OrderItem.objects.filter(order_id__in=order_ids).exclude(_ON_ORDER_NOT_RECEIVED).exclude(_CUSTOM_LINE)
         .values('order_id', 'product_id')
         .annotate(q=Sum('quantity'))
     ):
@@ -2609,7 +2617,8 @@ def get_best_selling_products(company=None, date_from=None, date_to=None, limit:
     """
     from .models import OrderItem
 
-    qs = OrderItem.objects.filter(order__status=Order.Status.PAID)
+    # POS-CUSTOM-01: a typed line is not a product of the inventory; its system product is never a best seller.
+    qs = OrderItem.objects.filter(order__status=Order.Status.PAID, line_kind=OrderItem.LINE_CATALOG)
     if company is not None:
         qs = qs.filter(order__company=company)
     if branches is not None:

@@ -30,6 +30,14 @@ class V1InternalOrderItemSerializer(serializers.ModelSerializer):
         model = OrderItem
         fields = ['id', 'product_name', 'product_slug', 'quantity', 'price']
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if instance.is_custom:
+            # POS-CUSTOM-01: a typed line is what was typed; its system product is no catalogue page.
+            data['product_name'] = instance.description_snapshot
+            data['product_slug'] = ''
+        return data
+
 
 class V1InternalOrderListSerializer(serializers.ModelSerializer):
     """The row in a list. Enough to triage, not enough to be a data export."""

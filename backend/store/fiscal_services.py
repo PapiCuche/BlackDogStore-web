@@ -448,7 +448,7 @@ def _order_to_invoice_data(order: Order, series: FiscalSeries,
             items, gross_after, bases, line_net_allowances, line_gross_discounts):
         if gross_discount_i > 0 and base <= 0:
             raise FiscalError(
-                f'La línea de «{item.product.name}» queda con valor de venta cero '
+                f'La línea de «{_line_text(item)}» queda con valor de venta cero '
                 f'tras la promoción. Una entrega sin valor es una operación '
                 f'gratuita (Catálogo N.º 07, códigos 11-16), que esta fase no '
                 f'sabe declarar; SUNAT exige un valor de venta distinto de cero '
@@ -468,9 +468,10 @@ def _order_to_invoice_data(order: Order, series: FiscalSeries,
             else Decimal(str(item.price))
         )
         lines.append(Line(
-            description=(item.product.name if item.product else 'PRODUCTO')[:250],
+            description=_line_text(item),
             quantity=Decimal(item.quantity),
-            unit_code='NIU',
+            # POS-CUSTOM-01: a typed line declares its own unit (`ZZ` a service); a catalogue line stays `NIU`.
+            unit_code=(item.unit_code or 'NIU') if item.is_custom else 'NIU',
             unit_price=unit_value(before, item.quantity),
             unit_price_with_tax=price_with_tax,
             line_amount=base,
@@ -501,6 +502,22 @@ def _order_to_invoice_data(order: Order, series: FiscalSeries,
         amount_in_words=_amount_in_words(order.total, order.currency or 'PEN'),
         allowances=global_allowances,
     )
+
+
+def _line_text(item) -> str:
+    """
+    What a line declares as its description.
+
+    A catalogue line: the product's name, as it always was (its XML does not change). POS-CUSTOM-01 — a custom
+    line: what the cashier typed, frozen on the line; never its system product's generic name, and never cut
+    (the till refuses more than 250 characters). Without it there is nothing honest to declare.
+    """
+    if item.is_custom:
+        text = (item.description_snapshot or '').strip()
+        if not text or len(text) > 250:
+            raise FiscalError('Una línea personalizada de la venta no tiene una descripción válida que declarar.')
+        return text
+    return (item.product.name if item.product else 'PRODUCTO')[:250]
 
 
 def _pre_discount_subtotal(order: Order, discount: Decimal) -> Decimal:

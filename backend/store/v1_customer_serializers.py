@@ -57,7 +57,12 @@ class V1CustomerOrderItemSerializer(serializers.ModelSerializer):
     def to_representation(self, instance):
         data = super().to_representation(instance)
         product = instance.product
-        if not product.is_sold_online:
+        if instance.is_custom:
+            # POS-CUSTOM-01: what the till typed; its system product has no address and no picture.
+            data['product_name'] = instance.description_snapshot
+            data['product_slug'] = ''
+            data['image_url'] = ''
+        elif not product.is_sold_online:
             closed = closed_product_payload(product, self.context)
             data['product_name'] = closed['name']
             data['product_slug'] = ''

@@ -469,7 +469,7 @@ def validate_idempotency_key(value) -> str:
 # Request shaping
 # ---------------------------------------------------------------------------
 
-def normalize_items(raw_items) -> list[dict]:
+def normalize_items(raw_items, *, allow_empty: bool = False) -> list[dict]:
     """
     Turn the browser's basket into a canonical list of (product_id, quantity).
 
@@ -481,7 +481,11 @@ def normalize_items(raw_items) -> list[dict]:
     cannot be turned into a stock leak by a POS basket.
 
     Prices are deliberately NOT read from the input. See `create_pos_sale`.
+
+    `allow_empty`: POS-CUSTOM-01 — a sale of custom lines only has no catalogue basket.
     """
+    if allow_empty and raw_items in (None, '', [], ()):
+        return []
     if not isinstance(raw_items, (list, tuple)) or not raw_items:
         raise PosValidationError('La venta no tiene productos.')
     if len(raw_items) > MAX_LINES:
@@ -571,6 +575,19 @@ def _line_units(raw) -> list[dict]:
     return units
 
 
+from .pos_custom_lines import MAX_CUSTOM_LINES  # noqa: E402  (re-exported: the till's limits live here)
+
+
+def normalize_custom_lines(raw) -> list[dict]:
+    """POS-CUSTOM-01: the custom lines of a request, canonical (`pos_custom_lines.normalize_custom_lines`)."""
+    from . import pos_custom_lines
+
+    try:
+        return pos_custom_lines.normalize_custom_lines(raw)
+    except pos_custom_lines.CustomLineError as exc:
+        raise PosValidationError(str(exc)) from None
+
+
 def check_line_units(products, items) -> None:
     """
     SERIAL-PICK-01 · NOTHING WITH A SERIAL IS SOLD WITHOUT SAYING WHICH DEVICE.
@@ -600,7 +617,7 @@ def request_fingerprint(
     *, company, branch, customer_id, seller_id, payment_method, items,
     coupon_code='', manual_discount_type='', manual_discount_value=None,
     discount_reason='', amount_received=None, payment_reference='',
-    external_reference='', sale_notes='', terms_confirmed=False, receipt_type=None,
+    external_reference='', sale_notes='', terms_confirmed=False, receipt_type=None, custom_lines=None,
 ) -> str:
     """
     A hash of WHAT THE OPERATOR ASKED FOR — never of what the system worked out.
@@ -675,6 +692,11 @@ def request_fingerprint(
     # Preserve fingerprints of older clients, which did not select a document.
     if receipt_type is not None:
         payload['receipt_type'] = receipt_type
+    # POS-CUSTOM-01: everything typed on a custom line. Absent without them, so every other basket hashes as before.
+    if custom_lines:
+        from .pos_custom_lines import fingerprint_part
+
+        payload['custom'] = fingerprint_part(custom_lines)
     blob = json.dumps(payload, sort_keys=True, separators=(',', ':'))
     return hashlib.sha256(blob.encode('utf-8')).hexdigest()
 
@@ -865,7 +887,7 @@ def commission_rate_for(company, seller) -> Decimal:
     return Decimal(membership.commission_rate_percent or 0)
 
 
-def calculate_pos_totals(company, products, items, *, discount, prices=None, units=None) -> dict:
+def calculate_pos_totals(company, products, items, *, discount, prices=None, units=None, custom_lines=()) -> dict:
     """
     Subtotal, discount and total — computed HERE and nowhere else.
 
@@ -892,6 +914,11 @@ def calculate_pos_totals(company, products, items, *, discount, prices=None, uni
         lines.append((product, quantity, unit_price))
         line_units.append(None)
 
+    # POS-CUSTOM-01: the typed lines, at their typed price, in the same subtotal (kept out of `lines`, which is
+    # the catalogue basket: they have no product of their own until the sale writes them).
+    from .pos_custom_lines import subtotal as custom_subtotal
+
+    subtotal += custom_subtotal(custom_lines)
     subtotal = _money(subtotal)
     discount_amount = min(_money(discount['amount']), subtotal)
     total = _money(subtotal - discount_amount)
@@ -899,6 +926,7 @@ def calculate_pos_totals(company, products, items, *, discount, prices=None, uni
         'lines': lines,
         # Parallel to `lines`: the device a line sells (priced by device), or None.
         'line_units': line_units,
+        'custom_lines': list(custom_lines),
         'subtotal': subtotal,
         'discount_amount': discount_amount,
         'total': total,
@@ -1251,6 +1279,8 @@ def build_pos_sale(
     validate_cash: bool = True,
     require_units: bool = True,
     lock_units: bool = False,
+    custom_lines=None,
+    may_sell_custom_lines: bool = False,
 ):
     """
     Resolve and price a sale WITHOUT writing anything (`lock_units`: the sale holds the devices it prices).
@@ -1300,7 +1330,19 @@ def build_pos_sale(
             'transferencia u otro.'
         )
 
-    items = normalize_items(items)
+    # POS-CUSTOM-01 — the typed lines: their own authority, and never a catalogue product in disguise.
+    custom = normalize_custom_lines(custom_lines)
+    if custom:
+        if not may_sell_custom_lines:
+            raise PosPermissionError('No tienes permiso para vender productos o servicios personalizados.')
+        from . import pos_custom_lines
+
+        try:
+            pos_custom_lines.check_not_catalogue(company, custom)
+        except pos_custom_lines.CustomLineError as exc:
+            raise PosValidationError(str(exc)) from None
+
+    items = normalize_items(items, allow_empty=bool(custom))
     products = resolve_pos_products(company, items)
     if require_units:
         check_line_units(products, items)
@@ -1354,9 +1396,12 @@ def build_pos_sale(
         raise PosValidationError(
             f'«{unpriced[0]}»: Este producto no tiene precio: configúralo antes de venderlo.')
 
+    from .pos_custom_lines import subtotal as custom_subtotal
+
     subtotal = _money(
         sum((prices[e['product']] * e['quantity'] for e in items if e['product'] not in by_unit), Decimal('0.00'))
-        + sum((price for group in by_unit.values() for _unit, price in group), Decimal('0.00')))
+        + sum((price for group in by_unit.values() for _unit, price in group), Decimal('0.00'))
+        + custom_subtotal(custom))
 
     # AUTOMATIC PROMOTIONS FIRST, because nobody asked for them and they cost
     # the operator no decision. The company configured the rule; the basket
@@ -1399,7 +1444,8 @@ def build_pos_sale(
             may_apply_manual=may_apply_manual_discount,
         )
 
-    totals = calculate_pos_totals(company, products, items, discount=discount, prices=prices, units=by_unit)
+    totals = calculate_pos_totals(company, products, items, discount=discount, prices=prices, units=by_unit,
+                                  custom_lines=custom)
     commission = calculate_commission(
         commission_rate_for(company, seller),
         subtotal=totals['subtotal'], discount=totals['discount_amount'],
@@ -1457,6 +1503,8 @@ def create_pos_sale(
     expected_environment=None,
     confirm_real_emission: bool = False,
     request=None,
+    custom_lines=None,
+    may_sell_custom_lines: bool = False,
 ):
     """
     Complete a counter sale: order, payment, stock, commission and audit — all
@@ -1515,7 +1563,8 @@ def create_pos_sale(
     # reconfigured since — and, when it does, no prices are looked up, no
     # promotion is evaluated and no permission is re-checked, because none of
     # that can change what was already charged.
-    normalized_items = normalize_items(items)
+    normalized_custom = normalize_custom_lines(custom_lines)
+    normalized_items = normalize_items(items, allow_empty=bool(normalized_custom))
 
     fingerprint = request_fingerprint(
         company=company, branch=branch,
@@ -1531,6 +1580,7 @@ def create_pos_sale(
         sale_notes=sale_notes,
         terms_confirmed=terms_confirmed,
         receipt_type=receipt_type,
+        custom_lines=normalized_custom,
     )
 
     # AUTH-C (#184 review): the key is decided under its own lock, against a
@@ -1566,6 +1616,8 @@ def create_pos_sale(
         may_apply_manual_discount=may_apply_manual_discount,
         may_order_over_stock=may_order_over_stock,
         lock_units=True,
+        custom_lines=normalized_custom,
+        may_sell_custom_lines=may_sell_custom_lines,
         # The price check comes BEFORE the cash check: an exact amount counted out for the old total must meet
         # `price_changed` (with the fresh preview), not a bare «efectivo menor que el total».
         validate_cash=expected_total is None,
@@ -1645,6 +1697,7 @@ def create_pos_sale(
     seller = priced['seller']
     discount = priced['discount']
 
+    from . import pos_custom_lines
     from .company_settings import build_identity_snapshot
 
     order = Order(
@@ -1681,7 +1734,9 @@ def create_pos_sale(
         # counter sale "pending fulfilment" would fill the dispatch queue with
         # work that was finished before the screen refreshed. DC3: unless a
         # line is on order — those goods are not here yet.
-        fulfillment_status=(Order.FulfillmentStatus.PENDING if priced['offers']
+        # POS-CUSTOM-01: nor when a physical good was typed — nobody has recorded handing it over.
+        fulfillment_status=(Order.FulfillmentStatus.PENDING
+                            if priced['offers'] or pos_custom_lines.holds_delivery(priced['custom_lines'])
                             else Order.FulfillmentStatus.DELIVERED),
         accepted_terms=True,
         accepted_warranty_policy=True,
@@ -1729,6 +1784,14 @@ def create_pos_sale(
                      if product.pk in over_stock else {}))
         for (product, quantity, unit_price), unit, snapshot in zip(priced['lines'], priced['line_units'], snapshots)
     ])
+    # POS-CUSTOM-01 — the typed lines, after the catalogue's (the receipt declares lines in `pk` order).
+    if priced['custom_lines']:
+        OrderItem.objects.bulk_create(pos_custom_lines.order_items(order, priced['custom_lines']))
+        AdminAuditLog.log(
+            actor=actor, company=company, request=request, action='pos_custom_lines_sold',
+            target_type='order', target_id=order.pk,
+            metadata={'order_id': order.pk, **pos_custom_lines.audit_metadata(priced['custom_lines'], branch=branch)},
+        )
     for item in written:
         if item.product_id in over_stock:
             supply_services.over_stock_audit(
@@ -1843,8 +1906,9 @@ def create_pos_sale(
             'branch_id': branch.pk,
             'order_id': order.pk,
             'payment_method': payment_method,
-            'lines': len(priced['lines']),
+            'lines': len(priced['lines']) + len(priced['custom_lines']),
             'units': sum(q for _p, q, _u in priced['lines']),
+            'custom_lines': len(priced['custom_lines']),
             'subtotal': str(priced['subtotal']),
             'discount': str(priced['discount_amount']),
             'discount_source': discount['source'],

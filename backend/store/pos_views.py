@@ -61,6 +61,8 @@ CAP_ASSIGN_SELLER = 'sales.pos.assign_seller'
 CAP_DISCOUNTS = 'sales.discounts.apply'
 #: Owner, 2026-10-15 — who may sell on order a line the shelf covers (with a reason).
 CAP_ORDERS_MANAGE = 'sales.orders.manage'
+# POS-CUSTOM-01: selling lines typed at the till (an explicit grant).
+CAP_CUSTOM_LINES = 'sales.pos.custom_lines'
 CAP_COMMISSIONS_VIEW = 'sales.commissions.view'
 CAP_COMMISSIONS_MANAGE = 'sales.commissions.manage'
 CAP_ANALYTICS = 'sales.analytics.view'
@@ -144,6 +146,7 @@ class AdminPosContextView(APIView):
             can_assign_seller=has_capability(request.user, company, CAP_ASSIGN_SELLER),
             can_apply_discount=has_capability(request.user, company, CAP_DISCOUNTS),
             can_order_over_stock=has_capability(request.user, company, CAP_ORDERS_MANAGE),
+            can_sell_custom_lines=has_capability(request.user, company, CAP_CUSTOM_LINES),
             can_view_commissions=has_capability(
                 request.user, company, CAP_COMMISSIONS_VIEW,
             ),
@@ -333,6 +336,8 @@ class AdminPosSaleView(APIView):
                 ),
                 # Owner, 2026-10-15: on order although the shelf has it.
                 may_order_over_stock=has_capability(request.user, company, CAP_ORDERS_MANAGE),
+                custom_lines=data.get('custom_lines'),
+                may_sell_custom_lines=has_capability(request.user, company, CAP_CUSTOM_LINES),
                 # INV-COM-01C: the total the cashier read; a price changed since is a 409, never charged silently.
                 expected_total=data.get('expected_total'),
                 # C3: the SUNAT environment the screen showed; another one now is a 409.
@@ -780,6 +785,8 @@ class AdminPosPreviewView(APIView):
                 ),
                 # Owner, 2026-10-15: on order although the shelf has it.
                 may_order_over_stock=has_capability(request.user, company, CAP_ORDERS_MANAGE),
+                custom_lines=data.get('custom_lines'),
+                may_sell_custom_lines=has_capability(request.user, company, CAP_CUSTOM_LINES),
             )
         except pos_services.PosPermissionError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)

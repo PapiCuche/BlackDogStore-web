@@ -215,7 +215,8 @@ def clean_reason(value) -> str:
 
 def _locked(company, pk) -> Product:
     product = (Product.objects.select_for_update(of=('self',))
-               .filter(company=company, pk=pk).select_related('product_model').first())
+               # POS-CUSTOM-01: a system product is never archived, unarchived or deleted by hand.
+               .filter(company=company, pk=pk, system_role='').select_related('product_model').first())
     if product is None:
         raise LifecycleError('No encontrado.', code='not_found', status=404)
     return product

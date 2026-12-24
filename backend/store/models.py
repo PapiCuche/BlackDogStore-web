@@ -314,6 +314,17 @@ class Product(models.Model):
         settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='+',
     )
     archive_reason = models.CharField(max_length=500, blank=True, default='', db_default='')
+    # POS-CUSTOM-01 (docs/adr-pos-custom-lines.md) — a SYSTEM product: the one row per company and kind that the
+    # till's custom lines point at, so every reader of `OrderItem.product` keeps a real product. Born inactive,
+    # archived and unpublished (`pos_custom_lines.system_product`) and never sold from the catalogue: the line's
+    # own description, price and unit are what was sold. '' for every catalogue product.
+    SYSTEM_CUSTOM_GOOD = 'custom_good'
+    SYSTEM_CUSTOM_SERVICE = 'custom_service'
+    SYSTEM_ROLE_CHOICES = [('', 'Producto de catálogo'), (SYSTEM_CUSTOM_GOOD, 'Producto personalizado'),
+                           (SYSTEM_CUSTOM_SERVICE, 'Servicio personalizado')]
+    system_role = models.CharField(
+        max_length=16, choices=SYSTEM_ROLE_CHOICES, blank=True, default='', db_default='', editable=False,
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -321,6 +332,16 @@ class Product(models.Model):
         constraints = [
             models.UniqueConstraint(
                 fields=['company', 'slug'], name='unique_product_slug_per_company',
+            ),
+            # POS-CUSTOM-01: one system product per company and kind; it never comes back to life.
+            models.UniqueConstraint(
+                fields=['company', 'system_role'], condition=~models.Q(system_role=''),
+                name='unique_system_product_per_company',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(system_role='') | models.Q(is_active=False, is_published_online=False,
+                                                              is_serialized=False),
+                name='system_product_never_sold_from_catalogue',
             ),
             models.CheckConstraint(
                 condition=models.Q(archived_at__isnull=True) | models.Q(is_active=False),
@@ -1040,9 +1061,43 @@ class OrderItem(models.Model):
     #: The catalogue price at the moment of sale (the device's own for a used one); NULL = none.
     list_price_snapshot = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
 
+    # --- POS-CUSTOM-01 (docs/adr-pos-custom-lines.md): a line typed at the till --------------------------------
+    #
+    # `catalog`: every line there was before. A custom line points at its company's SYSTEM product of its kind
+    # (`Product.system_role`) and sold what its OWN columns say: `description_snapshot` (typed), `price` (typed,
+    # with IGV), `quantity`, `unit_code` (SUNAT catalogue N.º 03). It is NEVER stock: no movement, no device, no
+    # supplier, no restock (`catalog_lines`), and a physical good is never delivered by the sale itself.
+    # `db_default`s: the previous release keeps inserting lines while this migrates.
+    LINE_CATALOG = 'catalog'
+    LINE_CUSTOM_GOOD = 'custom_good'
+    LINE_CUSTOM_SERVICE = 'custom_service'
+    LINE_KIND_CHOICES = [(LINE_CATALOG, 'Producto del catálogo'), (LINE_CUSTOM_GOOD, 'Producto personalizado'),
+                         (LINE_CUSTOM_SERVICE, 'Servicio personalizado')]
+    CUSTOM_KINDS = frozenset([LINE_CUSTOM_GOOD, LINE_CUSTOM_SERVICE])
+    CUSTOM_TO_DELIVER = 'to_deliver'
+    CUSTOM_ON_ORDER = 'on_order'
+    CUSTOM_AVAILABILITY_CHOICES = [('', '—'), (CUSTOM_TO_DELIVER, 'En tienda, entrega por registrar'),
+                                   (CUSTOM_ON_ORDER, 'Bajo pedido')]
+    line_kind = models.CharField(
+        max_length=16, choices=LINE_KIND_CHOICES, default=LINE_CATALOG, db_default=LINE_CATALOG,
+    )
+    #: SUNAT catalogue N.º 03. '' on a catalogue line: the receipt keeps declaring it `NIU`.
+    unit_code = models.CharField(max_length=3, blank=True, default='', db_default='')
+    custom_availability = models.CharField(
+        max_length=10, choices=CUSTOM_AVAILABILITY_CHOICES, blank=True, default='', db_default='',
+    )
+    #: Internal: never printed on the receipt.
+    custom_note = models.CharField(max_length=300, blank=True, default='', db_default='')
+    #: The special order or purchase this line answers to. Internal too.
+    custom_reference = models.CharField(max_length=100, blank=True, default='', db_default='')
+
     @property
     def on_order(self) -> bool:
         return self.supply_origin == self.SUPPLY_SUPPLIER
+
+    @property
+    def is_custom(self) -> bool:
+        return self.line_kind != self.LINE_CATALOG
 
     class Meta:
         constraints = [
@@ -1067,10 +1122,23 @@ class OrderItem(models.Model):
             # device is unique per device, carries exactly one, and the sale
             # exit of its product is still one per (order, product) — it names
             # all the devices of that product at once.
+            # POS-CUSTOM-01: a catalogue line. Custom lines share their system product and carry no stock key.
             models.UniqueConstraint(
                 fields=['order', 'product'],
-                condition=models.Q(stock_unit__isnull=True),
+                condition=models.Q(stock_unit__isnull=True, line_kind='catalog'),
                 name='unique_order_line_per_product',
+            ),
+            # POS-CUSTOM-01: a custom line is never a device, never a supplier's, and a good says how it is handed.
+            models.CheckConstraint(
+                condition=(models.Q(line_kind='catalog')
+                           | models.Q(stock_unit__isnull=True, supply_origin='own', supplier_offer__isnull=True)),
+                name='custom_line_is_never_stock',
+            ),
+            models.CheckConstraint(
+                condition=(models.Q(line_kind='catalog', custom_availability='')
+                           | models.Q(line_kind='custom_service', custom_availability='')
+                           | models.Q(line_kind='custom_good', custom_availability__in=['to_deliver', 'on_order'])),
+                name='custom_line_availability_by_kind',
             ),
             models.UniqueConstraint(
                 fields=['order', 'stock_unit'],
