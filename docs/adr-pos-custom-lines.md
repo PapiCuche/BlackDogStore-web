@@ -133,6 +133,7 @@ conflicto.
 | D-CUS-7 | ¿Devolución post-entrega de una línea personalizada? | ver §5 |
 | D-CUS-8 | ¿Líneas personalizadas en cotizaciones? | fuera de esta fase |
 | D-CUS-9 | ¿Firmar el comprobante al cobrar? | decisión aparte (incidente F001-62) |
+| D-CUS-10 | ¿Comisión sobre líneas personalizadas? | sí, como el resto del neto de la venta |
 
 ## 5. Anulación y devoluciones
 
@@ -164,13 +165,44 @@ conflicto.
 | Analítica de margen | agrupa las líneas bajo el nombre del producto de sistema y las cuenta como «costo pendiente» | sin cambio: es verdad (no hay costo) y el nombre lo dice |
 | Comisión | sobre el total neto de la venta, incluidas las líneas personalizadas | sin cambio; política del propietario |
 
-## 7. Migración
+## 7. Migración y vuelta atrás
 
-`0218`. Añade columnas con `db_default` (la versión anterior sigue insertando líneas mientras migra) y
-cambia la condición de un índice único parcial de `store_orderitem`. El cambio del índice bloquea la tabla
-mientras se reconstruye; con las filas actuales tarda milisegundos, pero se corre con `lock_timeout` y se
-mide en el ensayo.
+**0218.** Hace cuatro cosas:
+- añade columnas con `db_default`, para que la versión anterior siga insertando líneas mientras migra;
+- cambia la condición del índice único parcial de `store_orderitem`;
+- añade tres restricciones CHECK;
+- retira el permiso del preset Administrador sembrado en una instalación nueva, sin usuarios (como 0213 y 0215).
 
-**Vuelta atrás:** el código anterior ignora las columnas nuevas. Tras una venta con líneas personalizadas, deshacer
-0218 fallaría: la restricción antigua no admite dos líneas del mismo producto de sistema. Por eso, la vuelta
-atrás es **sólo de código**, conservando 0218.
+Validar los CHECK y reconstruir el índice toma ACCESS EXCLUSIVE sobre `store_orderitem` y `store_product`. Con las
+filas actuales tarda milisegundos, pero bloquea también las lecturas del catálogo. Se corre con `lock_timeout` y se
+mide en el ensayo. Lleva su guarda de reversa y la cadena copiada de 0217 (`test_migration_reverse_guards`).
+
+**Vuelta atrás: sólo de código, conservando 0218.** El generador anterior firmaría un comprobante pendiente de una
+venta personalizada con el nombre genérico y `NIU`, y la descripción escrita desaparecería del documento legal.
+Además, el código anterior no impide mover stock del producto de sistema. Por eso, antes de volver atrás:
+
+1. Revocar `sales.pos.custom_lines` de todos los roles.
+2. Firmar (o anular) todo comprobante de una venta con líneas personalizadas.
+3. Comprobar que `python manage.py check_custom_line_rollback` termina con salida 0 y `CUSTOM_LINE_ROLLBACK_OK`.
+   La orden es de sólo lectura e imprime ids y conteos, nunca descripciones.
+
+Deshacer 0218 se niega mientras exista una línea personalizada o un producto de sistema.
+
+## 8. Revisión independiente
+
+Sin bloqueantes. Corregido antes de abrir el PR:
+- caracteres que un XML no admite: se rechazan al escribir, y `fiscal.rules` los rechaza al preparar el
+  documento;
+- precondición de la vuelta atrás (§7);
+- el producto de sistema queda fuera de toda búsqueda del catálogo por id o nombre;
+- choque de slug;
+- tope de importe;
+- permiso al repetir una venta;
+- unidad `SERV` en la nota de venta;
+- botones deshabilitados mientras se cobra.
+
+Queda como decisión:
+- **D-CUS-10:** ¿las líneas personalizadas generan comisión? Hoy sí, porque la comisión se calcula sobre el neto
+  de la venta.
+- El informe de márgenes las agrupa bajo «Producto personalizado» como «costo pendiente». Es correcto, pero se
+  puede separar si el propietario lo pide.

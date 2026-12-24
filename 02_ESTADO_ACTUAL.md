@@ -18,7 +18,7 @@ documentación real, sin reemplazar su historial.
 - Permiso nuevo `sales.pos.custom_lines`, de concesión explícita (ningún rol lo recibe solo).
 - **Migración 0218** (columnas con `db_default` e índice único parcial de `store_orderitem`). Vuelta atrás sólo de
   código, conservando 0218.
-- **Pendientes del propietario:** D-CUS-1 a D-CUS-9 (ADR §4), en especial el preset del permiso, otros
+- **Pendientes del propietario:** D-CUS-1 a D-CUS-10 (ADR §4), en especial el preset del permiso, otros
   tratamientos tributarios, devoluciones y adelantos.
 - **Incidente F001-62** (24/12): el servidor no falló; la factura quedó numerada, sin firmar ni enviar. Firmarla y
   enviarla le corresponde al propietario desde el pedido #36, dentro del plazo de SUNAT. Sigue `generated` al
