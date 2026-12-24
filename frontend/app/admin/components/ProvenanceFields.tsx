@@ -101,6 +101,11 @@ export function ProvenanceFields({
         />
         {error("attribution")}
       </div>
+      {/* R25 IMAGE-CREDITS-01: the server refuses to verify a CC BY / CC BY-SA licence without its credit. */}
+      <p data-testid="cc-credit-hint" className="text-xs text-muted sm:col-span-2">
+        Las licencias CC BY y CC BY-SA (versiones 2.0 a 4.0) exigen el autor en «Atribución» y la dirección de origen
+        para poder verificarlas; la tienda muestra ese crédito junto a la foto. Las CC con NC o ND no se pueden usar.
+      </p>
     </div>
   );
 }

@@ -790,8 +790,10 @@ class PublicFinishGalleryTest(FinishApiBase):
         body = self.detail()
         finishes = body['finish_images']
         self.assertEqual(set(finishes), {str(self.black.pk), str(self.blue.pk)})
+        # R25 IMAGE-CREDITS-01 added `credit` (null here: neither licence requires attribution; `test_image_credits`).
         self.assertEqual(sorted(finishes[str(self.black.pk)][0]),
-                         ['alt_text', 'height', 'is_demo', 'is_primary', 'url', 'view', 'width'])
+                         ['alt_text', 'credit', 'height', 'is_demo', 'is_primary', 'url', 'view', 'width'])
+        self.assertIsNone(finishes[str(self.black.pk)][0]['credit'])
         self.assertFalse(finishes[str(self.black.pk)][0]['is_demo'])
         self.assertTrue(finishes[str(self.blue.pk)][0]['is_demo'])
         self.assertTrue(self.variants()[self.new128blue.pk]['gallery'][0]['is_demo'])

@@ -167,6 +167,8 @@ export type AdminProductImage = {
   requires_license?: boolean;
   /** Si la tienda la muestra hoy. */
   public?: boolean;
+  /** R25 IMAGE-CREDITS-01: why a VERIFIED picture is still not on the shop ('' or absent: nothing to say). */
+  hidden_reason?: string;
 };
 
 /** IMG-GATE-01 — lo que se puede cambiar de una imagen de la galería. */

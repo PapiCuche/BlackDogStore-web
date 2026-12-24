@@ -10804,7 +10804,8 @@ class StorefrontImage(models.Model):
     source_kind = models.CharField(
         max_length=24, choices=SOURCE_KIND_CHOICES, default=SOURCE_UNKNOWN, db_default=SOURCE_UNKNOWN,
     )
-    #: Where the picture was obtained (a supplier's page, a stock bank's item). Never shown to the public. Not a slot:
+    #: Where the picture was obtained (a supplier's page, a stock bank's item). Shown to the public only as the source
+    #: link of a CC BY / CC BY-SA credit, once the licence is verified (R25, `image_credits`). Not a slot:
     #: the reference sweep skips this model's own fields (`storefront_media.reference_fields`).
     source_url = models.CharField(max_length=500, blank=True, default='', db_default='')
     #: The licence or authorisation, in words. Empty only for an own photo (or an `unknown` upload).

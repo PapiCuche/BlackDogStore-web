@@ -24,6 +24,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import { PRODUCT_IMAGE_ACCEPT } from "@/app/lib/admin";
+import { CREDIT_MISSING_NOTICE, creditMissing } from "@/app/lib/image-credits";
 import { storefrontMediaStyle } from "@/app/lib/storefront-media";
 import {
   FINISH_VIEW_LABELS, SWATCH_APPROXIMATE_CHECKBOX, SWATCH_APPROXIMATE_LABEL, SWATCH_UNSET_LABEL, deleteFinishImage,
@@ -660,7 +661,7 @@ function ImageCard({
         </div>
         {shownOnShop ? null : (
           <p data-testid="finish-image-not-public" className="font-semibold text-warning">
-            No visible en la tienda hasta verificar la licencia
+            {image.hidden_reason ? `No visible en la tienda: ${image.hidden_reason}` : "No visible en la tienda hasta verificar la licencia"}
           </p>
         )}
         {image.source.is_demo ? (
@@ -705,6 +706,10 @@ function ImageCard({
             />
             {ownPhoto ? "Confirmé que es una foto propia de la tienda" : "Revisé la licencia o la autorización"}
           </label>
+          {/* R25 IMAGE-CREDITS-01: said before the server refuses it (the refusal still shows above, as any other). */}
+          {!verified && creditMissing(image.source) ? (
+            <p data-testid="cc-credit-missing" className="text-xs text-warning">{CREDIT_MISSING_NOTICE}</p>
+          ) : null}
 
           {editing ? (
             <form onSubmit={saveProvenance} noValidate aria-label={`Procedencia de la ${name}`} className="space-y-3 rounded-lg border border-bd-border p-3">

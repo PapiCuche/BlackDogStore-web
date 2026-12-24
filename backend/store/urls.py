@@ -226,7 +226,7 @@ from .device_catalog_views import (
     AdminAccessoryCandidatesView, AdminCatalogImageHealthView, AdminCatalogImageSourcesView, AdminModelAccessoriesView,
     AdminModelExclusionsView, AdminModelPaletteView, AdminModelVariantCreateView, AdminOptionDetailView, AdminPaletteSuggestionsView,
     AdminProductEnableSaleView,
-    AdminProductVariantView, PublicModelDetailView, PublicModelListView,
+    AdminProductVariantView, PublicImageCreditsView, PublicModelDetailView, PublicModelListView,
 )
 from .catalog_reference_views import (
     AdminReferenceApplyView, AdminReferenceModelListView, AdminReferencePreviewView,
@@ -623,6 +623,7 @@ urlpatterns = [
     # --- SaaS Phase 3: company configuration and branding ---
     path('storefront/config/', StorefrontConfigView.as_view(), name='storefront-config'),
     path('storefront/legal/<str:kind>/', PublicLegalPolicyView.as_view(), name='storefront-legal-policy'),
+    path('storefront/image-credits/', PublicImageCreditsView.as_view(), name='storefront-image-credits'),
     path('admin/legal-policies/', AdminLegalPolicyListView.as_view(), name='admin-legal-policies'),
     path('admin/legal-policies/<str:kind>/', AdminLegalPolicyDetailView.as_view(), name='admin-legal-policy'),
     path('admin/legal-policies/<str:kind>/publish/', AdminLegalPolicyPublishView.as_view(),
