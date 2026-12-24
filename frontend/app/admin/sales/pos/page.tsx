@@ -513,7 +513,9 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
   const previewStale = basketSize > 0 && previewError === null && (preview === null || previewFor !== currentInputs);
   const total = preview ? Number(preview.total) : subtotal;
   const discount = preview ? Number(preview.discount) : 0;
-  const units = lines.reduce((sum, l) => sum + l.quantity, 0);
+  // POS-CUSTOM-01: the typed lines count too (a service is one unit of service).
+  const units = lines.reduce((sum, l) => sum + l.quantity, 0)
+    + customLines.reduce((sum, line) => sum + (Number(line.quantity) || 0), 0);
   const isCash = payment === "cash";
   const change = isCash && received ? Number(received) - total : null;
 
