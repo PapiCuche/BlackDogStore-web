@@ -65,6 +65,19 @@ export function PosReviewPanel({ lines, preview, error = null, customerName, sel
               </li>
             );
           })}
+          {/* POS-CUSTOM-01: the typed lines, as the server priced them. */}
+          {(preview.custom_lines ?? []).map((row, index) => (
+            <li key={`custom-${index}`} data-review-custom className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="break-words text-foreground">{row.description}</p>
+                <p className="text-[11px] text-muted">
+                  {row.kind === "service" ? "Servicio personalizado" : "Producto personalizado"}
+                  {row.availability === "on_order" ? " · Bajo pedido" : row.availability === "to_deliver" ? " · Entrega por registrar" : ""}
+                </p>
+              </div>
+              <span className="shrink-0 font-mono text-foreground">{row.quantity > 1 ? `${row.quantity} × ${money(row.unit_price)}` : money(row.unit_price)}</span>
+            </li>
+          ))}
         </ul>
       ) : error ? (
         <p role="alert" className="text-warning">{error}</p>

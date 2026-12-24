@@ -54,6 +54,8 @@ import { PosReviewPanel } from "./PosReviewPanel";
 import { PosNewCustomerDialog } from "./PosNewCustomerDialog";
 import { saleSteps, type StepId } from "../../lib/pos-steps";
 import { PosModeSwitch, type PosMode } from "./PosModeSwitch";
+import { PosCustomLines } from "./PosCustomLines";
+import { customLinesPayload, customLineTotal, type CustomLineDraft } from "../../lib/pos-custom-lines";
 import { PosServiceIntake } from "./PosServiceIntake";
 import { PosDevicePicker } from "./PosDevicePicker";
 import { AddressQuery } from "../../components/AddressQuery";
@@ -166,6 +168,9 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
 
   const [branch, setBranch] = useState<number | null>(null);
   const [lines, setLines] = useState<Line[]>([]);
+  // POS-CUSTOM-01: lo que el catálogo no tiene, escrito por quien cobra. Viaja aparte de `lines`.
+  const [customLines, setCustomLines] = useState<CustomLineDraft[]>([]);
+  const basketSize = lines.length + customLines.length;
   const [payment, setPayment] = useState("cash");
   const [receiptType, setReceiptTypeState] = useState("");
   // C3b (owner, 2026-11-30): a REAL receipt (PRODUCCIÓN) is confirmed expressly, for THIS document and environment;
@@ -448,7 +453,7 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
   // charged — and the customer is standing there when they disagree.
   useEffect(() => {
     let cancelled = false;
-    if (branch === null || lines.length === 0) {
+    if (branch === null || basketSize === 0) {
       const timer = setTimeout(() => {
         setPreview(null);
         setPreviewError(null);
@@ -457,6 +462,7 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
     }
     const inputsKey = JSON.stringify([
       branch, previewItems(lines), customer?.id ?? null, seller, payment, couponCode.trim(), manualType, manualValue, manualReason,
+      customLinesPayload(customLines),
     ]);
     const timer = setTimeout(() => {
       void (async () => {
@@ -464,6 +470,7 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
           const p = await posPreview(companyId, {
             branch,
             items: previewItems(lines),
+            ...(customLines.length ? { custom_lines: customLinesPayload(customLines) } : {}),
             customer: customer?.id ?? null,
             seller,
             payment_method: payment,
@@ -491,17 +498,19 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
       clearTimeout(timer);
     };
   }, [
-    branch, lines, customer, seller, payment, couponCode,
+    branch, lines, customLines, basketSize, customer, seller, payment, couponCode,
     manualType, manualValue, manualReason, companyId,
   ]);
 
-  const subtotal = lines.reduce((sum, l) => sum + lineTotal(l), 0);
+  const subtotal = lines.reduce((sum, l) => sum + lineTotal(l), 0)
+    + customLines.reduce((sum, line) => sum + customLineTotal(line), 0);
   const unpriced = unpricedUnits(lines);
   const currentInputs = JSON.stringify([
     branch, previewItems(lines), customer?.id ?? null, seller, payment, couponCode.trim(), manualType, manualValue, manualReason,
+    customLinesPayload(customLines),
   ]);
   // The total on screen is the one of THESE inputs. While a newer one is being priced, nobody charges against the old one.
-  const previewStale = lines.length > 0 && previewError === null && (preview === null || previewFor !== currentInputs);
+  const previewStale = basketSize > 0 && previewError === null && (preview === null || previewFor !== currentInputs);
   const total = preview ? Number(preview.total) : subtotal;
   const discount = preview ? Number(preview.discount) : 0;
   const units = lines.reduce((sum, l) => sum + l.quantity, 0);
@@ -516,7 +525,7 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
 
   // SALES-UX-02: the path of the sale. It only reads the state above; every figure still comes from the server.
   const steps = saleSteps({
-    hasLines: lines.length > 0, unitsMissing, unpriced, customerChosen: customer !== null,
+    hasLines: basketSize > 0, unitsMissing, unpriced, customerChosen: customer !== null,
     customerIsRuc: customer?.document_type === "ruc", receiptType, paymentChosen: payment !== "",
     isCash, received, total, previewReady: preview !== null && previewFor === currentInputs && !previewStale, terms,
     supplyReasonsMissing: reasonsMissing, previewError, sendingBlocked: inFlight.blocking, branchChosen: branch !== null,
@@ -524,12 +533,12 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
   });
   // The fixed total bar must not hide a control reached with the keyboard.
   useEffect(() => {
-    if (lines.length === 0) return;
+    if (basketSize === 0) return;
     const root = document.documentElement;
     const before = root.style.scrollPaddingBottom;
     root.style.scrollPaddingBottom = "6rem";
     return () => { root.style.scrollPaddingBottom = before; };
-  }, [lines.length]);
+  }, [basketSize]);
   const goStep = useCallback((id: StepId) => {
     if (id === "products") {
       // «Productos» is where the next device is scanned, not the cart further down.
@@ -552,7 +561,7 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
   const realConfirmedNow = realConfirmed && chosenReceipt !== null && realEmissionComplete(chosenReceipt, branch);
 
   async function charge() {
-    if (charging || !lines.length || branch === null || !terms) return;
+    if (charging || !basketSize || branch === null || !terms) return;
     if (needsRealConfirmation && !realConfirmedNow) return;
     const saleKey = keyRef.current;
     if (!saleKey) {
@@ -600,12 +609,15 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
     // Kept until the answer is definitive: if it never arrives and the session
     // closes, the till asks the server about THIS key after signing in again.
     rememberSaleInFlight({
-      key: saleKey, basket: basketHash(saleItems(lines)), user: ctx.user.id, company: companyId,
+      key: saleKey,
+      basket: basketHash(customLines.length ? [saleItems(lines), customLinesPayload(customLines)] : saleItems(lines)),
+      user: ctx.user.id, company: companyId,
     });
     try {
       const result = await posSale(companyId, {
         branch,
         items: saleItems(lines),
+        ...(customLines.length ? { custom_lines: customLinesPayload(customLines) } : {}),
         customer: customer?.id ?? null,
         seller,
         payment_method: payment,
@@ -633,6 +645,7 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
       forgetSaleInFlight();
       setDone(result);
       setLines([]);
+      setCustomLines([]);
       setTerms(false);
       setRealConfirmed(false);
       setCustomer(null);
@@ -835,6 +848,13 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
             <p>Vendedor: {done.seller || "—"}</p>
             <p>Sucursal: {done.branch.name}</p>
             <PosSoldUnits items={done.items} />
+            {done.items.some((item) => item.line_kind === "custom_good") ? (
+              // POS-CUSTOM-01: un producto escrito a mano no se entregó al cobrar; el pedido lo espera.
+              <p data-custom-delivery-pending className="rounded-lg border border-warning-border bg-warning-surface px-3 py-2 text-warning">
+                Entrega pendiente: esta venta tiene productos personalizados. Registra la entrega en el pedido
+                #{done.order_id} cuando el cliente se los lleve.
+              </p>
+            ) : null}
             <p className="pt-2">Subtotal: {money(done.subtotal)}</p>
             {Number(done.discount) > 0 ? (
               <p>
@@ -1023,7 +1043,7 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
           </p>
         ) : null}
 
-        {lines.length || customer || receiptType ? <PosSaleSteps steps={steps} onGo={goStep} /> : null}
+        {basketSize || customer || receiptType ? <PosSaleSteps steps={steps} onGo={goStep} /> : null}
 
         <div className="grid gap-4 lg:grid-cols-[1fr_22rem]">
           {/* --- entrada --------------------------------------------- */}
@@ -1236,12 +1256,13 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
               <p className="text-[11px] font-semibold uppercase tracking-widest text-muted">
                 Carrito
               </p>
-              {lines.length ? (
+              {basketSize ? (
                 <button
                   type="button"
                   onClick={() => {
                     if (window.confirm("¿Vaciar el carrito?")) {
                       setLines([]);
+                      setCustomLines([]);
                       focusScan();
                     }
                   }}
@@ -1252,7 +1273,7 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
               ) : null}
             </div>
 
-            {lines.length === 0 ? (
+            {basketSize === 0 ? (
               <p className="py-8 text-center text-sm text-muted">
                 Escanea un producto para empezar.
               </p>
@@ -1369,6 +1390,14 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
                 ))}
               </div>
             )}
+
+            {/* POS-CUSTOM-01: lo que no está en el catálogo, en la misma venta. */}
+            <PosCustomLines
+              lines={customLines}
+              onChange={setCustomLines}
+              allowed={Boolean(context?.can_sell_custom_lines)}
+              disabled={branch === null || charging}
+            />
 
             {/* --- cliente --------------------------------------------- */}
             <h3 id="pos-step-customer" className="flex scroll-mt-24 items-center gap-2 border-t border-bd-border pt-3 text-[11px] font-semibold uppercase tracking-widest text-muted">
@@ -1768,7 +1797,7 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
               type="button"
               disabled={
                 charging ||
-                lines.length === 0 ||
+                basketSize === 0 ||
                 branch === null ||
                 !terms ||
                 (needsRealConfirmation && !realConfirmedNow) ||
@@ -1791,7 +1820,7 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
           </div>
         </div>
       </div>
-      {lines.length > 0 ? (
+      {basketSize > 0 ? (
         <>
           {/* SALES-UX-02: en un móvil la revisión queda lejos del escáner; esta barra siempre dice cuánto es y lleva a ella. */}
           <div className="h-16 lg:hidden" aria-hidden="true" />

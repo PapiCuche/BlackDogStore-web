@@ -3,7 +3,8 @@
 import { unitLabel } from "../../lib/unit-entry";
 
 type SoldItem = {
-  product: number;
+  /** POS-CUSTOM-01: null en una línea personalizada (nunca lleva equipos). */
+  product: number | null;
   name: string;
   units?: { serial_number: string; imei: string; imei2: string; method: string }[];
 };
