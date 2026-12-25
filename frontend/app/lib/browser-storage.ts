@@ -36,6 +36,8 @@ export const STORAGE_KEYS = {
   "storefront_coupon": { area: "session", holds: "the coupon typed in the cart" },
   "blackdog_coupon": { area: "session", holds: "the coupon typed in the cart, legacy name" },
   "bd.checkout.begun": { area: "session", holds: "whether the checkout was already measured" },
+  // POS-QUICK-ITEM-01: one use, removed when read, ignored after ten minutes — kept out of the URL and server logs.
+  "bds-pos-prefill:": { area: "local", holds: "a till article's typed name and price for «Guardar para futuras ventas» (one use, 10 min)", prefix: true },
 } as const satisfies Record<string, Entry>;
 
 function entryFor(area: StorageArea, key: string): Entry | null {
@@ -71,4 +73,31 @@ export function storageSet(which: StorageArea, key: string, value: string): void
 export function storageRemove(which: StorageArea, key: string): void {
   allowed(which, key);
   area(which).removeItem(key);
+}
+
+/**
+ * Remove the keys under a LISTED prefix that `shouldRemove` says (all of them without it). Only a registered prefix
+ * entry may be swept: a sweep never reaches a key that is not in this file. Returns how many were removed.
+ */
+export function storageSweep(
+  which: StorageArea, prefix: string, shouldRemove: (key: string, value: string | null) => boolean = () => true,
+): number {
+  const entry = (STORAGE_KEYS as Record<string, Entry>)[prefix];
+  if (!entry || !entry.prefix || entry.area !== which) {
+    throw new Error(`browser-storage: «${prefix}» is not a listed ${which} storage prefix`);
+  }
+  const store = area(which);
+  const keys: string[] = [];
+  for (let index = 0; index < store.length; index += 1) {
+    const key = store.key(index);
+    if (key !== null && key.startsWith(prefix)) keys.push(key);
+  }
+  let removed = 0;
+  for (const key of keys) {
+    if (shouldRemove(key, store.getItem(key))) {
+      store.removeItem(key);
+      removed += 1;
+    }
+  }
+  return removed;
 }

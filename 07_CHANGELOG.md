@@ -3,6 +3,12 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-25 — POS-QUICK-ITEM-01: artículo rápido (rama, sin fusionar)
+
+- Caja: «+ Agregar artículo rápido» para accesorios, equipos, repuestos, servicios u otros artículos no registrados,
+  con atajo desde la búsqueda vacía, motivo obligatorio para equipos y «Guardar para futuras ventas» hacia
+  «Registrar artículo» sin publicar. Sin migraciones.
+
 ## 2026-12-24 — POS-CUSTOM-01: venta personalizada en caja (rama, sin fusionar)
 
 - Caja: «Agregar producto o servicio personalizado», con boleta, factura o nota de venta y mezclado con el

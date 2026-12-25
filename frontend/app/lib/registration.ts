@@ -11,6 +11,7 @@
  * aunque el borrador lo tenga, y el servidor respondería 403 si llegara.
  */
 
+import type { PosPrefillStore } from "./pos-prefill";
 import { API_BASE } from "./api";
 import { fetchWithAuth } from "./auth";
 
@@ -140,6 +141,42 @@ export type RegistrationDraft = {
   supplier_name: string;
   offer: OfferDraft;
 };
+
+/**
+ * POS-QUICK-ITEM-01 · B — the draft «Guardar para futuras ventas» opens from the till: the typed name and price, an
+ * accessory when the till said so (a device chooses its own kind), and NEVER shown online by default. Everything else
+ * is the ordinary registration, with its own validations and permissions.
+ *
+ * The URL carries only a one-use key (`prefill`); the text waits in this browser's local storage, is removed when
+ * read, and is ignored after ten minutes. `null` when the URL is not from the till or the key is gone or stale.
+ */
+const POS_PREFILL_TTL_MS = 10 * 60 * 1000;
+
+export function draftFromPos(
+  search: string, store: Pick<PosPrefillStore, "get" | "remove"> | null, now = Date.now(),
+): Partial<RegistrationDraft> | null {
+  const params = new URLSearchParams(search);
+  const token = params.get("prefill") ?? "";
+  if (params.get("from") !== "pos" || !token || !store) return null;
+  let raw: string | null = null;
+  try {
+    raw = store.get(token);
+    store.remove(token);
+  } catch {
+    return null;
+  }
+  if (!raw) return null;
+  let data: { name?: unknown; price?: unknown; type?: unknown; at?: unknown };
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof data.at !== "number" || now - data.at > POS_PREFILL_TTL_MS || now < data.at) return null;
+  const name = typeof data.name === "string" ? data.name.split(/\s+/).filter(Boolean).join(" ").slice(0, 255) : "";
+  const price = typeof data.price === "string" && /^\d+(\.\d{1,2})?$/.test(data.price) ? data.price : "";
+  return { name, price, show_online: false, ...(data.type === "accessory" ? { kind: "accessory" as ArticleKind } : {}) };
+}
 
 export const emptyUnit = (): UnitDraft => ({ serial_number: "", imei: "", imei2: "", cost: "" });
 

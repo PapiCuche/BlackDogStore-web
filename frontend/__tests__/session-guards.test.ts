@@ -145,6 +145,8 @@ describe('the preferences people already have keep working (owner, point 7)', ()
       'storefront_coupon': 'session',
       'blackdog_coupon': 'session',
       'bd.checkout.begun': 'session',
+      // POS-QUICK-ITEM-01: new, one use (registered on purpose, not a renamed old key).
+      'bds-pos-prefill:': 'local',
     });
   });
 

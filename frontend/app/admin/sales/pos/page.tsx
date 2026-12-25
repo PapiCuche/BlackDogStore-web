@@ -196,6 +196,15 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
   const [scan, setScan] = useState("");
   const [term, setTerm] = useState("");
   const [found, setFound] = useState<PosProduct[]>([]);
+  // POS-QUICK-ITEM-01: the term whose search has ANSWERED (empty or not), so «no está en el catálogo» is never
+  // said while the search is still running.
+  const [searchedFor, setSearchedFor] = useState("");
+  const [quickStart, setQuickStart] = useState<{ description: string; nonce: number } | null>(null);
+  // The search term goes only when the form really opened with it; otherwise the cashier keeps what was typed.
+  const forgetQuickStart = useCallback((opened: boolean) => {
+    setQuickStart(null);
+    if (opened) setTerm("");
+  }, []);
 
   // --- the enriched sale ---------------------------------------------------
   const [customer, setCustomer] = useState<CustomerRow | null>(null);
@@ -406,14 +415,21 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
     const timer = setTimeout(() => {
       if (branch === null || term.trim().length < 2) {
         setFound([]);
+        setSearchedFor("");
         return;
       }
       void (async () => {
         try {
           const results = await posSearch(companyId, branch, term.trim());
-          if (!cancelled) setFound(results);
+          if (!cancelled) {
+            setFound(results);
+            setSearchedFor(`${branch}:${term.trim()}`);
+          }
         } catch {
-          if (!cancelled) setFound([]);
+          if (!cancelled) {
+            setFound([]);
+            setSearchedFor("");
+          }
         }
       })();
     }, 250);
@@ -648,6 +664,7 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
       setDone(result);
       setLines([]);
       setCustomLines([]);
+      setQuickStart(null);
       setTerms(false);
       setRealConfirmed(false);
       setCustomer(null);
@@ -1236,6 +1253,24 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
               </div>
             ) : null}
 
+            {/* POS-QUICK-ITEM-01: lo buscado no está en el catálogo → venderlo como artículo rápido, con lo escrito. */}
+            {context?.can_sell_custom_lines && found.length === 0 && term.trim().length >= 3
+              && searchedFor === `${branch}:${term.trim()}` ? (
+              <div data-quick-item-hint className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-bd-border bg-surface px-4 py-3 text-sm">
+                <span className="text-muted">«{term.trim()}» no está en el catálogo.</span>
+                <button
+                  type="button"
+                  className={internalButtonClass}
+                  onClick={() => {
+                    setQuickStart({ description: term.trim(), nonce: Date.now() });
+                    document.getElementById("pos-step-products")?.scrollIntoView({ behavior: "smooth", block: "start" });
+                  }}
+                >
+                  + Agregar artículo rápido
+                </button>
+              </div>
+            ) : null}
+
             {/* CATALOG-REFERENCE-01 · PR F — el mismo catálogo: modelo → capacidad → color → SIM/región. */}
             <PosDevicePicker
               companyId={companyId}
@@ -1399,6 +1434,9 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
               onChange={setCustomLines}
               allowed={Boolean(context?.can_sell_custom_lines)}
               disabled={branch === null || charging}
+              canSaveForLater={capabilities.includes("products.manage")}
+              start={quickStart}
+              onStarted={forgetQuickStart}
             />
 
             {/* --- cliente --------------------------------------------- */}

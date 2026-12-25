@@ -206,3 +206,54 @@ Queda como decisión:
   de la venta.
 - El informe de márgenes las agrupa bajo «Producto personalizado» como «costo pendiente». Es correcto, pero se
   puede separar si el propietario lo pide.
+
+## 9. Artículo rápido (POS-QUICK-ITEM-01)
+
+Orden del propietario del 2026-12-25: vender rápido **cualquier** artículo no registrado (accesorios, equipos,
+repuestos, servicios u otros), no sólo equipos.
+
+**Auditoría:** POS-CUSTOM-01 ya era genérico. Admite cualquier descripción, así que un cargador, una funda, una
+mica, un cable, un repuesto o un servicio ya se vendían. Faltaban la etiqueta, el tipo de artículo, el atajo desde
+la búsqueda, un control propio para equipos y el camino a «guardar para futuras ventas». Por eso **no se amplía la
+base de datos**.
+
+**Cambios:**
+
+- **Botón** «+ Agregar artículo rápido» con cinco tipos: accesorio, equipo, repuesto, servicio y otro.
+  - El tipo decide la clase de línea: un servicio es servicio (`ZZ`); lo demás es producto (`NIU`).
+  - Viaja como `category`. Si contradice `kind`, se rechaza.
+  - Forma parte de la huella de idempotencia sólo cuando viene, y la auditoría cuenta los tipos.
+  - **No se guarda en la línea:** guardarlo para informes sería una columna nueva (propuesta D-CUS-11).
+- **Búsqueda sin resultados:** «"…" no está en el catálogo · + Agregar artículo rápido» abre el formulario con lo
+  escrito.
+- **Equipo no registrado:** exige el motivo por el que no entra al inventario (10 caracteres o más, por ejemplo
+  «consignación»). Sigue rechazando un IMEI o una serie registrados. La pantalla recuerda que un equipo de la tienda
+  se ingresa primero al inventario.
+- **«Guardar para futuras ventas» (función B):** ya existía un alta rápida, «Registrar artículo» (COMMERCE-ADMIN-UX-01).
+  - El enlace la abre en otra pestaña con el nombre y el precio escritos, como accesorio cuando corresponde, y
+    **oculta en la tienda** (`show_online` desactivado).
+  - Desde ahí se aplican sus validaciones de categoría, precio, stock y permisos de siempre.
+  - Requiere `products.manage` y nunca se ofrece para un servicio.
+  - No convierte la venta ya hecha: la línea sigue siendo personalizada.
+- **Sin cambios:** unidad fija por clase (D-CUS-4), descuento sólo por venta (D-CUS-3) y sólo operaciones
+  gravadas (D-CUS-2).
+
+**Revisión independiente de #557:** sin bloqueantes. Corregido:
+- el formulario ya no se reabre con la búsqueda anterior tras «Nueva venta»: el pedido se consume una vez y nunca
+  pisa una línea en edición;
+- un tipo o una clase que no es texto se rechaza (antes daba un error 500);
+- la descripción de «Guardar para futuras ventas» ya no viaja en la URL (historial, registros del servidor). Queda en
+  el almacenamiento local de ese navegador con una clave de un solo uso que caduca a los 10 minutos, registrada en
+  `browser-storage.ts`. Se borra si nadie la abrió a tiempo (al preparar otra, al abrir «Registrar artículo»), y todas
+  se borran al cerrar la sesión y al iniciar otra;
+- «Registrar artículo» sólo salta al paso de datos si la persona puede registrar ese tipo;
+- el aviso «no está en el catálogo» se ata a la sucursal de la búsqueda;
+- «Revisar la venta» dice «Artículo rápido · <tipo>».
+
+**El tipo lo declara la caja.** El motivo de un equipo es un control de proceso, no de seguridad: una línea «Otro»
+no lo pide. Lo que impide vender un equipo del inventario fuera de él es el rechazo de IMEI y serie, que se aplica
+sea cual sea el tipo.
+
+| Código | Pregunta | Mientras tanto |
+|---|---|---|
+| D-CUS-11 | ¿Guardar el tipo de artículo en la línea para informes por tipo? | sólo en la auditoría |

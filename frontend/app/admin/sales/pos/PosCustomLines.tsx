@@ -1,7 +1,10 @@
 "use client";
 
 /**
- * POS-CUSTOM-01 — «Agregar producto o servicio personalizado» (docs/adr-pos-custom-lines.md).
+ * POS-CUSTOM-01 + POS-QUICK-ITEM-01 — «+ Agregar artículo rápido» (docs/adr-pos-custom-lines.md §9).
+ *
+ * Cualquier accesorio, equipo, repuesto, servicio u otro artículo que el catálogo todavía no tiene, en pocos pasos:
+ * tipo, descripción, cantidad y precio. No crea ficha, foto, categoría, variante ni publicación.
  *
  * Lo que el catálogo no tiene, escrito por quien cobra y sumado a la misma venta. Se cobra con el mismo
  * comprobante y el mismo total que el resto de la cesta, pero nunca descuenta ni crea stock, y un producto
@@ -9,20 +12,22 @@
  * permiso `sales.pos.custom_lines`; el servidor lo vuelve a decidir.
  */
 
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
+import { browserPosPrefill, sweepPosPrefill } from "../../../lib/pos-prefill";
 import { internalButtonClass, internalInputClass, internalPrimaryButtonClass } from "../../components/internal-ui";
 import {
-  CUSTOM_DESCRIPTION_MAX, CUSTOM_LINES_MAX, CUSTOM_NOTE_MAX, CUSTOM_REFERENCE_MAX, customAvailabilityLabel,
-  customKindLabel, customLineProblem, customLineTotal, customUnitLabel, emptyCustomLine,
-  type CustomLineDraft, type CustomLineKind,
+  CUSTOM_DESCRIPTION_MAX, CUSTOM_LINES_MAX, CUSTOM_NOTE_MAX, CUSTOM_REFERENCE_MAX, DEVICE_REASON_MIN, QUICK_CATEGORIES,
+  categoryLabel, customAvailabilityLabel, customLineProblem, customLineTotal, customUnitLabel, emptyCustomLine,
+  kindOf, stashForLater, type CustomLineDraft,
 } from "../../lib/pos-custom-lines";
 
 function money(value: number) {
   return value.toLocaleString("es-PE", { style: "currency", currency: "PEN" });
 }
 
-function CustomLineForm({ initial, onSave, onCancel }: {
+function CustomLineForm({ initial, editingExisting, onSave, onCancel }: {
   initial: CustomLineDraft;
+  editingExisting: boolean;
   onSave: (line: CustomLineDraft) => void;
   onCancel: () => void;
 }) {
@@ -34,7 +39,7 @@ function CustomLineForm({ initial, onSave, onCancel }: {
 
   return (
     <form
-      aria-label="Producto o servicio personalizado"
+      aria-label="Artículo rápido"
       className="space-y-3 rounded-lg border border-bd-border bg-background p-3"
       onSubmit={(event) => {
         event.preventDefault();
@@ -42,14 +47,21 @@ function CustomLineForm({ initial, onSave, onCancel }: {
         if (!problem) onSave(line);
       }}
     >
-      <fieldset className="flex gap-2">
-        <legend className="sr-only">Tipo</legend>
-        {(["good", "service"] as CustomLineKind[]).map((kind) => (
-          <label key={kind} className="flex flex-1 cursor-pointer items-center gap-2 rounded-lg border border-bd-border px-3 py-2 text-sm text-foreground has-[:checked]:border-foreground/40">
-            <input type="radio" name={`${id}-kind`} checked={line.kind === kind} onChange={() => set({ kind })} />
-            {kind === "good" ? "Producto físico" : "Servicio"}
-          </label>
-        ))}
+      <fieldset>
+        <legend className="mb-1 text-[11px] font-semibold text-muted">Tipo de artículo</legend>
+        <div className="flex flex-wrap gap-2">
+          {QUICK_CATEGORIES.map((option) => (
+            <label key={option.value} className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-bd-border px-3 py-2 text-sm text-foreground has-[:checked]:border-foreground/40 has-[:checked]:bg-foreground/[0.04]">
+              <input
+                type="radio"
+                name={`${id}-category`}
+                checked={line.category === option.value}
+                onChange={() => set({ category: option.value, kind: kindOf(option.value) })}
+              />
+              {option.label}
+            </label>
+          ))}
+        </div>
       </fieldset>
 
       <label className="block space-y-1">
@@ -61,7 +73,8 @@ function CustomLineForm({ initial, onSave, onCancel }: {
           value={line.description}
           onChange={(event) => set({ description: event.target.value })}
           className={internalInputClass}
-          placeholder={line.kind === "good" ? "Ej.: Adaptador de corriente importado" : "Ej.: Configuración y migración de datos"}
+          autoFocus
+          placeholder={line.kind === "good" ? "Ej.: Cargador 20 W, funda silicona, batería compatible" : "Ej.: Instalación de mica, configuración"}
         />
         <span className="block text-right text-[10px] text-muted">{line.description.length}/{CUSTOM_DESCRIPTION_MAX}</span>
       </label>
@@ -116,14 +129,25 @@ function CustomLineForm({ initial, onSave, onCancel }: {
           <p className="text-[11px] text-muted">
             La venta queda con entrega pendiente: regístrala en el pedido cuando el cliente se lo lleve.
           </p>
-          <p className="text-[11px] text-muted">
-            ¿Es un equipo con IMEI o serie? Ingrésalo primero en inventario y véndelo desde el catálogo.
-          </p>
+          {line.category === "device" ? (
+            <p role="note" className="rounded-lg border border-warning-border bg-warning-surface px-2 py-1.5 text-[11px] text-warning">
+              Un equipo de la tienda se ingresa primero en inventario (con su IMEI o serie) y se vende desde el
+              catálogo. Usa el artículo rápido sólo para un equipo que no entra al stock, e indica el motivo.
+            </p>
+          ) : (
+            <p className="text-[11px] text-muted">
+              ¿Es un equipo con IMEI o serie? Ingrésalo primero en inventario y véndelo desde el catálogo.
+            </p>
+          )}
         </fieldset>
       ) : null}
 
       <label className="block space-y-1">
-        <span className="text-[11px] font-semibold text-muted">Observaciones internas (no van en el comprobante)</span>
+        <span className="text-[11px] font-semibold text-muted">
+          {line.category === "device"
+            ? `Motivo por el que no entra al inventario (obligatorio, ${DEVICE_REASON_MIN}+ caracteres)`
+            : "Observaciones internas (no van en el comprobante)"}
+        </span>
         <input
           maxLength={CUSTOM_NOTE_MAX}
           value={line.note}
@@ -148,26 +172,47 @@ function CustomLineForm({ initial, onSave, onCancel }: {
       <div className="flex justify-end gap-2">
         <button type="button" onClick={onCancel} className={internalButtonClass}>Cancelar</button>
         <button type="submit" className={internalPrimaryButtonClass}>
-          {initial.description ? "Guardar línea" : "Agregar a la venta"}
+          {editingExisting ? "Guardar línea" : "Agregar a la venta"}
         </button>
       </div>
     </form>
   );
 }
 
-export function PosCustomLines({ lines, onChange, allowed, disabled = false }: {
+export function PosCustomLines({
+  lines, onChange, allowed, disabled = false, canSaveForLater = false, start = null, onStarted,
+}: {
   lines: CustomLineDraft[];
   onChange: (lines: CustomLineDraft[]) => void;
   /** `can_sell_custom_lines` del contexto de la caja. */
   allowed: boolean;
   disabled?: boolean;
+  /** `products.manage`: ofrece «Guardar para futuras ventas» en el alta rápida que ya existe. */
+  canSaveForLater?: boolean;
+  /** La búsqueda no encontró nada: abre el formulario con lo buscado. `nonce` distingue dos pedidos iguales. */
+  start?: { description: string; nonce: number } | null;
+  /** The start was used (or refused): the caller forgets it, so a later mount never replays an old search. */
+  onStarted?: (opened: boolean) => void;
 }) {
   const [editing, setEditing] = useState<CustomLineDraft | null>(null);
-  if (!allowed && lines.length === 0) return null;
+  const [notice, setNotice] = useState<string | null>(null);
   const full = lines.length >= CUSTOM_LINES_MAX;
+  useEffect(() => {
+    if (!start) return;
+    const timer = setTimeout(() => {
+      // Never over a line being edited, nor where no line may be added now; consumed either way.
+      const open = allowed && !disabled && !full && editing === null;
+      if (open) setEditing(emptyCustomLine("good", "accessory", start.description));
+      else if (editing !== null) setNotice("Termina o cancela la línea que estás editando para agregar otra.");
+      onStarted?.(open);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [start, allowed, disabled, full, editing, onStarted]);
+  if (!allowed && lines.length === 0) return null;
 
   return (
     <div className="space-y-2" data-custom-lines>
+      {notice ? <p role="status" className="text-[11px] text-warning">{notice}</p> : null}
       {lines.map((line) =>
         editing?.key === line.key ? null : (
           <div key={line.key} className="rounded-lg bg-background p-3">
@@ -175,9 +220,27 @@ export function PosCustomLines({ lines, onChange, allowed, disabled = false }: {
               <div className="min-w-0">
                 <p className="break-words text-sm text-foreground">{line.description}</p>
                 <p className="text-[11px] text-muted">
-                  {customKindLabel(line.kind)}
+                  Artículo rápido · {categoryLabel(line.category)}
                   {line.kind === "good" ? ` · ${customAvailabilityLabel(line.availability)}` : ""}
                 </p>
+                {canSaveForLater && line.kind !== "service" ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      // The text waits in this browser under a one-use key; the URL carries only the key.
+                      const token = typeof crypto !== "undefined" && "randomUUID" in crypto
+                        ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+                      sweepPosPrefill();
+                      const href = stashForLater(line, browserPosPrefill, token);
+                      // `window.open` with noopener returns null by design: no success check here.
+                      if (href) window.open(href, "_blank", "noopener");
+                      else setNotice("Este navegador no permitió preparar el registro. Abre «Registrar artículo» desde Productos.");
+                    }}
+                    className="block text-left text-[11px] text-muted underline underline-offset-2 hover:text-foreground"
+                  >
+                    Guardar para futuras ventas
+                  </button>
+                ) : null}
               </div>
               <div className="flex shrink-0 gap-2">
                 <button
@@ -212,6 +275,7 @@ export function PosCustomLines({ lines, onChange, allowed, disabled = false }: {
         <CustomLineForm
           key={editing.key}
           initial={editing}
+          editingExisting={lines.some((line) => line.key === editing.key)}
           onCancel={() => setEditing(null)}
           onSave={(saved) => {
             const exists = lines.some((line) => line.key === saved.key);
@@ -223,10 +287,10 @@ export function PosCustomLines({ lines, onChange, allowed, disabled = false }: {
         <button
           type="button"
           disabled={disabled || full}
-          onClick={() => setEditing(emptyCustomLine("good"))}
+          onClick={() => setEditing(emptyCustomLine("good", "accessory"))}
           className={`${internalButtonClass} w-full`}
         >
-          {full ? `Máximo ${CUSTOM_LINES_MAX} líneas personalizadas` : "+ Agregar producto o servicio personalizado"}
+          {full ? `Máximo ${CUSTOM_LINES_MAX} artículos rápidos` : "+ Agregar artículo rápido"}
         </button>
       ) : null}
     </div>

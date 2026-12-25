@@ -1,5 +1,6 @@
 "use client";
 
+import { QUICK_CATEGORIES, categoryLabel, type QuickCategory } from "../../lib/pos-custom-lines";
 import type { PosPreview } from "../../lib/internal-api";
 import type { PickedUnit, PosLine } from "../../lib/unit-entry";
 import { fiscalBadge } from "./PosReceiptSelector";
@@ -71,7 +72,9 @@ export function PosReviewPanel({ lines, preview, error = null, customerName, sel
               <div className="min-w-0">
                 <p className="break-words text-foreground">{row.description}</p>
                 <p className="text-[11px] text-muted">
-                  {row.kind === "service" ? "Servicio personalizado" : "Producto personalizado"}
+                  {["Artículo rápido",
+                    row.category && QUICK_CATEGORIES.some((o) => o.value === row.category) ? categoryLabel(row.category as QuickCategory) : row.kind === "service" ? "Servicio" : ""]
+                    .filter(Boolean).join(" · ")}
                   {row.availability === "on_order" ? " · Bajo pedido" : row.availability === "to_deliver" ? " · Entrega por registrar" : ""}
                 </p>
               </div>

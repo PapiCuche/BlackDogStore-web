@@ -1426,6 +1426,8 @@ export type PosPreview = {
 /** POS-CUSTOM-01: una línea que no está en el catálogo, tal como la escribió quien cobra. */
 export type PosCustomLineInput = {
   kind: "good" | "service";
+  /** POS-QUICK-ITEM-01: el tipo de artículo; decide `kind` (un servicio es servicio, lo demás producto). */
+  category?: "accessory" | "device" | "spare_part" | "service" | "other";
   description: string;
   quantity: number;
   /** Con IGV, dos decimales como máximo. */
@@ -1439,6 +1441,7 @@ export type PosCustomLineInput = {
 
 export type PosCustomLinePriced = {
   kind: "good" | "service";
+  category?: "" | "accessory" | "device" | "spare_part" | "service" | "other";
   description: string;
   quantity: number;
   unit_price: string;
