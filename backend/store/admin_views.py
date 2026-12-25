@@ -733,7 +733,8 @@ class AdminProductListView(APIView):
 
         # Born scoped: every filter below narrows within the tenant.
         products = filter_admin_products(
-            Product.objects.filter(company=company).select_related('category').order_by('-created_at'),
+            # POS-CUSTOM-01: the system products of the custom lines are no catalogue row.
+            Product.objects.filter(company=company, system_role='').select_related('category').order_by('-created_at'),
             request.query_params, company=company,
         )
         # What each row lacks to be published, without a query per row.
@@ -899,7 +900,7 @@ class AdminProductDetailView(APIView):
             return error
         # A product of another tenant answers exactly like one that does not exist.
         product = get_object_or_404(
-            Product.objects.select_related('category').filter(company=company), pk=pk,
+            Product.objects.select_related('category').filter(company=company, system_role=''), pk=pk,
         )
         return Response(_product_detail_payload(request, product))
 
@@ -915,7 +916,7 @@ class AdminProductDetailView(APIView):
         # one waits for the other and each sees what the other left.
         product = get_object_or_404(
             Product.objects.select_for_update(of=('self',))
-            .select_related('category').filter(company=company), pk=pk,
+            .select_related('category').filter(company=company, system_role=''), pk=pk,
         )
 
         # PHASE 2D — STOCK IS NOT AN EDITABLE PRODUCT FIELD.

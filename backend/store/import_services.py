@@ -373,8 +373,9 @@ class CatalogueIndex:
         self.ambiguous_names = set()
         # Every product of THIS company: what an «Identificador» may name.
         self.product_ids: set[int] = set()
+        # POS-CUSTOM-01: a system product of the custom lines is nothing an importer may name.
         for product_id, name in Product.objects.filter(
-            company=company,
+            company=company, system_role='',
         ).values_list('pk', 'name'):
             self.product_ids.add(product_id)
             key = ' '.join(str(name).split()).lower()

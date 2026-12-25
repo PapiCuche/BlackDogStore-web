@@ -254,6 +254,11 @@ CAPABILITY_LIST: tuple[Capability, ...] = (
     _cap('sales.discounts.apply', 'sales', 'Aplicar descuentos manuales',
          'Descontar un porcentaje o un monto fuera de una promoción configurada.',
          STATUS_ACTIVE),
+    # POS-CUSTOM-01 (docs/adr-pos-custom-lines.md). Typing what is sold and what it costs is not working a till:
+    # an explicit grant, outside every preset (D-CUS-1, pending). The catalogue's prices stay untouchable.
+    _cap('sales.pos.custom_lines', 'sales', 'Vender productos o servicios personalizados',
+         'Agregar en caja líneas que no están en el catálogo, con su descripción, cantidad y precio. '
+         'Nunca descuentan ni crean stock, y cada venta queda registrada.', STATUS_ACTIVE),
     _cap('sales.commissions.view', 'sales', 'Ver comisiones',
          'Consultar comisiones devengadas por vendedor.', STATUS_ACTIVE),
     _cap('sales.commissions.manage', 'sales', 'Configurar comisiones',
@@ -559,6 +564,9 @@ TRADE_IN_EVIDENCE_CODES: frozenset[str] = frozenset({'sales.tradein.evidence_hol
 #: MEDIA-OPT-01 · C+D: holding a device's photos out of the sold-device photo policy. Explicit grant.
 UNIT_EVIDENCE_CODES: frozenset[str] = frozenset({'inventory.units.evidence_hold'})
 
+#: POS-CUSTOM-01: selling custom lines at the till. Explicit grant (D-CUS-1).
+POS_CUSTOM_LINE_CODES: frozenset[str] = frozenset({'sales.pos.custom_lines'})
+
 #: Assignable, but never handed out by a preset: somebody grants them on purpose
 #: from Roles (FINANCE-OBLIGATIONS-01, owner's P3, provisional). Neither the
 #: `Administrador` preset nor the pre-RBAC legacy admin/superadmin matrix
@@ -582,6 +590,8 @@ EXPLICIT_GRANT_CODES: frozenset[str] = frozenset({
     *TRADE_IN_EVIDENCE_CODES,
     # MEDIA-OPT-01 · C+D: the same rule for a device's photos.
     *UNIT_EVIDENCE_CODES,
+    # POS-CUSTOM-01 (D-CUS-1): not Ventas, not the default Administrador.
+    *POS_CUSTOM_LINE_CODES,
 })
 #: Explicit grants that ONLY the platform master hands out (G6 P1, owner 2026-11-30): the master
 #: chooses the company's fiscal officer, one person at a time. Whoever holds them, even with

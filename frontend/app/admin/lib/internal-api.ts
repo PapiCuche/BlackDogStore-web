@@ -854,6 +854,8 @@ export type PosContext = {
    * covers the line, giving a `supply_reason`. Absent on older servers: false.
    */
   can_order_over_stock?: boolean;
+  /** POS-CUSTOM-01: puede agregar productos o servicios que no están en el catálogo. */
+  can_sell_custom_lines?: boolean;
   seller: { id: number; username: string; name: string };
   /** Empty unless the caller may reassign — staffing is not public. */
   sellers: PosSeller[];
@@ -965,7 +967,9 @@ export type PosSaleResult = {
   customer: string;
   commission: string | null;
   items: {
-    product: number; name: string; quantity: number; price: string;
+    /** POS-CUSTOM-01: `null` en una línea personalizada (`line_kind` lo dice), nombrada por su descripción. */
+    product: number | null; name: string; quantity: number; price: string;
+    line_kind?: "catalog" | "custom_good" | "custom_service";
     /** Los equipos que salieron en esta línea, como se identificaron. */
     units?: { serial_number: string; imei: string; imei2: string; method: string }[];
   }[];
@@ -1415,6 +1419,32 @@ export type PosPreview = {
     on_order?: boolean;
     lead_time_days?: number | null;
   }[];
+  /** POS-CUSTOM-01: las líneas personalizadas, tal como las cobrará la venta. */
+  custom_lines?: PosCustomLinePriced[];
+};
+
+/** POS-CUSTOM-01: una línea que no está en el catálogo, tal como la escribió quien cobra. */
+export type PosCustomLineInput = {
+  kind: "good" | "service";
+  description: string;
+  quantity: number;
+  /** Con IGV, dos decimales como máximo. */
+  unit_price: string;
+  /** Sólo un producto: `to_deliver` (en tienda, entrega por registrar) o `on_order` (bajo pedido). */
+  availability?: "to_deliver" | "on_order";
+  tax_treatment?: "taxed";
+  note?: string;
+  reference?: string;
+};
+
+export type PosCustomLinePriced = {
+  kind: "good" | "service";
+  description: string;
+  quantity: number;
+  unit_price: string;
+  unit_code: string;
+  availability: "" | "to_deliver" | "on_order";
+  line_total: string;
 };
 
 export type PosSaleInput = {
@@ -1430,6 +1460,8 @@ export type PosSaleInput = {
   receipt_type?: string;
   branch: number;
   items: PosSaleLine[];
+  /** POS-CUSTOM-01: sólo con `can_sell_custom_lines`; nunca se mezclan con `items`. */
+  custom_lines?: PosCustomLineInput[];
   customer?: number | null;
   seller?: number | null;
   payment_method: string;

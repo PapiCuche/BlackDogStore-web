@@ -77,6 +77,7 @@ def context_payload(
     can_manage_customers: bool, can_assign_seller: bool,
     can_apply_discount: bool, can_view_commissions: bool, sellers, receipt_options=None,
     can_order_over_stock: bool = False,
+    can_sell_custom_lines: bool = False,
 ) -> dict:
     """
     What this till may do, before it opens.
@@ -108,6 +109,8 @@ def context_payload(
         'can_view_commissions': can_view_commissions,
         # Owner, 2026-10-15: may sell on order a line the shelf covers, with a reason.
         'can_order_over_stock': can_order_over_stock,
+        # POS-CUSTOM-01: may add lines that are not in the catalogue.
+        'can_sell_custom_lines': can_sell_custom_lines,
         'seller': {
             'id': actor.pk,
             'username': actor.get_username(),
@@ -134,6 +137,12 @@ def default_branch_for(company, branches):
     if len(branches) == 1:
         return branches[0].pk
     return None
+
+
+def _custom_rows(priced) -> list[dict]:
+    from .pos_custom_lines import preview_rows
+
+    return preview_rows(priced.get('custom_lines') or [])
 
 
 def preview_payload(priced, *, may_see_commission: bool) -> dict:
@@ -163,6 +172,8 @@ def preview_payload(priced, *, may_see_commission: bool) -> dict:
             for a in priced['promotions']['applied']
         ],
         'total': str(priced['total']),
+        # POS-CUSTOM-01: the typed lines, as priced (no internal notes).
+        'custom_lines': _custom_rows(priced),
         # LO QUE EL OPERADOR LEE EN VOZ ALTA. Sale del mismo cálculo que hará la
         # venta, así que el ticket no puede imprimir otra cifra.
         'tax': {
@@ -282,8 +293,10 @@ def sale_payload(
         ),
         'items': [
             {
-                'product': i.product_id,
-                'name': i.product.name,
+                # POS-CUSTOM-01: a typed line is named by what was typed, never by its system product.
+                'product': None if i.is_custom else i.product_id,
+                'name': i.description_snapshot if i.is_custom else i.product.name,
+                'line_kind': i.line_kind,
                 'quantity': i.quantity,
                 'price': str(i.price),
                 # SERIAL-PICK-01: the devices this sale named, and how each was identified. A line that sold ONE
@@ -291,9 +304,9 @@ def sale_payload(
                 'units': [
                     {key: value for key, value in u.items() if key != 'unit_id'}
                     for u in identified.get(i.product_id, []) if not i.stock_unit_id or u['unit_id'] == i.stock_unit_id
-                ],
+                ] if not i.is_custom else [],
             }
-            for i in order.items.select_related('product').all()
+            for i in order.items.select_related('product').order_by('pk')
         ],
     }
     # EL TICKET LO IMPRIME LA TIENDA, NO EL NAVEGADOR. Si el local tiene una

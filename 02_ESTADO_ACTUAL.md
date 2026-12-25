@@ -3,6 +3,27 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-24 — POS-CUSTOM-01: venta personalizada en caja (PR abierto, sin fusionar ni desplegar)
+
+- **Producción:** sigue R24 `de2de49d` (esquema 0217). R25 `2de04cb1` sigue lista y sin desplegar; esta rama no la
+  toca.
+- **IMPLEMENTADO en rama `feat/pos-custom-lines`:** en caja se agregan productos físicos o servicios que no están en
+  el catálogo (descripción, cantidad entera, precio unitario con IGV, entrega para un producto, observación interna
+  y referencia), mezclados con productos del catálogo, y se cobran con nota de venta, boleta o factura. ADR
+  `docs/adr-pos-custom-lines.md`; instrucciones al personal `docs/manual-venta-personalizada.md`.
+- Línea de pedido (`OrderItem.line_kind`) que apunta a un producto de sistema oculto por empresa
+  (`Product.system_role`). Nunca escribe stock; un producto escrito deja la venta con entrega pendiente.
+- Mismo generador fiscal: el XML declara la descripción escrita y la unidad (`NIU` producto, `ZZ` servicio); las
+  líneas de catálogo no cambian. Numerar no es firmar: la firma al cobrar sigue siendo una decisión aparte (D-CUS-9).
+- Permiso nuevo `sales.pos.custom_lines`, de concesión explícita (ningún rol lo recibe solo).
+- **Migración 0218** (columnas con `db_default` e índice único parcial de `store_orderitem`). Vuelta atrás sólo de
+  código, conservando 0218.
+- **Pendientes del propietario:** D-CUS-1 a D-CUS-10 (ADR §4), en especial el preset del permiso, otros
+  tratamientos tributarios, devoluciones y adelantos.
+- **Incidente F001-62** (24/12): el servidor no falló; la factura quedó numerada, sin firmar ni enviar. Firmarla y
+  enviarla le corresponde al propietario desde el pedido #36, dentro del plazo de SUNAT. Sigue `generated` al
+  cierre de esta entrada.
+
 ## 2026-12-24 — R25: seguridad de imágenes y créditos (fusionado en `master`, sin desplegar)
 
 - **Producción:** sigue R24 `de2de49d` (esquema 0217).

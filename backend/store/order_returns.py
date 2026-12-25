@@ -50,7 +50,7 @@ from django.utils import timezone
 
 from . import order_cancellation as cancelling
 from .models import (
-    AdminAuditLog, Order, OrderRefund, OrderReturn, OrderReturnLine, StockMovement, StockUnit, UserProfile,
+    AdminAuditLog, Order, OrderItem, OrderRefund, OrderReturn, OrderReturnLine, StockMovement, StockUnit, UserProfile,
 )
 
 CAP_INVENTORY_ADJUST = 'inventory.adjust'
@@ -214,6 +214,14 @@ def order_blockers(order) -> list[dict]:
             'not_paid',
             'Sólo se devuelve un pedido pagado. '
             f'Este pedido figura como «{order.get_status_display().lower()}».')]
+    # POS-CUSTOM-01 (D-CUS-7, owner pending): a return is of the whole order, and what comes back of a line typed
+    # at the till — a service, a good that never was stock — has no rule yet. Refused with its reason, never
+    # guessed; cancelling the sale (`order_cancellation`) stays available.
+    if order.items.exclude(line_kind=OrderItem.LINE_CATALOG).exists():
+        return [_blocker(
+            'custom_lines',
+            'Esta venta tiene productos o servicios personalizados y su devolución todavía no está definida. '
+            'Consulta a un superior.')]
     if cancelling.mode_of(order) == cancelling.MODE_POS:
         return []                                    # a till sale is delivered at birth
     if not cancelling.ever_left(order):

@@ -851,7 +851,7 @@ class AdminProductVariantView(APIView):
         company, error = _manage(request)
         if error:
             return error
-        product = Product.objects.filter(company=company, pk=pk).first()
+        product = Product.objects.filter(company=company, pk=pk, system_role='').first()
         if product is None:
             return Response(_NOT_FOUND, status=status.HTTP_404_NOT_FOUND)
         option_ids = request.data.get('option_ids') or []
@@ -1010,7 +1010,7 @@ class AdminProductEnableSaleView(APIView):
         company, error = _manage(request)
         if error:
             return error
-        product = Product.objects.filter(company=company, pk=pk).first()
+        product = Product.objects.filter(company=company, pk=pk, system_role='').first()
         if product is None:
             return Response(_NOT_FOUND, status=status.HTTP_404_NOT_FOUND)
         publish = request.data.get('publish') is True

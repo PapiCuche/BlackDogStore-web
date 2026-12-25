@@ -59,6 +59,22 @@ class FiscalRuleError(ValueError):
     """Una regla tributaria incumplida, con el dato señalado."""
 
 
+_XML_CHAR = re.compile('[^\u0009\u000a\u000d\u0020-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]')
+
+
+def xml_text_problem(text: str) -> str | None:
+    """
+    Why `text` cannot go into the document's XML, or None (POS-CUSTOM-01).
+
+    lxml refuses a character outside XML 1.0 when the XML is BUILT, which is at signing. Checked when the document
+    is PREPARED, such a text unwinds the sale and its number instead of leaving a numbered document nobody can
+    sign. Only what breaks the XML: anything an XML holds keeps passing, as before.
+    """
+    if _XML_CHAR.search(text):
+        return 'tiene un carácter que un XML no admite'
+    return None
+
+
 def _fail(message: str) -> None:
     raise FiscalRuleError(message)
 
@@ -132,6 +148,9 @@ def validate(data: InvoiceData) -> None:
             _fail(f'Línea {i}: la cantidad debe ser mayor que cero.')
         if not line.description.strip():
             _fail(f'Línea {i}: falta la descripción del ítem.')
+        problem = xml_text_problem(line.description)
+        if problem:
+            _fail(f'Línea {i}: la descripción {problem}.')
 
     # CADA DESCUENTO LLEVA EL CÓDIGO DE SU NIVEL (Catálogo N.º 53 vigente).
     #
@@ -289,6 +308,9 @@ def validate_note(data) -> None:
             _fail(f'Línea {i}: la cantidad debe ser mayor que cero.')
         if not line.description.strip():
             _fail(f'Línea {i}: falta la descripción del ítem.')
+        problem = xml_text_problem(line.description)
+        if problem:
+            _fail(f'Línea {i}: la descripción {problem}.')
 
     try:
         data.check()

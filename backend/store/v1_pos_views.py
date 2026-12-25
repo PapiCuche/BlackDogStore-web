@@ -272,6 +272,11 @@ class V1PosPreviewView(V1PosSurfaceMixin, APIView):
             return _branch_error(exc)
 
         data = request.data
+        if data.get('custom_lines'):
+            # POS-CUSTOM-01: this API does not carry custom lines yet. Refused, never dropped: a till that sent
+            # them would otherwise charge a basket without them.
+            return Response({'detail': 'Esta versión de la caja no admite productos o servicios personalizados.',
+                             'code': 'custom_lines_unsupported'}, status=status.HTTP_400_BAD_REQUEST)
         try:
             priced = pos_services.build_pos_sale(
                 operator=request.user,
@@ -344,6 +349,11 @@ class V1PosSaleView(V1PosSurfaceMixin, APIView):
             return _branch_error(exc)
 
         data = request.data
+        if data.get('custom_lines'):
+            # POS-CUSTOM-01: this API does not carry custom lines yet. Refused, never dropped: a till that sent
+            # them would otherwise charge a basket without them.
+            return Response({'detail': 'Esta versión de la caja no admite productos o servicios personalizados.',
+                             'code': 'custom_lines_unsupported'}, status=status.HTTP_400_BAD_REQUEST)
         try:
             order, created = pos_services.create_pos_sale(
                 actor=request.user,

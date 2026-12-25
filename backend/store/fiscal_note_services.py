@@ -504,7 +504,8 @@ def _note_lines(note: FiscalDocument) -> tuple[Line, ...]:
             unit_price = (unit_value(rl.line_amount, rl.quantity) if has_discount
                           else rl.unit_price)
             lines.append(Line(
-                description=rl.description, quantity=rl.quantity, unit_code='NIU',
+                # POS-CUSTOM-01: the original's own unit (`ZZ` for a service line); `NIU` when it said none.
+                description=rl.description, quantity=rl.quantity, unit_code=rl.unit_code or 'NIU',
                 unit_price=unit_price, unit_price_with_tax=rl.unit_price_with_tax,
                 line_amount=rl.line_amount, tax_amount=rl.tax_amount,
                 tax_percent=percent))

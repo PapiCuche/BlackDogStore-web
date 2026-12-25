@@ -428,6 +428,16 @@ class OrderItemSerializer(serializers.ModelSerializer):
         fields = ['id', 'product', 'quantity', 'price']
 
     def to_representation(self, instance):
+        if instance.is_custom:
+            # POS-CUSTOM-01: a line typed at the till is what was typed. Its system product is nobody's page and
+            # has no picture: the closed shape, with the line's own description as the name.
+            fields = self.fields
+            return {
+                'id': instance.pk,
+                'product': {'id': instance.product_id, 'name': instance.description_snapshot, 'image_url': ''},
+                'quantity': fields['quantity'].to_representation(instance.quantity),
+                'price': fields['price'].to_representation(instance.price),
+            }
         if instance.product.is_sold_online:
             data = super().to_representation(instance)
             if instance.supply_origin == OrderItem.SUPPLY_SUPPLIER:
@@ -964,7 +974,8 @@ class AdminInventoryAdjustSerializer(serializers.Serializer):
 
 class AdminOrderItemSerializer(serializers.ModelSerializer):
     product_id = serializers.IntegerField(source='product.id', read_only=True)
-    product_name = serializers.CharField(source='product.name', read_only=True)
+    # POS-CUSTOM-01: a typed line is named by its own description, never by its system product.
+    product_name = serializers.SerializerMethodField()
     subtotal = serializers.SerializerMethodField()
     # DC3 — where the line's goods come from and how their supply goes. The
     # supplier's name is the panel's to see; its cost is not here (costs.view).
@@ -979,8 +990,14 @@ class AdminOrderItemSerializer(serializers.ModelSerializer):
                   'supply_origin', 'supply_status', 'supply_note', 'lead_time_days', 'supplier_offer_id',
                   'supplier_name', 'product_is_serialized', 'fulfillment_branch',
                   # ORDERITEM-SNAPSHOT-01 — what the line sold, frozen with it ('' / null: an old line).
-                  'description_snapshot', 'variant_snapshot', 'list_price_snapshot']
-        read_only_fields = ['description_snapshot', 'variant_snapshot', 'list_price_snapshot']
+                  'description_snapshot', 'variant_snapshot', 'list_price_snapshot',
+                  # POS-CUSTOM-01 — a line typed at the till: its kind, unit, delivery and internal notes.
+                  'line_kind', 'unit_code', 'custom_availability', 'custom_note', 'custom_reference']
+        read_only_fields = ['description_snapshot', 'variant_snapshot', 'list_price_snapshot',
+                            'line_kind', 'unit_code', 'custom_availability', 'custom_note', 'custom_reference']
+
+    def get_product_name(self, obj):
+        return obj.description_snapshot if obj.is_custom else obj.product.name
 
     def get_supplier_name(self, obj):
         offer = obj.supplier_offer if obj.supplier_offer_id else None
