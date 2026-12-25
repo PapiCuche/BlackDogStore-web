@@ -200,6 +200,7 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
   // said while the search is still running.
   const [searchedFor, setSearchedFor] = useState("");
   const [quickStart, setQuickStart] = useState<{ description: string; nonce: number } | null>(null);
+  const forgetQuickStart = useCallback(() => setQuickStart(null), []);
 
   // --- the enriched sale ---------------------------------------------------
   const [customer, setCustomer] = useState<CustomerRow | null>(null);
@@ -410,6 +411,7 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
     const timer = setTimeout(() => {
       if (branch === null || term.trim().length < 2) {
         setFound([]);
+        setSearchedFor("");
         return;
       }
       void (async () => {
@@ -417,7 +419,7 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
           const results = await posSearch(companyId, branch, term.trim());
           if (!cancelled) {
             setFound(results);
-            setSearchedFor(term.trim());
+            setSearchedFor(`${branch}:${term.trim()}`);
           }
         } catch {
           if (!cancelled) {
@@ -658,6 +660,7 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
       setDone(result);
       setLines([]);
       setCustomLines([]);
+      setQuickStart(null);
       setTerms(false);
       setRealConfirmed(false);
       setCustomer(null);
@@ -1248,7 +1251,7 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
 
             {/* POS-QUICK-ITEM-01: lo buscado no está en el catálogo → venderlo como artículo rápido, con lo escrito. */}
             {context?.can_sell_custom_lines && found.length === 0 && term.trim().length >= 3
-              && searchedFor === term.trim() ? (
+              && searchedFor === `${branch}:${term.trim()}` ? (
               <div data-quick-item-hint className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-bd-border bg-surface px-4 py-3 text-sm">
                 <span className="text-muted">«{term.trim()}» no está en el catálogo.</span>
                 <button
@@ -1430,6 +1433,7 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
               disabled={branch === null || charging}
               canSaveForLater={capabilities.includes("products.manage")}
               start={quickStart}
+              onStarted={forgetQuickStart}
             />
 
             {/* --- cliente --------------------------------------------- */}

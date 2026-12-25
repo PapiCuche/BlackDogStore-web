@@ -130,7 +130,8 @@ function Notice({ children }: { children: React.ReactNode }) {
 }
 
 export function ArticleRegistrationWizard({ access, companyId, branches, returnToReceive = false, initial }: Props) {
-  const [step, setStep] = useState<Step>(initial?.kind ? "product" : "kind");
+  // Straight to the data only when the kind the till chose is one this person may register (otherwise «Tipo» says why).
+  const [step, setStep] = useState<Step>(initial?.kind && kindState(initial.kind, access).enabled ? "product" : "kind");
   const [draft, setDraft] = useState<RegistrationDraft>(() => ({
     ...emptyDraft(), branch: branches[0] ? String(branches[0].id) : "", ...(initial ?? {}),
   }));

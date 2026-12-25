@@ -76,20 +76,32 @@ describe('PosCustomLines', () => {
     expect(screen.getByTestId('count')).toHaveTextContent('1');
   });
 
-  it('abre el formulario con lo que la búsqueda no encontró', async () => {
-    render(<PosCustomLines lines={[]} onChange={() => {}} allowed start={{ description: 'Mica privacidad', nonce: 1 }} />);
+  it('abre el formulario con lo que la búsqueda no encontró, una sola vez', async () => {
+    const onStarted = jest.fn();
+    const start = { description: 'Mica privacidad', nonce: 1 };
+    const { unmount } = render(<PosCustomLines lines={[]} onChange={() => {}} allowed start={start} onStarted={onStarted} />);
     expect(await screen.findByDisplayValue('Mica privacidad')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /agregar a la venta/i })).toBeInTheDocument();
+    expect(onStarted).toHaveBeenCalledTimes(1);
+    unmount();
+    // The caller forgot it (onStarted): a new mount (next sale) opens nothing.
+    render(<PosCustomLines lines={[]} onChange={() => {}} allowed start={null} onStarted={onStarted} />);
+    expect(screen.queryByDisplayValue('Mica privacidad')).toBeNull();
+  });
+
+  it('no abre el formulario si no se puede agregar ahora, pero consume el pedido', async () => {
+    const onStarted = jest.fn();
+    render(<PosCustomLines lines={[]} onChange={() => {}} allowed disabled start={{ description: 'Funda', nonce: 2 }} onStarted={onStarted} />);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(onStarted).toHaveBeenCalled();
+    expect(screen.queryByDisplayValue('Funda')).toBeNull();
   });
 
   it('ofrece guardar para futuras ventas sólo con permiso y nunca para un servicio', () => {
     const good = { ...emptyCustomLine('good', 'accessory', 'Cargador 20 W'), unitPrice: '35.40' };
     const service = { ...emptyCustomLine('service', 'service', 'Instalación de mica'), unitPrice: '10' };
     const { rerender } = render(<PosCustomLines lines={[good, service]} onChange={() => {}} allowed canSaveForLater />);
-    const links = screen.getAllByRole('link', { name: /guardar para futuras ventas/i });
-    expect(links).toHaveLength(1);
-    expect(links[0]).toHaveAttribute('href', expect.stringContaining('from=pos'));
+    expect(screen.getAllByRole('button', { name: /guardar para futuras ventas/i })).toHaveLength(1);
     rerender(<PosCustomLines lines={[good, service]} onChange={() => {}} allowed />);
-    expect(screen.queryByRole('link', { name: /guardar para futuras ventas/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /guardar para futuras ventas/i })).toBeNull();
   });
 });

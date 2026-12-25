@@ -146,4 +146,26 @@ out({'kinds': [i.line_kind for i in items], 'units': [i.unit_code for i in items
     await form.getByRole("button", { name: "Agregar a la venta" }).click();
     await expect(page.getByRole("region", { name: "Revisar la venta" }).getByText(term)).toBeVisible({ timeout: 15_000 });
   });
+
+  test("D · «Guardar para futuras ventas» abre Registrar artículo precargado, oculto y sin el texto en la URL", async ({ page, context }) => {
+    // Needs `products.manage` on E2E_CUSTOM_USER (the local seed grants it with the custom-lines role).
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await login(page);
+    await openTill(page);
+    const name = `Cargador genérico ${RUN}`;
+    const form = await addCustom(page, { kind: "good", description: name, quantity: "1", price: "35.40" });
+    await form.getByRole("button", { name: "Agregar a la venta" }).click();
+    const [popup] = await Promise.all([
+      context.waitForEvent("page"),
+      page.getByRole("button", { name: "Guardar para futuras ventas" }).first().click(),
+    ]);
+    await popup.waitForLoadState("networkidle");
+    expect(popup.url()).toContain("from=pos&prefill=");
+    expect(decodeURIComponent(popup.url())).not.toContain("Cargador");
+    await expect(popup.getByText("Datos del artículo")).toBeVisible({ timeout: 30_000 });
+    await expect(popup.locator("#reg-name")).toHaveValue(name);
+    await expect(popup.locator("#reg-price")).toHaveValue("35.40");
+    await expect(popup.locator("#reg-online")).toHaveValue("no");
+    await popup.close();
+  });
 });

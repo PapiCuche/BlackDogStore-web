@@ -36,6 +36,8 @@ export const STORAGE_KEYS = {
   "storefront_coupon": { area: "session", holds: "the coupon typed in the cart" },
   "blackdog_coupon": { area: "session", holds: "the coupon typed in the cart, legacy name" },
   "bd.checkout.begun": { area: "session", holds: "whether the checkout was already measured" },
+  // POS-QUICK-ITEM-01: one use, removed when read, ignored after ten minutes — kept out of the URL and server logs.
+  "bds-pos-prefill:": { area: "local", holds: "a till article's typed name and price for «Guardar para futuras ventas» (one use, 10 min)", prefix: true },
 } as const satisfies Record<string, Entry>;
 
 function entryFor(area: StorageArea, key: string): Entry | null {

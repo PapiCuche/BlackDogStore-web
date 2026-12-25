@@ -179,3 +179,23 @@ class QuickItemReceiptTest(CustomLineBase):
                 self.assertIn('Instalación de mica', xml)
                 self.assertIn('unitCode="ZZ"', xml)
                 self.assertIn('<cbc:TaxAmount currencyID="PEN">12.60</cbc:TaxAmount>', xml)
+
+
+class QuickItemReviewFixesTest(CustomLineBase):
+    """Review of #557: malformed types are a message, and a line without type hashes exactly as in #556."""
+
+    def test_a_type_or_kind_that_is_not_text_is_refused_not_a_server_error(self):
+        for bad in (['device'], {'a': 1}, 7):
+            for field in ('category', 'kind'):
+                with self.subTest(field=field, bad=bad):
+                    line = item('accessory', 'Funda especial')
+                    line[field] = bad
+                    res = self.preview(custom_lines=[line])
+                    self.assertEqual(res.status_code, 400, res.content)
+
+    def test_a_line_without_type_keeps_the_fingerprint_of_556(self):
+        from store.pos_custom_lines import fingerprint_part, normalize_custom_lines
+        line = normalize_custom_lines([{'kind': 'good', 'description': 'Adaptador', 'quantity': 1,
+                                        'unit_price': '5.00', 'availability': 'to_deliver'}])
+        self.assertEqual(fingerprint_part(line),
+                         [['good', 'Adaptador', 1, '5.00', 'NIU', 'to_deliver', '', '']])

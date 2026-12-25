@@ -12,13 +12,13 @@
  * permiso `sales.pos.custom_lines`; el servidor lo vuelve a decidir.
  */
 
-import Link from "next/link";
 import { useEffect, useId, useState } from "react";
+import { browserPosPrefill } from "../../../lib/pos-prefill";
 import { internalButtonClass, internalInputClass, internalPrimaryButtonClass } from "../../components/internal-ui";
 import {
   CUSTOM_DESCRIPTION_MAX, CUSTOM_LINES_MAX, CUSTOM_NOTE_MAX, CUSTOM_REFERENCE_MAX, DEVICE_REASON_MIN, QUICK_CATEGORIES,
   categoryLabel, customAvailabilityLabel, customLineProblem, customLineTotal, customUnitLabel, emptyCustomLine,
-  kindOf, saveForLaterHref, type CustomLineDraft,
+  kindOf, stashForLater, type CustomLineDraft,
 } from "../../lib/pos-custom-lines";
 
 function money(value: number) {
@@ -179,7 +179,9 @@ function CustomLineForm({ initial, editingExisting, onSave, onCancel }: {
   );
 }
 
-export function PosCustomLines({ lines, onChange, allowed, disabled = false, canSaveForLater = false, start = null }: {
+export function PosCustomLines({
+  lines, onChange, allowed, disabled = false, canSaveForLater = false, start = null, onStarted,
+}: {
   lines: CustomLineDraft[];
   onChange: (lines: CustomLineDraft[]) => void;
   /** `can_sell_custom_lines` del contexto de la caja. */
@@ -189,15 +191,23 @@ export function PosCustomLines({ lines, onChange, allowed, disabled = false, can
   canSaveForLater?: boolean;
   /** La búsqueda no encontró nada: abre el formulario con lo buscado. `nonce` distingue dos pedidos iguales. */
   start?: { description: string; nonce: number } | null;
+  /** The start was used (or refused): the caller forgets it, so a later mount never replays an old search. */
+  onStarted?: () => void;
 }) {
   const [editing, setEditing] = useState<CustomLineDraft | null>(null);
-  useEffect(() => {
-    if (!start || !allowed) return;
-    const timer = setTimeout(() => setEditing(emptyCustomLine("good", "accessory", start.description)), 0);
-    return () => clearTimeout(timer);
-  }, [start, allowed]);
-  if (!allowed && lines.length === 0) return null;
   const full = lines.length >= CUSTOM_LINES_MAX;
+  useEffect(() => {
+    if (!start) return;
+    const timer = setTimeout(() => {
+      // Never over a line being edited, nor where no line may be added now; consumed either way.
+      if (allowed && !disabled && !full && editing === null) {
+        setEditing(emptyCustomLine("good", "accessory", start.description));
+      }
+      onStarted?.();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [start, allowed, disabled, full, editing, onStarted]);
+  if (!allowed && lines.length === 0) return null;
 
   return (
     <div className="space-y-2" data-custom-lines>
@@ -211,15 +221,20 @@ export function PosCustomLines({ lines, onChange, allowed, disabled = false, can
                   Artículo rápido · {categoryLabel(line.category)}
                   {line.kind === "good" ? ` · ${customAvailabilityLabel(line.availability)}` : ""}
                 </p>
-                {canSaveForLater && saveForLaterHref(line) ? (
-                  <Link
-                    href={saveForLaterHref(line) as string}
-                    target="_blank"
-                    rel="noopener"
-                    className="text-[11px] text-muted underline underline-offset-2 hover:text-foreground"
+                {canSaveForLater && line.kind !== "service" ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      // The text waits in this browser under a one-use key; the URL carries only the key.
+                      const token = typeof crypto !== "undefined" && "randomUUID" in crypto
+                        ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+                      const href = stashForLater(line, browserPosPrefill, token);
+                      if (href) window.open(href, "_blank", "noopener");
+                    }}
+                    className="block text-left text-[11px] text-muted underline underline-offset-2 hover:text-foreground"
                   >
                     Guardar para futuras ventas
-                  </Link>
+                  </button>
                 ) : null}
               </div>
               <div className="flex shrink-0 gap-2">

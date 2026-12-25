@@ -7,6 +7,7 @@
  */
 
 import type { PosCustomLineInput } from "./internal-api";
+import type { PosPrefillStore } from "../../lib/pos-prefill";
 
 export type CustomLineKind = "good" | "service";
 /** POS-QUICK-ITEM-01: el tipo de artículo. Decide el tipo de línea: un servicio es servicio; lo demás, producto. */
@@ -80,13 +81,22 @@ export function customKindLabel(kind: CustomLineKind): string {
 /**
  * POS-QUICK-ITEM-01 · B — «Guardar para futuras ventas»: abre el alta rápida que ya existe («Registrar artículo»)
  * con el nombre y el precio escritos, sin publicarlo en la tienda. Un servicio no es un artículo del catálogo.
- * `null` cuando no corresponde.
+ *
+ * La descripción NO viaja en la URL (historial, registros del servidor: puede traer un IMEI o un dato del cliente):
+ * se deja en el almacenamiento local de ESTE navegador bajo una clave de un solo uso que caduca, y la URL sólo lleva
+ * esa clave. `null` cuando no corresponde o el navegador no permite guardar.
  */
-export function saveForLaterHref(line: CustomLineDraft): string | null {
+export function stashForLater(line: CustomLineDraft, store: PosPrefillStore, token: string, now = Date.now()): string | null {
   if (line.kind === "service") return null;
-  const params = new URLSearchParams({ from: "pos", name: squash(line.description), price: line.unitPrice.trim() });
-  if (line.category !== "device") params.set("type", "accessory");
-  return `/admin/products/register?${params.toString()}`;
+  try {
+    store.set(token, JSON.stringify({
+      name: squash(line.description), price: line.unitPrice.trim(),
+      ...(line.category !== "device" ? { type: "accessory" } : {}), at: now,
+    }));
+  } catch {
+    return null;
+  }
+  return `/admin/products/register?from=pos&prefill=${encodeURIComponent(token)}`;
 }
 
 export function customAvailabilityLabel(availability: CustomAvailability): string {

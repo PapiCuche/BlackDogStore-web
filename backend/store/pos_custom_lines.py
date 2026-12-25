@@ -136,9 +136,12 @@ def normalize_custom_lines(raw) -> list[dict]:
         if not isinstance(entry, dict):
             raise CustomLineError('Formato de línea personalizada inválido.')
         category = entry.get('category') or ''
+        raw_kind = entry.get('kind') or ''
+        if not isinstance(category, str) or not isinstance(raw_kind, str):
+            raise CustomLineError('Formato de línea personalizada inválido.')
         if category and category not in CATEGORIES:
             raise CustomLineError('Elige el tipo de artículo: accesorio, equipo, repuesto, servicio u otro.')
-        kind = entry.get('kind') or CATEGORIES.get(category)
+        kind = raw_kind or CATEGORIES.get(category)
         if kind not in KINDS:
             raise CustomLineError('Indica si la línea es un producto o un servicio.')
         if category and CATEGORIES[category] != kind:
