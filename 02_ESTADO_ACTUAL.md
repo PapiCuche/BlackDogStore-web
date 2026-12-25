@@ -3,6 +3,17 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-25 — POS-QUICK-ITEM-01: artículo rápido (PR abierto sobre #556, sin fusionar ni desplegar)
+
+- **Producción:** sigue R24 `de2de49d`. #556 sigue abierto (CI verde) y R25 sin desplegar; esta rama no las toca.
+- **IMPLEMENTADO en `feat/pos-quick-item`** (contiene #556; fusionar #556 primero):
+  - «+ Agregar artículo rápido» con cinco tipos (accesorio, equipo, repuesto, servicio, otro);
+  - atajo cuando la búsqueda no encuentra el artículo;
+  - motivo obligatorio para un equipo no registrado;
+  - «Guardar para futuras ventas», que abre «Registrar artículo» con nombre y precio, oculto en la tienda.
+- Sin migraciones nuevas: el tipo viaja en la petición, en la huella y en la auditoría. ADR
+  `docs/adr-pos-custom-lines.md` §9; manual del personal actualizado.
+
 ## 2026-12-24 — POS-CUSTOM-01: venta personalizada en caja (PR abierto, sin fusionar ni desplegar)
 
 - **Producción:** sigue R24 `de2de49d` (esquema 0217). R25 `2de04cb1` sigue lista y sin desplegar; esta rama no la
