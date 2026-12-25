@@ -1,5 +1,6 @@
 "use client";
 
+import { QUICK_CATEGORIES, categoryLabel, type QuickCategory } from "../../lib/pos-custom-lines";
 import type { PosPreview } from "../../lib/internal-api";
 import type { PickedUnit, PosLine } from "../../lib/unit-entry";
 import { fiscalBadge } from "./PosReceiptSelector";
@@ -30,11 +31,6 @@ export type ReviewDocument = { value: string; label: string; environment?: strin
  * identifier), the discounts, the taxes and the total THE SERVER computed, how it is paid and which document is
  * handed over. It shows; it prices nothing. While the server has not answered it says so instead of inventing a figure.
  */
-/** POS-QUICK-ITEM-01: the type the cashier chose, in the words of the form. */
-const QUICK_LABELS: Record<string, string> = {
-  accessory: "Accesorio", device: "Equipo", spare_part: "Repuesto", service: "Servicio", other: "Otro",
-};
-
 export function PosReviewPanel({ lines, preview, error = null, customerName, sellerName, paymentLabel, received, document }: {
   lines: PosLine[];
   preview: PosPreview | null;
@@ -76,7 +72,9 @@ export function PosReviewPanel({ lines, preview, error = null, customerName, sel
               <div className="min-w-0">
                 <p className="break-words text-foreground">{row.description}</p>
                 <p className="text-[11px] text-muted">
-                  Artículo rápido{row.category ? ` · ${QUICK_LABELS[row.category] ?? ""}` : row.kind === "service" ? " · Servicio" : ""}
+                  {["Artículo rápido",
+                    row.category && QUICK_CATEGORIES.some((o) => o.value === row.category) ? categoryLabel(row.category as QuickCategory) : row.kind === "service" ? "Servicio" : ""]
+                    .filter(Boolean).join(" · ")}
                   {row.availability === "on_order" ? " · Bajo pedido" : row.availability === "to_deliver" ? " · Entrega por registrar" : ""}
                 </p>
               </div>

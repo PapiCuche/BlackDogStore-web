@@ -24,6 +24,7 @@
  * out or expiring in one ends it in all.
  */
 
+import { sweepPosPrefill } from "./pos-prefill";
 import { storageGet, storageRemove, storageSet } from "./browser-storage";
 
 export type SessionEndReason = "idle" | "absolute" | "logout";
@@ -161,6 +162,8 @@ export function markEnded(
 ): void {
   if (sentInEpoch !== undefined && sentInEpoch < currentEpoch()) return;
   if (state.ended) return;
+  // POS-QUICK-ITEM-01: a till's unopened «Guardar para futuras ventas» handoff never outlives the session.
+  sweepPosPrefill({ all: true });
   state = { ...state, ended: reason };
   if (!relayed) post({ type: "ended", reason, generation: sentInEpoch ?? currentEpoch() });
   emit();
@@ -173,6 +176,8 @@ export function sessionStarted(
   const next = generation ?? Math.max(Date.now(), currentEpoch() + 1);
   if (relayed && next <= currentEpoch()) return; // an old announcement
   adoptGeneration(next);
+  // POS-QUICK-ITEM-01: whatever a previous session left behind (a browser closed without signing out) goes now.
+  if (!relayed) sweepPosPrefill({ all: true });
   state = { idleDeadline: null, absoluteDeadline: null, warnBeforeS: state.warnBeforeS, ended: null };
   if (!relayed) post({ type: "started", generation: next });
   emit();

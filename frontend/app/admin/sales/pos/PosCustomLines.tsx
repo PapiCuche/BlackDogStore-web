@@ -13,7 +13,7 @@
  */
 
 import { useEffect, useId, useState } from "react";
-import { browserPosPrefill } from "../../../lib/pos-prefill";
+import { browserPosPrefill, sweepPosPrefill } from "../../../lib/pos-prefill";
 import { internalButtonClass, internalInputClass, internalPrimaryButtonClass } from "../../components/internal-ui";
 import {
   CUSTOM_DESCRIPTION_MAX, CUSTOM_LINES_MAX, CUSTOM_NOTE_MAX, CUSTOM_REFERENCE_MAX, DEVICE_REASON_MIN, QUICK_CATEGORIES,
@@ -192,18 +192,19 @@ export function PosCustomLines({
   /** La búsqueda no encontró nada: abre el formulario con lo buscado. `nonce` distingue dos pedidos iguales. */
   start?: { description: string; nonce: number } | null;
   /** The start was used (or refused): the caller forgets it, so a later mount never replays an old search. */
-  onStarted?: () => void;
+  onStarted?: (opened: boolean) => void;
 }) {
   const [editing, setEditing] = useState<CustomLineDraft | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const full = lines.length >= CUSTOM_LINES_MAX;
   useEffect(() => {
     if (!start) return;
     const timer = setTimeout(() => {
       // Never over a line being edited, nor where no line may be added now; consumed either way.
-      if (allowed && !disabled && !full && editing === null) {
-        setEditing(emptyCustomLine("good", "accessory", start.description));
-      }
-      onStarted?.();
+      const open = allowed && !disabled && !full && editing === null;
+      if (open) setEditing(emptyCustomLine("good", "accessory", start.description));
+      else if (editing !== null) setNotice("Termina o cancela la línea que estás editando para agregar otra.");
+      onStarted?.(open);
     }, 0);
     return () => clearTimeout(timer);
   }, [start, allowed, disabled, full, editing, onStarted]);
@@ -211,6 +212,7 @@ export function PosCustomLines({
 
   return (
     <div className="space-y-2" data-custom-lines>
+      {notice ? <p role="status" className="text-[11px] text-warning">{notice}</p> : null}
       {lines.map((line) =>
         editing?.key === line.key ? null : (
           <div key={line.key} className="rounded-lg bg-background p-3">
@@ -228,8 +230,11 @@ export function PosCustomLines({
                       // The text waits in this browser under a one-use key; the URL carries only the key.
                       const token = typeof crypto !== "undefined" && "randomUUID" in crypto
                         ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+                      sweepPosPrefill();
                       const href = stashForLater(line, browserPosPrefill, token);
+                      // `window.open` with noopener returns null by design: no success check here.
                       if (href) window.open(href, "_blank", "noopener");
+                      else setNotice("Este navegador no permitió preparar el registro. Abre «Registrar artículo» desde Productos.");
                     }}
                     className="block text-left text-[11px] text-muted underline underline-offset-2 hover:text-foreground"
                   >

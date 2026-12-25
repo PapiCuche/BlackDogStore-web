@@ -21,7 +21,7 @@ import { PageHeader } from "../../components/internal-ui";
 import type { InternalAccess } from "../../lib/internal-access";
 import { useBranchScope } from "../../lib/use-branch-scope";
 import { draftFromPos } from "../../../lib/registration";
-import { browserPosPrefill } from "../../../lib/pos-prefill";
+import { browserPosPrefill, sweepPosPrefill } from "../../../lib/pos-prefill";
 import type { AuthUser } from "../../../lib/auth";
 
 const BULK_LINKS = [
@@ -41,7 +41,9 @@ function RegisterContent({ user, access }: { user: AuthUser; access: InternalAcc
   // POS-QUICK-ITEM-01: «Guardar para futuras ventas» from the till prefills name and price, hidden from the shop.
   const [fromPos] = useState(() => {
     if (typeof window === "undefined") return null;
-    return draftFromPos(window.location.search, browserPosPrefill);
+    const draft = draftFromPos(window.location.search, browserPosPrefill);
+    sweepPosPrefill();                           // and whatever else nobody opened in time
+    return draft;
   });
   const can = {
     manage: access.can("products.manage", ["admin", "superadmin"]),

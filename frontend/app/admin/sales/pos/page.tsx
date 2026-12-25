@@ -200,7 +200,11 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
   // said while the search is still running.
   const [searchedFor, setSearchedFor] = useState("");
   const [quickStart, setQuickStart] = useState<{ description: string; nonce: number } | null>(null);
-  const forgetQuickStart = useCallback(() => setQuickStart(null), []);
+  // The search term goes only when the form really opened with it; otherwise the cashier keeps what was typed.
+  const forgetQuickStart = useCallback((opened: boolean) => {
+    setQuickStart(null);
+    if (opened) setTerm("");
+  }, []);
 
   // --- the enriched sale ---------------------------------------------------
   const [customer, setCustomer] = useState<CustomerRow | null>(null);
@@ -1259,7 +1263,6 @@ function PosContent({ ctx, deviceRequest, deviceWanted, onDeviceHandled }: {
                   className={internalButtonClass}
                   onClick={() => {
                     setQuickStart({ description: term.trim(), nonce: Date.now() });
-                    setTerm("");
                     document.getElementById("pos-step-products")?.scrollIntoView({ behavior: "smooth", block: "start" });
                   }}
                 >

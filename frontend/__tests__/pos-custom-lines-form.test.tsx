@@ -82,6 +82,7 @@ describe('PosCustomLines', () => {
     const { unmount } = render(<PosCustomLines lines={[]} onChange={() => {}} allowed start={start} onStarted={onStarted} />);
     expect(await screen.findByDisplayValue('Mica privacidad')).toBeInTheDocument();
     expect(onStarted).toHaveBeenCalledTimes(1);
+    expect(onStarted).toHaveBeenCalledWith(true);
     unmount();
     // The caller forgot it (onStarted): a new mount (next sale) opens nothing.
     render(<PosCustomLines lines={[]} onChange={() => {}} allowed start={null} onStarted={onStarted} />);
@@ -92,8 +93,19 @@ describe('PosCustomLines', () => {
     const onStarted = jest.fn();
     render(<PosCustomLines lines={[]} onChange={() => {}} allowed disabled start={{ description: 'Funda', nonce: 2 }} onStarted={onStarted} />);
     await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(onStarted).toHaveBeenCalled();
+    expect(onStarted).toHaveBeenCalledWith(false);
     expect(screen.queryByDisplayValue('Funda')).toBeNull();
+  });
+
+  it('con una línea en edición no la pisa y lo dice', async () => {
+    const onStarted = jest.fn();
+    const { rerender } = render(<PosCustomLines lines={[]} onChange={() => {}} allowed onStarted={onStarted} />);
+    fireEvent.click(screen.getByRole('button', { name: /agregar artículo rápido/i }));
+    fireEvent.change(screen.getByPlaceholderText(/cargador/i), { target: { value: 'Lo que estaba escribiendo' } });
+    rerender(<PosCustomLines lines={[]} onChange={() => {}} allowed onStarted={onStarted} start={{ description: 'Otra cosa', nonce: 3 }} />);
+    expect(await screen.findByRole('status')).toHaveTextContent(/editando/);
+    expect(screen.getByDisplayValue('Lo que estaba escribiendo')).toBeInTheDocument();
+    expect(onStarted).toHaveBeenCalledWith(false);
   });
 
   it('ofrece guardar para futuras ventas sólo con permiso y nunca para un servicio', () => {
