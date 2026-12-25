@@ -141,6 +141,24 @@ export type RegistrationDraft = {
   offer: OfferDraft;
 };
 
+/**
+ * POS-QUICK-ITEM-01 · B — the draft «Guardar para futuras ventas» opens from the till: the typed name and price, an
+ * accessory when the till said so (a device chooses its own kind), and NEVER shown online by default. Everything else
+ * is the ordinary registration, with its own validations and permissions. `null` when the URL is not from the till.
+ */
+export function draftFromPos(search: string): Partial<RegistrationDraft> | null {
+  const params = new URLSearchParams(search);
+  if (params.get("from") !== "pos") return null;
+  const name = (params.get("name") ?? "").split(/\s+/).filter(Boolean).join(" ").slice(0, 255);
+  const price = params.get("price") ?? "";
+  return {
+    name,
+    price: /^\d+(\.\d{1,2})?$/.test(price) ? price : "",
+    show_online: false,
+    ...(params.get("type") === "accessory" ? { kind: "accessory" as ArticleKind } : {}),
+  };
+}
+
 export const emptyUnit = (): UnitDraft => ({ serial_number: "", imei: "", imei2: "", cost: "" });
 
 export function emptyDraft(today = new Date()): RegistrationDraft {

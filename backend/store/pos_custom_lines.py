@@ -44,6 +44,12 @@ TAXED = 'taxed'
 KINDS = {GOOD: ('custom_good', 'NIU'), SERVICE: ('custom_service', 'ZZ')}
 AVAILABILITY = ('to_deliver', 'on_order')
 
+#: POS-QUICK-ITEM-01 — the article's TYPE, as the till offers it, and the kind it is. Optional: a line without it is
+#: what it was in POS-CUSTOM-01. Audited and fingerprinted, never stored on the line (no schema change, ADR §9).
+CATEGORIES = {'accessory': GOOD, 'device': GOOD, 'spare_part': GOOD, 'other': GOOD, 'service': SERVICE}
+#: A device sold without inventory says why (consignment, a third party's device…): its own control.
+MIN_DEVICE_REASON = 10
+
 _CONTROL = re.compile(r'[\x00-\x1f\x7f]')
 def xml_safe(text: str) -> bool:
     """
@@ -129,9 +135,14 @@ def normalize_custom_lines(raw) -> list[dict]:
     for entry in raw:
         if not isinstance(entry, dict):
             raise CustomLineError('Formato de línea personalizada inválido.')
-        kind = entry.get('kind')
+        category = entry.get('category') or ''
+        if category and category not in CATEGORIES:
+            raise CustomLineError('Elige el tipo de artículo: accesorio, equipo, repuesto, servicio u otro.')
+        kind = entry.get('kind') or CATEGORIES.get(category)
         if kind not in KINDS:
             raise CustomLineError('Indica si la línea es un producto o un servicio.')
+        if category and CATEGORIES[category] != kind:
+            raise CustomLineError('El tipo de artículo no corresponde: un servicio es un servicio y lo demás, un producto.')
         _line_kind, unit_code = KINDS[kind]
         if entry.get('unit_code') not in (None, '', unit_code):
             noun = 'un producto' if kind == GOOD else 'un servicio'
@@ -147,14 +158,20 @@ def normalize_custom_lines(raw) -> list[dict]:
             raise CustomLineError('Indica la entrega del producto: en tienda o bajo pedido.')
         if kind == SERVICE and availability:
             raise CustomLineError('Un servicio no lleva entrega de producto.')
+        note = _text(entry.get('note'), 'La observación interna', MAX_NOTE)
+        if category == 'device' and len(note) < MIN_DEVICE_REASON:
+            raise CustomLineError(
+                'Un equipo que no está en el inventario lleva el motivo en la observación (por ejemplo, equipo en '
+                'consignación). Si es de la tienda, ingrésalo primero al inventario y véndelo desde el catálogo.')
         lines.append({
             'kind': kind,
+            'category': category,
             'description': description,
             'quantity': _quantity(entry.get('quantity')),
             'unit_price': str(_price(entry.get('unit_price'))),
             'unit_code': unit_code,
             'availability': availability,
-            'note': _text(entry.get('note'), 'La observación interna', MAX_NOTE),
+            'note': note,
             'reference': _text(entry.get('reference'), 'La referencia', MAX_REFERENCE),
         })
     if subtotal(lines) > MAX_CUSTOM_SUBTOTAL:
@@ -173,12 +190,15 @@ def subtotal(lines) -> Decimal:
 def fingerprint_part(lines) -> list[list]:
     """What a retry must repeat to be the same sale: everything the cashier typed."""
     return [[line['kind'], line['description'], line['quantity'], line['unit_price'], line['unit_code'],
-             line['availability'], line['note'], line['reference']] for line in lines]
+             line['availability'], line['note'], line['reference'],
+             # POS-QUICK-ITEM-01: only when given, so a line without a type hashes as in POS-CUSTOM-01.
+             *([line['category']] if line.get('category') else [])] for line in lines]
 
 
 def preview_rows(lines) -> list[dict]:
     """The lines as the screen shows them. The notes stay out: the preview is read aloud."""
-    return [{'kind': line['kind'], 'description': line['description'], 'quantity': line['quantity'],
+    return [{'kind': line['kind'], 'category': line.get('category', ''), 'description': line['description'],
+             'quantity': line['quantity'],
              'unit_price': line['unit_price'], 'unit_code': line['unit_code'],
              'availability': line['availability'], 'line_total': str(line_total(line))} for line in lines]
 
@@ -289,6 +309,10 @@ def audit_metadata(lines, *, branch) -> dict:
     for line in lines:
         line_kind, _unit = KINDS[line['kind']]
         kinds[line_kind] = kinds.get(line_kind, 0) + 1
-    return {'branch_id': branch.pk, 'lines': len(lines), 'kinds': kinds,
+    categories: dict[str, int] = {}
+    for line in lines:
+        if line.get('category'):
+            categories[line['category']] = categories.get(line['category'], 0) + 1
+    return {'branch_id': branch.pk, 'lines': len(lines), 'kinds': kinds, 'categories': categories,
             'on_order': sum(1 for line in lines if line['availability'] == 'on_order'),
             'amount': str(subtotal(lines))}

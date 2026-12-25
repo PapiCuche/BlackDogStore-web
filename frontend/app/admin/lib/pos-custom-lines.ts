@@ -9,12 +9,35 @@
 import type { PosCustomLineInput } from "./internal-api";
 
 export type CustomLineKind = "good" | "service";
+/** POS-QUICK-ITEM-01: el tipo de artículo. Decide el tipo de línea: un servicio es servicio; lo demás, producto. */
+export type QuickCategory = "accessory" | "device" | "spare_part" | "service" | "other";
+
+export const QUICK_CATEGORIES: { value: QuickCategory; label: string; kind: CustomLineKind }[] = [
+  { value: "accessory", label: "Accesorio", kind: "good" },
+  { value: "device", label: "Equipo", kind: "good" },
+  { value: "spare_part", label: "Repuesto", kind: "good" },
+  { value: "service", label: "Servicio", kind: "service" },
+  { value: "other", label: "Otro", kind: "good" },
+];
+
+/** Un equipo que no está en el inventario dice por qué (el servidor exige lo mismo). */
+export const DEVICE_REASON_MIN = 10;
+
+export function kindOf(category: QuickCategory): CustomLineKind {
+  return category === "service" ? "service" : "good";
+}
+
+export function categoryLabel(category: QuickCategory): string {
+  return QUICK_CATEGORIES.find((option) => option.value === category)?.label ?? "Artículo";
+}
 export type CustomAvailability = "to_deliver" | "on_order";
 
 /** Lo que el formulario tiene mientras se escribe: todo texto, como los campos. */
 export type CustomLineDraft = {
   /** Sólo para la lista de la pantalla; no viaja. */
   key: string;
+  /** POS-QUICK-ITEM-01: el tipo que eligió quien cobra; `kind` se deriva de él. */
+  category: QuickCategory;
   kind: CustomLineKind;
   description: string;
   quantity: string;
@@ -35,10 +58,11 @@ const PRICE_MAX = 999999.99;
 
 let counter = 0;
 
-export function emptyCustomLine(kind: CustomLineKind = "good"): CustomLineDraft {
+export function emptyCustomLine(kind: CustomLineKind = "good", category?: QuickCategory, description = ""): CustomLineDraft {
   counter += 1;
+  const chosen: QuickCategory = category ?? (kind === "service" ? "service" : "accessory");
   return {
-    key: `custom-${counter}`, kind, description: "", quantity: "1", unitPrice: "",
+    key: `custom-${counter}`, category: chosen, kind: kindOf(chosen), description, quantity: "1", unitPrice: "",
     availability: "to_deliver", note: "", reference: "",
   };
 }
@@ -51,6 +75,18 @@ export function customUnitLabel(kind: CustomLineKind): string {
 
 export function customKindLabel(kind: CustomLineKind): string {
   return kind === "service" ? "Servicio personalizado" : "Producto personalizado";
+}
+
+/**
+ * POS-QUICK-ITEM-01 · B — «Guardar para futuras ventas»: abre el alta rápida que ya existe («Registrar artículo»)
+ * con el nombre y el precio escritos, sin publicarlo en la tienda. Un servicio no es un artículo del catálogo.
+ * `null` cuando no corresponde.
+ */
+export function saveForLaterHref(line: CustomLineDraft): string | null {
+  if (line.kind === "service") return null;
+  const params = new URLSearchParams({ from: "pos", name: squash(line.description), price: line.unitPrice.trim() });
+  if (line.category !== "device") params.set("type", "accessory");
+  return `/admin/products/register?${params.toString()}`;
 }
 
 export function customAvailabilityLabel(availability: CustomAvailability): string {
@@ -76,6 +112,9 @@ export function customLineProblem(line: CustomLineDraft): string | null {
   }
   if (Number(price) > PRICE_MAX) return "El precio unitario es demasiado alto.";
   if (squash(line.note).length > CUSTOM_NOTE_MAX) return `La observación admite ${CUSTOM_NOTE_MAX} caracteres.`;
+  if (line.category === "device" && squash(line.note).length < DEVICE_REASON_MIN) {
+    return "Un equipo que no está en el inventario lleva el motivo en la observación (por ejemplo, equipo en consignación).";
+  }
   if (squash(line.reference).length > CUSTOM_REFERENCE_MAX) {
     return `La referencia admite ${CUSTOM_REFERENCE_MAX} caracteres.`;
   }
@@ -101,6 +140,7 @@ export function customLinesPayload(lines: CustomLineDraft[]): PosCustomLineInput
     const reference = squash(line.reference);
     return {
       kind: line.kind,
+      category: line.category,
       description: squash(line.description),
       quantity: Number(line.quantity),
       unit_price: line.unitPrice.trim(),

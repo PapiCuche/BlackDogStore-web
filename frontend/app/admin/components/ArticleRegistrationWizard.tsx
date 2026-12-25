@@ -77,6 +77,8 @@ type Props = {
   access: RegistrationAccess; companyId: number | null; branches: Branch[];
   /** INV-OPS-01: opened from «Recibir mercadería › No existe: crear artículo». The done screen offers the way back. */
   returnToReceive?: boolean;
+  /** POS-QUICK-ITEM-01: «Guardar para futuras ventas» from the till — name, price, kind; never published online. */
+  initial?: Partial<RegistrationDraft>;
 };
 type Step = "kind" | "product" | "stock" | "review" | "done";
 
@@ -127,10 +129,10 @@ function Notice({ children }: { children: React.ReactNode }) {
   return <p className="rounded-lg border border-bd-border bg-background px-4 py-3 text-sm text-muted">{children}</p>;
 }
 
-export function ArticleRegistrationWizard({ access, companyId, branches, returnToReceive = false }: Props) {
-  const [step, setStep] = useState<Step>("kind");
+export function ArticleRegistrationWizard({ access, companyId, branches, returnToReceive = false, initial }: Props) {
+  const [step, setStep] = useState<Step>(initial?.kind ? "product" : "kind");
   const [draft, setDraft] = useState<RegistrationDraft>(() => ({
-    ...emptyDraft(), branch: branches[0] ? String(branches[0].id) : "",
+    ...emptyDraft(), branch: branches[0] ? String(branches[0].id) : "", ...(initial ?? {}),
   }));
   const [categories, setCategories] = useState<AdminCategory[]>([]);
   const [models, setModels] = useState<AdminCatalogModel[]>([]);

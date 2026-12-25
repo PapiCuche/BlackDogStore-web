@@ -47,8 +47,9 @@ async function openTill(page: Page) {
 async function addCustom(page: Page, { kind, description, quantity, price }: {
   kind: "good" | "service"; description: string; quantity: string; price: string;
 }) {
-  await page.getByRole("button", { name: /agregar producto o servicio personalizado/i }).click();
-  const form = page.getByRole("form", { name: "Producto o servicio personalizado" });
+  // POS-QUICK-ITEM-01: «Accesorio» por defecto; «Servicio» para un servicio.
+  await page.getByRole("button", { name: /agregar artículo rápido/i }).first().click();
+  const form = page.getByRole("form", { name: "Artículo rápido" });
   if (kind === "service") await form.getByLabel("Servicio").check();
   await form.getByLabel(/^Descripción/).fill(description);
   await form.getByLabel("Cantidad").fill(quantity);
@@ -125,5 +126,24 @@ out({'kinds': [i.line_kind for i in items], 'units': [i.unit_code for i in items
     const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     expect(over, "desborde horizontal").toBeLessThanOrEqual(1);
     await shot(page, "05-formulario-movil");
+  });
+
+  test("C · lo buscado no está en el catálogo: un clic y se vende como artículo rápido", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await login(page);
+    await openTill(page);
+    const term = `Mica privacidad ${RUN}`;
+    await page.getByPlaceholder("Por nombre o código").fill(term);
+    const hint = page.locator("[data-quick-item-hint]");
+    await expect(hint).toBeVisible({ timeout: 15_000 });
+    await shot(page, "06-no-esta-en-catalogo");
+    await hint.getByRole("button", { name: "+ Agregar artículo rápido" }).click();
+    const form = page.getByRole("form", { name: "Artículo rápido" });
+    await expect(form.getByLabel(/^Descripción/)).toHaveValue(term);
+    await form.getByLabel("Precio unitario con IGV").fill("25");
+    await form.getByLabel("Repuesto").check();
+    await shot(page, "07-articulo-rapido-precargado");
+    await form.getByRole("button", { name: "Agregar a la venta" }).click();
+    await expect(page.getByRole("region", { name: "Revisar la venta" }).getByText(term)).toBeVisible({ timeout: 15_000 });
   });
 });

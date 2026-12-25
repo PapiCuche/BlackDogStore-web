@@ -174,7 +174,7 @@ class CustomLineSaleTest(CustomLineBase):
         preview = self.preview(custom_lines=[good()])
         self.assertEqual(preview.status_code, 200, preview.content)
         rows = preview.json()['custom_lines']
-        self.assertEqual(rows, [{'kind': 'good', 'description': 'Adaptador especial de importación',
+        self.assertEqual(rows, [{'kind': 'good', 'category': '', 'description': 'Adaptador especial de importación',
                                  'quantity': 1, 'unit_price': '59.00', 'unit_code': 'NIU',
                                  'availability': 'to_deliver', 'line_total': '59.00'}])
 
