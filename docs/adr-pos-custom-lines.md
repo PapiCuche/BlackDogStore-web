@@ -238,6 +238,21 @@ base de datos**.
 - **Sin cambios:** unidad fija por clase (D-CUS-4), descuento sólo por venta (D-CUS-3) y sólo operaciones
   gravadas (D-CUS-2).
 
+**Revisión independiente de #557:** sin bloqueantes. Corregido:
+- el formulario ya no se reabre con la búsqueda anterior tras «Nueva venta»: el pedido se consume una vez y nunca
+  pisa una línea en edición;
+- un tipo o una clase que no es texto se rechaza (antes daba un error 500);
+- la descripción de «Guardar para futuras ventas» ya no viaja en la URL (historial, registros del servidor). Queda en
+  el almacenamiento local de ese navegador con una clave de un solo uso que caduca a los 10 minutos, registrada en
+  `browser-storage.ts`;
+- «Registrar artículo» sólo salta al paso de datos si la persona puede registrar ese tipo;
+- el aviso «no está en el catálogo» se ata a la sucursal de la búsqueda;
+- «Revisar la venta» dice «Artículo rápido · <tipo>».
+
+**El tipo lo declara la caja.** El motivo de un equipo es un control de proceso, no de seguridad: una línea «Otro»
+no lo pide. Lo que impide vender un equipo del inventario fuera de él es el rechazo de IMEI y serie, que se aplica
+sea cual sea el tipo.
+
 | Código | Pregunta | Mientras tanto |
 |---|---|---|
 | D-CUS-11 | ¿Guardar el tipo de artículo en la línea para informes por tipo? | sólo en la auditoría |
