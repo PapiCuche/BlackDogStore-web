@@ -244,7 +244,8 @@ base de datos**.
 - un tipo o una clase que no es texto se rechaza (antes daba un error 500);
 - la descripción de «Guardar para futuras ventas» ya no viaja en la URL (historial, registros del servidor). Queda en
   el almacenamiento local de ese navegador con una clave de un solo uso que caduca a los 10 minutos, registrada en
-  `browser-storage.ts`;
+  `browser-storage.ts`. Se borra si nadie la abrió a tiempo (al preparar otra, al abrir «Registrar artículo»), y todas
+  se borran al cerrar la sesión y al iniciar otra;
 - «Registrar artículo» sólo salta al paso de datos si la persona puede registrar ese tipo;
 - el aviso «no está en el catálogo» se ata a la sucursal de la búsqueda;
 - «Revisar la venta» dice «Artículo rápido · <tipo>».
