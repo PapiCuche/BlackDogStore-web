@@ -3,7 +3,30 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
-## 2026-12-25 — POS-QUICK-ITEM-01: artículo rápido (PR abierto sobre #556, sin fusionar ni desplegar)
+## 2026-12-28 — R26 lista (fusionada en `master`, sin desplegar)
+
+- **Producción:** sigue R24 `de2de49d` (esquema 0217). R25 `2de04cb1` sigue lista y sin desplegar.
+- **R26 = `master` `4ffeab5a679877633d0ab7a7cdbd0306b7b6bac2`**: R25 (#551–#553) + docs #555 + #556 POS-CUSTOM-01
+  (merge `739471e5`) + #557 POS-QUICK-ITEM-01 (merge `4ffeab5a`). Fusionadas el 2026-12-25 con autorización del
+  propietario, merge normal y HEAD verificado. CI de `master` verde en los 7 flujos.
+- **Una migración: `0218_pos_custom_lines`** (sha256 `91994da7…`; 227 migraciones de `store`). Aditiva: 6 columnas con
+  `db_default`, índice único parcial de líneas reconstruido con `line_kind='catalog'`, 3 CHECK y un índice único de
+  productos de sistema. `strip` no actúa en producción.
+- **Kit `release-r26`** (MANIFEST 34 archivos `1561a56ee075…`), imágenes `rc-4ffeab5` be `c379076505ce` / fe
+  `62d771897031`, compiladas en prod-02 el 2026-12-28 (`BUILD_DONE rc=0`, requisitos y `next` 16.4.6 iguales,
+  frontend podado).
+- **Ensayo aislado** sobre copia de producción (backup `db-20261228-144731`): `R26_REHEARSAL_DONE fails=0`
+  (769 s, punto de partida R24). Migración `MIGRATION_TIMING` 13 013 ms con arranque del contenedor (neto ~7,6 s);
+  intento bloqueado cancelado por `lock_timeout` y reintento correcto; numeración F001/B001 sin cambios en la copia y
+  en producción; 0 roles con `sales.pos.custom_lines`; `check_custom_line_rollback` salida 0; R24 sobre 0218 correcto
+  (vuelta atrás de código); reversa de esquema negada por las guardas, como se diseñó.
+- **Preflights** (sólo lectura): despliegue `PREFLIGHT OK — start R24`, vuelta atrás de código `ROLLBACK PREFLIGHT OK`
+  (destino R24 `de2de49`), esquema `NOTHING TO DO`.
+- **Espera «GO despliegue R26 prod-02».** Vuelta atrás de código con «GO vuelta atrás R26 a de2de49 prod-02» (o
+  «… a 2de04cb prod-02» si antes se despliega R25; entonces el ensayo se repite). Fuera de R26: D-CUS-11 (persistir el
+  tipo de artículo) y las decisiones D-CUS-1 a D-CUS-10.
+
+## 2026-12-25 — POS-QUICK-ITEM-01: artículo rápido (#557; fusionado el 2026-12-25, sin desplegar)
 
 - **Producción:** sigue R24 `de2de49d`. #556 sigue abierto (CI verde) y R25 sin desplegar; esta rama no las toca.
 - **IMPLEMENTADO en `feat/pos-quick-item`** (contiene #556; fusionar #556 primero):
@@ -14,7 +37,7 @@ documentación real, sin reemplazar su historial.
 - Sin migraciones nuevas: el tipo viaja en la petición, en la huella y en la auditoría. ADR
   `docs/adr-pos-custom-lines.md` §9; manual del personal actualizado.
 
-## 2026-12-24 — POS-CUSTOM-01: venta personalizada en caja (PR abierto, sin fusionar ni desplegar)
+## 2026-12-24 — POS-CUSTOM-01: venta personalizada en caja (#556; fusionado el 2026-12-25, sin desplegar)
 
 - **Producción:** sigue R24 `de2de49d` (esquema 0217). R25 `2de04cb1` sigue lista y sin desplegar; esta rama no la
   toca.
