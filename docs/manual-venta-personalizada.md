@@ -1,4 +1,4 @@
-# Artículo rápido en caja — instrucciones para el personal
+# Artículo rápido en caja — Disponible desde R26 (28/12/2026)
 
 Para vender en caja **cualquier artículo o servicio que todavía no está en el catálogo**: un cargador, una funda,
 una mica, un cable, un repuesto, la instalación de una mica, una reparación, mano de obra u otro artículo.
@@ -47,6 +47,42 @@ Si lo vas a vender seguido y tienes permiso para registrar productos, pulsa **«
 línea. Se abre «Registrar artículo» en otra pestaña con el nombre y el precio, y **sin publicarlo en la tienda**.
 Completa la categoría y, si corresponde, el stock: esa pantalla aplica sus reglas de siempre. La venta que estás
 haciendo no cambia.
+
+## Ejemplos por tipo
+
+- **Accesorio** (cargador, funda, mica, cable): tipo «Accesorio», descripción como debe salir en el comprobante,
+  cantidad, precio con IGV y entrega («En tienda» si se lo lleva ahora).
+- **Servicio** (instalación de mica, configuración, reparación, mano de obra): tipo «Servicio». No pide entrega; en
+  el comprobante va con la unidad de servicio (`ZZ`).
+- **Equipo no registrado** (por ejemplo, en consignación): tipo «Equipo» y el **motivo** en la observación
+  (10 caracteres o más). Si el equipo es de la tienda, primero se ingresa en inventario con su IMEI o serie y se vende
+  desde el catálogo.
+- **Repuesto u otro:** igual que un accesorio.
+
+## Permisos
+
+- Hace falta el permiso «Vender productos o servicios personalizados» (`sales.pos.custom_lines`). Ningún rol lo trae
+  por defecto: ni Ventas ni el Administrador inicial. Al principio sólo el usuario Master puede concederlo.
+- El permiso vale para toda la empresa. La sucursal donde se vende sigue limitada por el acceso a sucursales de cada
+  persona.
+- «Guardar para futuras ventas» además pide el permiso de registrar productos.
+
+## Errores habituales
+
+| Mensaje | Qué hacer |
+|---|---|
+| «No tienes permiso para vender productos o servicios personalizados.» | Pide el permiso a un administrador. |
+| «“…” está en el catálogo: véndelo desde el catálogo para que descuente su stock.» | Agrégalo desde «Buscar producto». |
+| «La descripción lleva el código de un producto del catálogo: véndelo desde el catálogo.» | Quita el código o vende el producto del catálogo. |
+| «La descripción identifica un equipo registrado en el inventario: …» | Véndelo con su IMEI o serie desde el catálogo. |
+| «Un equipo que no está en el inventario lleva el motivo en la observación …» | Escribe el motivo (10 caracteres o más). |
+| «Escribe una descripción de al menos 3 caracteres.» | Describe el artículo. |
+| «Indica el precio unitario con IGV.» / «El precio unitario admite dos decimales.» | Precio por unidad, IGV incluido, con hasta dos decimales. |
+| «La cantidad de una línea personalizada es un número entero.» | Usa unidades enteras. |
+| «Indica la entrega del producto: en tienda o bajo pedido.» | Elige la entrega (un servicio no la lleva). |
+| «Una venta admite 20 líneas personalizadas como máximo.» | Divide la venta. |
+| «… tiene caracteres no válidos.» | Borra los símbolos copiados de otra página y escribe el texto de nuevo. |
+| No aparece «+ Agregar artículo rápido» | Falta el permiso. |
 
 ## Qué no hace
 
