@@ -3,13 +3,19 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
-## 2026-12-25 — POS-QUICK-ITEM-01: artículo rápido (rama, sin fusionar)
+## 2026-12-28 — R26 preparada (#556, #557; sin desplegar)
+
+- R26 `4ffeab5a` (R25 + #556 POS-CUSTOM-01 + #557 POS-QUICK-ITEM-01). Migración `0218_pos_custom_lines`.
+- Kit `release-r26`, imágenes `rc-4ffeab5`, ensayo aislado `fails=0` (migración ~13 s con arranque) y preflights
+  `OK`. Espera «GO despliegue R26 prod-02».
+
+## 2026-12-25 — POS-QUICK-ITEM-01: artículo rápido (#557, fusionado)
 
 - Caja: «+ Agregar artículo rápido» para accesorios, equipos, repuestos, servicios u otros artículos no registrados,
   con atajo desde la búsqueda vacía, motivo obligatorio para equipos y «Guardar para futuras ventas» hacia
   «Registrar artículo» sin publicar. Sin migraciones.
 
-## 2026-12-24 — POS-CUSTOM-01: venta personalizada en caja (rama, sin fusionar)
+## 2026-12-24 — POS-CUSTOM-01: venta personalizada en caja (#556, fusionado)
 
 - Caja: «Agregar producto o servicio personalizado», con boleta, factura o nota de venta y mezclado con el
   catálogo. Sin stock, con entrega pendiente para productos, permiso explícito `sales.pos.custom_lines` y auditoría
