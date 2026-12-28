@@ -3,6 +3,14 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-28 — Cierre de R26 (verificación en sólo lectura)
+
+- Producción sana con R26 `4ffeab5a` y esquema 0218: SUNAT producción viva, correlativos intactos (siguen F001-64 y
+  B001-194), Kardex sin diferencias, 222 imágenes legibles, crontab igual. Los dos `fails=1` venían del kit y de un
+  diagnóstico manual; ningún defecto de la aplicación. Informe: `docs/r26-cierre.md`.
+- `sales.pos.custom_lines` sin conceder. Plan de activación gradual (piloto con una persona) en el informe; cada fase
+  necesita su GO. El gemelo SQL de la puerta de vuelta atrás es equivalente al comando: se mantiene.
+
 ## 2026-12-28 — R26 EN PRODUCCIÓN (`4ffeab5a`, esquema 0218)
 
 - **Desplegada en prod-02** con el GO del propietario «GO despliegue R26 prod-02», directamente sobre R24 `de2de49d`
