@@ -3,6 +3,26 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-28 — R26 EN PRODUCCIÓN (`4ffeab5a`, esquema 0218)
+
+- **Desplegada en prod-02** con el GO del propietario «GO despliegue R26 prod-02», directamente sobre R24 `de2de49d`
+  (R25 `2de04cb1` va incluida y nunca se desplegó sola). Intento 1 a las 15:54; copia previa
+  `db-20261228-155535.sql.gz` y 222 imágenes; migración `0218_pos_custom_lines` al primer intento
+  (`MIGRATION_TIMING` 14 597 ms con arranque, ~8,8 s neto); cambio de imágenes `rc-4ffeab5` y `D_HEALTHY` 15:57:04.
+- **Veredictos:** numeración F001/B001 sin cambios (siguiente F001 64, B001 194; 0 comprobantes nuevos), esquema 0218
+  sin plan pendiente, Caddy conservado, crontab `b054928e7ea7` igual, postura fiscal igual (SUNAT producción viva),
+  0 líneas personalizadas, 0 productos de sistema, 0 roles con `sales.pos.custom_lines`, `check_custom_line_rollback`
+  salida 0 antes y después del cambio, 222 imágenes legibles.
+- `D_DONE fails=1` y `R26POST_DONE fails=1`, ambos sin defecto en producción:
+  - el despliegue consultó la API de créditos con una variable del kit que no existía (pidió la portada); corregido
+    en el kit (`R25_CREDITS_API`) y R26POST la midió `200 application/json`, 0 créditos, página `200`;
+  - la única traza desde el cambio es un `DisallowedHost` de una consulta manual de diagnóstico a `127.0.0.1:8000`
+    dentro del contenedor, no de un usuario.
+- **Vuelta atrás de código** (conservando 0218, tras `check_custom_line_rollback` salida 0): «GO vuelta atrás R26 a
+  de2de49 prod-02». La vuelta atrás de esquema queda negada por diseño en producción.
+- **Para usar la función:** un administrador concede «Vender productos o servicios personalizados» desde Roles.
+  Pendientes del propietario: D-CUS-1 a D-CUS-11 y la regla de la vuelta atrás automática (`R26_GATE_SQL_FALLBACK`).
+
 ## 2026-12-28 — R26 lista (fusionada en `master`, sin desplegar)
 
 - **Producción:** sigue R24 `de2de49d` (esquema 0217). R25 `2de04cb1` sigue lista y sin desplegar.
