@@ -3,6 +3,12 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-28 — R26 en producción
+
+- R26 `4ffeab5a` (R25 + #556 + #557) desplegada en prod-02 sobre R24 con «GO despliegue R26 prod-02»: migración 0218
+  en ~15 s, cambio 15:57, numeración SUNAT, Caddy y crontab sin cambios. Caja: venta personalizada y artículo rápido,
+  disponibles para quien reciba el permiso `sales.pos.custom_lines`.
+
 ## 2026-12-28 — R26 preparada (#556, #557; sin desplegar)
 
 - R26 `4ffeab5a` (R25 + #556 POS-CUSTOM-01 + #557 POS-QUICK-ITEM-01). Migración `0218_pos_custom_lines`.
