@@ -3,6 +3,22 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-29 — FISCAL-BOLETA-STATE: la boleta dice si ya se informó en el Resumen Diario (PR abierto, sin fusionar)
+
+- Problema del propietario: una boleta firmada se ve «Firmado» para siempre (por diseño, la informa el CDR aceptado de
+  su Resumen Diario) y se leía como «pendiente, ¿la envío a mano?».
+- El comprobante que devuelve `/api/admin/orders/{id}/fiscal-document/` (y las demás respuestas del mismo panel) trae
+  ahora, para boletas y notas de boleta, `daily_summary` (último resumen que la informa: identificador, estado,
+  fecha de referencia) y una frase `sunat_state_label` con su tono (`ok`/`info`/`warn`): informada por el resumen
+  RC-… aceptado, en resumen enviado esperando respuesta, resumen rechazado o incierto que necesita revisión, o
+  «se informa en el Resumen Diario automático de esta noche (23:30)». La frase sigue las reglas reales de
+  `fiscal_daily_summary_auto`: fuera del plazo de 7 días, BETA, fecha detenida por un resumen rechazado o incierto,
+  o venta no pagada, no promete el envío y pide revisión. Facturas sin cambios.
+- `FiscalDocumentPanel` (ficha del pedido y caja) muestra esa frase destacada y sustituye la frase antigua «la
+  gestión del resumen aún no está disponible en la web» por una exacta: las boletas se informan solas cada noche.
+- Sólo lectura: sin migraciones, sin escrituras de estado, sin envíos nuevos a SUNAT. `IMPLEMENTADO` sólo en la rama
+  `feat/boleta-summary-state` hasta su fusión; sin desplegar.
+
 ## 2026-12-29 — Auditoría de seguridad 2026-12: cuatro correcciones fusionadas, sin desplegar
 
 - Revisión completa del código de `master` en cinco áreas (autenticación, aislamiento entre empresas y permisos,
