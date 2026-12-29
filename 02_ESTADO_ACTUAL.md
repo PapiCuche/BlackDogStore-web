@@ -3,6 +3,21 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-29 — Piloto de «Artículo rápido» activado (fase 1)
+
+- Con el GO del propietario «GO permiso venta personalizada piloto» (12:13 Lima, bajo `prod_lock.sh`, R26 `4ffeab5a`):
+  rol nuevo «Caja · artículo rápido» (`caja-articulo-rapido`, id 7) con **sólo** `sales.pos.custom_lines`,
+  asignado a la membresía 1 (persona de caja; su rol anterior no se tocó). Se creó por las mismas vistas del panel,
+  como el usuario Master: pasaron la validación y la regla anti-escalada, y quedaron `company_role_created` y
+  `role_assignment_created` en la auditoría.
+- Comprobado después: la membresía 1 tiene el permiso, la membresía 2 (Administrador) no; ningún otro permiso cambió.
+- **Efecto esperado:** `check_custom_line_rollback` ahora sale 2, así que la vuelta atrás de código a R24 queda negada
+  mientras el rol 7 tenga el permiso. Para volver atrás: quitar el permiso del rol 7 (no basta desactivarlo) y firmar
+  o anular los comprobantes de ventas personalizadas.
+- **Retirar el piloto:** desactivar la asignación 4 (o el rol 7) desde Personal › Roles. Es inmediato y queda
+  auditado.
+- Seguimiento diario 7 días y criterio para la fase 2: `docs/r26-cierre.md` §4. La fase 2 necesita otro GO.
+
 ## 2026-12-28 — Cierre de R26 (verificación en sólo lectura)
 
 - Producción sana con R26 `4ffeab5a` y esquema 0218: SUNAT producción viva, correlativos intactos (siguen F001-64 y
