@@ -7,6 +7,23 @@ from rest_framework.throttling import (
 )
 
 
+class AddressRateThrottle(SimpleRateThrottle):
+    """
+    Per address, whether or not the request carries a session — SEC-AUTH-01.
+
+    DRF's `AnonRateThrottle` returns no cache key, and so does not count, once
+    the request is authenticated: a caller only had to sign into an account of
+    their own to step outside the limit. These are doors open to anyone, so
+    what they count is the address, the same as `LoginThrottle`.
+    """
+
+    def get_cache_key(self, request, view):
+        return self.cache_format % {
+            'scope': self.scope,
+            'ident': self.get_ident(request),
+        }
+
+
 class LoginThrottle(SimpleRateThrottle):
     """
     Rate-limit login per IP whether or not the request already carries a session.
@@ -76,16 +93,21 @@ class RefreshThrottle(SimpleRateThrottle):
         }
 
 
-class RegisterThrottle(AnonRateThrottle):
+class RegisterThrottle(AddressRateThrottle):
     scope = 'register'
 
 
-class CouponThrottle(AnonRateThrottle):
+class CouponThrottle(AddressRateThrottle):
     scope = 'coupon'
 
 
-class ReviewCreateThrottle(AnonRateThrottle):
-    """Applied only to POST (create) in ReviewViewSet via get_throttles()."""
+class ReviewCreateThrottle(UserRateThrottle):
+    """
+    Applied only to POST (create) in ReviewViewSet via get_throttles().
+
+    Writing a review needs a session, so the account is what is counted
+    (SEC-AUTH-01): as an `AnonRateThrottle` it counted nobody who could write.
+    """
     scope = 'review_create'
 
 
@@ -146,19 +168,19 @@ class PaymentStatusThrottle(AnonRateThrottle):
     scope = 'payment_status'
 
 
-class ResendVerificationThrottle(AnonRateThrottle):
+class ResendVerificationThrottle(AddressRateThrottle):
     scope = 'resend_verification'
 
 
-class VerifyEmailCodeThrottle(AnonRateThrottle):
+class VerifyEmailCodeThrottle(AddressRateThrottle):
     scope = 'verify_email_code'
 
 
-class PasswordResetRequestThrottle(AnonRateThrottle):
+class PasswordResetRequestThrottle(AddressRateThrottle):
     scope = 'password_reset_request'
 
 
-class PasswordResetConfirmThrottle(AnonRateThrottle):
+class PasswordResetConfirmThrottle(AddressRateThrottle):
     scope = 'password_reset_confirm'
 
 
@@ -475,7 +497,7 @@ class WhatsAppWebhookThrottle(AnonRateThrottle):
     scope = 'whatsapp_webhook'
 
 
-class GoogleSignInThrottle(AnonRateThrottle):
+class GoogleSignInThrottle(AddressRateThrottle):
     """Entrar con Google, por dirección. Su propio cupo: no gasta el del login con contraseña."""
     scope = 'google_sign_in'
 

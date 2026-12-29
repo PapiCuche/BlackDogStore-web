@@ -72,6 +72,27 @@ def enforce_csrf(request):
         raise exceptions.PermissionDenied(f'CSRF Failed: {reason}')
 
 
+def refuse_foreign_origin(request):
+    """
+    Raise PermissionDenied when a browser sent *request* from another site — SEC-AUTH-01.
+
+    For the web ways in (login, registration), which run before there is any
+    session and so before any CSRF token. A browser names the page that made
+    the request in `Origin`; it is accepted when it is one of
+    `CSRF_TRUSTED_ORIGINS` or this request's own scheme and host, the same rule
+    Django's CSRF check applies to origins. `null` (a sandboxed or opaque page)
+    is foreign.
+
+    No `Origin` at all is allowed: the app and scripts do not send one, and a
+    browser always does on a cross-site POST.
+    """
+    if 'HTTP_ORIGIN' not in request.META:
+        return
+    django_request = getattr(request, '_request', request)
+    if not _CSRFCheck(lambda req: None)._origin_verified(django_request):
+        raise exceptions.PermissionDenied('Origen no permitido.')
+
+
 class CookieJWTAuthentication(BaseAuthentication):
     """
     Authenticates via HttpOnly JWT access cookie (blackdog_access) instead of
