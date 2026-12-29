@@ -79,6 +79,38 @@ def _fail(message: str) -> None:
     raise FiscalRuleError(message)
 
 
+def _check_xml_texts(data) -> None:
+    """
+    Every text the builder writes into the XML, checked like a line's description (SEC-MONEY-01).
+
+    The buyer's name and document, the issuer's names and address, the extra notes, the item codes and — in a
+    note — its reason and the original it cites. lxml refuses a character outside XML 1.0 only when it BUILDS the
+    document, at signing; checked here, while the document is prepared and its number is still inside the
+    transaction that reserved it, such a text unwinds both instead of leaving a numbered document nobody can sign.
+    """
+    texts = [
+        ('El documento del adquirente', data.customer.doc_number),
+        ('El nombre del adquirente', data.customer.legal_name),
+        ('El nombre comercial del adquirente', data.customer.trade_name),
+        ('La dirección del adquirente', data.customer.address_line),
+        ('El RUC del emisor', data.supplier.doc_number),
+        ('La razón social del emisor', data.supplier.legal_name),
+        ('El nombre comercial del emisor', data.supplier.trade_name),
+        ('La dirección del emisor', data.supplier.address_line),
+        ('El ubigeo del emisor', data.supplier.district_code),
+        ('El importe en letras', data.amount_in_words),
+    ]
+    texts += [('Una leyenda del documento', note) for note in data.notes]
+    texts += [(f'Línea {i}: el código del ítem', line.item_code) for i, line in enumerate(data.lines, 1)]
+    if hasattr(data, 'reason_description'):
+        texts += [('El motivo de la nota', data.reason_description),
+                  ('El comprobante que se modifica', data.original_id)]
+    for label, text in texts:
+        problem = xml_text_problem(str(text or ''))
+        if problem:
+            _fail(f'{label} {problem}.')
+
+
 def check_ruc(value: str) -> bool:
     """
     Un RUC peruano: 11 dígitos y un prefijo de los que SUNAT asigna.
@@ -120,6 +152,7 @@ def validate(data: InvoiceData) -> None:
               f'llegó {data.supplier.doc_number!r}.')
     if not data.supplier.legal_name.strip():
         _fail('Falta la razón social del emisor.')
+    _check_xml_texts(data)
 
     if data.document_type == INVOICE:
         # Anexo N.º 1, campo 11: «El Tipo de documento será 6 - RUC».
@@ -291,6 +324,7 @@ def validate_note(data) -> None:
         _fail('El emisor de una nota se identifica con RUC de 11 dígitos.')
     if not data.supplier.legal_name.strip():
         _fail('Falta la razón social del emisor.')
+    _check_xml_texts(data)
 
     catalog = CATALOG_09 if data.document_type == CREDIT_NOTE else CATALOG_10
     which = '09' if data.document_type == CREDIT_NOTE else '10'

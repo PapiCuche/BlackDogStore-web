@@ -28,7 +28,7 @@ from .models import Order
 # The SAME pattern the web checkout judges phones by. Imported rather than
 # copied: a second regex would drift, and the drift would be a number the
 # website accepts and the app rejects.
-from .serializers import _PERU_PHONE_RE
+from .serializers import _PERU_PHONE_RE, refuse_control_characters
 
 # Never accepted, and rejected LOUDLY rather than dropped. A client sending a
 # price is a client that believes it sets prices, and silence would let it keep
@@ -128,6 +128,8 @@ class V1CheckoutSerializer(serializers.Serializer):
         return super().to_internal_value(data)
 
     def validate(self, attrs):
+        # SEC-MONEY-01 — the same rule as the web: no control character in what the buyer typed.
+        refuse_control_characters(attrs)
         errors = {}
 
         # A shipped order needs somewhere to ship to. Collecting in-store pickup

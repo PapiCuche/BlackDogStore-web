@@ -676,8 +676,8 @@ def request_fingerprint(
         ],
         # The code AS TYPED, normalised for case and spacing only. Whether it
         # resolves, and to what, is the system's answer rather than the ask.
-        'coupon': (coupon_code or '').strip().upper(),
-        'manual_type': (manual_discount_type or '').strip(),
+        'coupon': str(coupon_code or '').strip().upper(),
+        'manual_type': str(manual_discount_type or '').strip(),
         'manual_value': _normalized_number(manual_discount_value),
         'reason': ' '.join((discount_reason or '').split()),
         # §7: cash tendered is part of the request. Without it, a retry that
@@ -810,8 +810,10 @@ def resolve_discount(
     discount is a decision, so it needs both the authority to make it and a
     reason recorded next to it.
     """
-    coupon_code = (coupon_code or '').strip()
-    manual_type = (manual_type or '').strip()
+    # SEC-MONEY-01: whatever the request carried, a text. Codes are stored in capitals (the panel saves them so),
+    # so the code is matched as the web checkout matches it: case and outer spaces do not count.
+    coupon_code = str(coupon_code or '').strip().upper()
+    manual_type = str(manual_type or '').strip()
     has_manual = bool(manual_type) or manual_value not in (None, '')
 
     if coupon_code and has_manual:
@@ -852,6 +854,9 @@ def resolve_discount(
 
     try:
         value = Decimal(str(manual_value))
+        # SEC-MONEY-01: NaN and ±Infinity parse as Decimals; compared or rounded below they raise. Not a value.
+        if not value.is_finite():
+            raise ValueError('not a finite amount')
     except (InvalidOperation, TypeError, ValueError):
         raise DiscountError('Valor de descuento inválido.')
 
@@ -1414,8 +1419,8 @@ def build_pos_sale(
         company, branch, [e for e in items if e['product'] not in by_unit], prices)
 
     asked_for_other_discount = bool(
-        (coupon_code or '').strip()
-        or (manual_discount_type or '').strip()
+        str(coupon_code or '').strip()
+        or str(manual_discount_type or '').strip()
         or manual_discount_value not in (None, '')
     )
 

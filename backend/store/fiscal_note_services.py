@@ -244,6 +244,36 @@ def _original_is_eligible(original: FiscalDocument) -> None:
                 f'nota. Corregir con una nota y dar de baja son caminos excluyentes.')
 
 
+_CENT = Decimal('0.01')
+
+
+def check_debit_amounts(taxable, tax, *, rate=None) -> None:
+    """
+    The charge of a debit note, judged before any number is reserved (SEC-MONEY-01).
+
+    Base and IGV are finite amounts greater than zero with at most two decimals (céntimos: nothing rounds them
+    silently later), and the IGV is the original's rate applied to the base, within the céntimo SUNAT tolerates
+    (rule 3291, the one `rules.validate` applies to an invoice). The note's line derives its percentage from these
+    two figures, so without this a charge of any ratio would pass as «gravada».
+    """
+    for label, value in (('La base', taxable), ('El IGV', tax)):
+        if not isinstance(value, Decimal) or not value.is_finite():
+            raise FiscalError(f'{label} de la nota de débito no es un importe válido. No se gastó ningún número.')
+        if value <= 0:
+            raise FiscalError(f'{label} de la nota de débito debe ser mayor que cero. No se gastó ningún número.')
+        if value != value.quantize(_CENT):
+            raise FiscalError(f'{label} de la nota de débito admite como máximo dos decimales. '
+                              f'No se gastó ningún número.')
+    if rate is not None and rate > 0:
+        from decimal import ROUND_HALF_UP
+
+        expected = (taxable * rate).quantize(_CENT, rounding=ROUND_HALF_UP)
+        if abs(expected - tax) > _CENT:
+            percent = (rate * 100).quantize(_CENT)
+            raise FiscalError(f'El IGV de la nota de débito ({tax}) no corresponde al {percent} % de la base '
+                              f'({taxable}): debería ser {expected}. No se gastó ningún número.')
+
+
 def create_fiscal_note(original: FiscalDocument, *, note_type: str,
                        reason_code: str, reason_description: str,
                        request_key: str = '',
@@ -259,6 +289,11 @@ def create_fiscal_note(original: FiscalDocument, *, note_type: str,
     """
     if note_type not in FISCAL_NOTE_TYPES:
         raise FiscalError(f'Tipo de nota no soportado: {note_type!r}.')
+    # SEC-MONEY-01 — the reason goes into the XML as it is: a character the XML cannot hold is refused here,
+    # before any number, and not at signing (`rules.validate_note` says it again, inside the reservation).
+    problem = rules.xml_text_problem(str(reason_description or ''))
+    if problem:
+        raise FiscalError(f'El motivo de la nota {problem}. No se gastó ningún número.')
 
     # El MOTIVO se comprueba contra su catálogo AQUÍ, antes de reservar nada. Si se
     # dejara para la firma —como estaba—, un motivo inventado gastaba un correlativo
@@ -313,6 +348,7 @@ def create_fiscal_note(original: FiscalDocument, *, note_type: str,
         if taxable_amount is None or tax_amount is None:
             raise FiscalError(
                 'Una nota de débito necesita el importe del cargo (base e IGV).')
+        check_debit_amounts(taxable_amount, tax_amount, rate=original.tax_rate)
         taxable = taxable_amount
         tax = tax_amount
         total = taxable + tax

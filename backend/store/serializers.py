@@ -598,6 +598,43 @@ class CartItemSerializer(serializers.ModelSerializer):
 # different text for the same number (CLIENT-SEC-01).
 _PERU_PHONE_RE = re.compile(r'^\+?51?\s*9[0-9]{2}\s*[0-9]{3}\s*[0-9]{3}$|^9[0-9]{8}$')
 
+#: SEC-MONEY-01 — what the buyer is told when a text carries a character nobody types (a control character).
+CONTROL_CHARACTER_MESSAGE = 'Hay un carácter que no se puede guardar: escríbelo de nuevo.'
+
+#: The buyer's one-line texts at checkout. Name and document reach the receipt's XML, whose builder refuses a
+#: control character when it signs, long after the sale; the rest are printed on papers and labels.
+CHECKOUT_SINGLE_LINE_FIELDS = (
+    'customer_name', 'customer_phone', 'document_number',
+    'address_line', 'city', 'district', 'reference', 'coupon_code',
+)
+#: Free texts where a line break is a line break; any other control character is refused.
+CHECKOUT_MULTI_LINE_FIELDS = ('notes',)
+
+
+def has_control_text(value, *, multi_line: bool = False) -> bool:
+    """Whether `value` carries a control character (a line break or a tab is allowed in a multi-line text)."""
+    from .identity_validation import has_control_characters
+
+    if not isinstance(value, str):
+        return False
+    if multi_line:
+        value = value.replace('\r', '').replace('\n', '').replace('\t', '')
+    return has_control_characters(value)
+
+
+def refuse_control_characters(attrs, single_line=CHECKOUT_SINGLE_LINE_FIELDS,
+                              multi_line=CHECKOUT_MULTI_LINE_FIELDS) -> None:
+    """Raise a field-keyed ValidationError for every text in `attrs` that carries a control character."""
+    errors = {
+        name: CONTROL_CHARACTER_MESSAGE
+        for names, multi in ((single_line, False), (multi_line, True))
+        for name in names
+        if has_control_text(attrs.get(name), multi_line=multi)
+    }
+    if errors:
+        raise serializers.ValidationError(errors)
+
+
 # Fields the frontend must never be allowed to set (injected fields)
 _FORBIDDEN_CHECKOUT_FIELDS = frozenset([
     'total', 'discount_amount', 'paid', 'paid_at', 'status', 'fulfillment_status',
@@ -682,6 +719,7 @@ class CheckoutInputSerializer(serializers.Serializer):
         return value
 
     def validate(self, attrs):
+        refuse_control_characters(attrs)
         doc_type = attrs.get('document_type', '')
         doc_number = attrs.get('document_number', '')
         receipt = attrs.get('receipt_type', '')
@@ -2337,7 +2375,16 @@ class CustomerWriteSerializer(serializers.ModelSerializer):
     def validate_notes(self, value):
         if value and len(value) > 2000:
             raise serializers.ValidationError('Máximo 2000 caracteres.')
+        if has_control_text(value, multi_line=True):
+            raise serializers.ValidationError(CONTROL_CHARACTER_MESSAGE)
         return value
+
+    def validate(self, attrs):
+        # SEC-MONEY-01 — the name of a customer becomes the buyer's name on the till's receipts and its XML.
+        refuse_control_characters(
+            attrs, single_line=('first_name', 'last_name', 'business_name', 'address_line', 'district', 'city'),
+            multi_line=())
+        return super().validate(attrs)
 
     def validate_document_number(self, value):
         value = normalize_document_number(value)

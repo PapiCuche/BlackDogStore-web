@@ -353,6 +353,17 @@ def resolve_lines_from_intents(company, intents) -> list[CheckoutLine]:
     return lines
 
 
+def _line_price(line: CheckoutLine):
+    """The price a line would be charged at, as a Decimal, or None when it has none."""
+    price = line.price
+    if price is None:
+        return None
+    try:
+        return price if isinstance(price, Decimal) else Decimal(str(price))
+    except ArithmeticError:
+        return None
+
+
 def validate_lines_and_subtotal(branch, lines: list[CheckoutLine]) -> Decimal:
     """
     Check every line against the FULFILLMENT BRANCH and price it.
@@ -380,6 +391,8 @@ def validate_lines_and_subtotal(branch, lines: list[CheckoutLine]) -> Decimal:
         )
     }
 
+    from .stock_unit_services import has_usable_price
+
     errors = []
     subtotal = Decimal('0.00')
     for line in lines:
@@ -391,6 +404,12 @@ def validate_lines_and_subtotal(branch, lines: list[CheckoutLine]) -> Decimal:
             continue
         if line.quantity <= 0:
             errors.append(f'Cantidad inválida para {product.name}.')
+            continue
+        # SEC-MONEY-01 — a line with no real price is not for sale (the till's INV-FAST-B, on the web and the
+        # app): catalogue loads create variants at 0.00 until somebody prices them, and priced here such a line
+        # would be charged nothing. Said like any other product the shop no longer offers.
+        if not has_usable_price(_line_price(line)):
+            errors.append(f'{product.name} ya no está disponible.')
             continue
         if line.unit is not None:
             # The device is already off the shelf, held for this cart
