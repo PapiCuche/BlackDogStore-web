@@ -115,6 +115,20 @@ class ConfirmationEmailDeliveryLabelTest(DeliveryLabelTenantBase):
             'Envío nacional',
         )
 
+    def test_the_city_in_the_label_is_escaped_in_the_html(self):
+        """
+        SEC-INFRA-01. The city is text the company wrote; in the plain
+        confirmation's HTML it is escaped like every other field there.
+        """
+        CompanySettings.objects.filter(company=self.other).update(city='<a href=x>y</a>')
+        order = _paid_order(Company.objects.get(pk=self.other.pk))
+        ctx = email_services.build_order_confirmation_context(order)
+
+        html = email_services._build_customer_html(ctx)
+
+        self.assertNotIn('<a href=x>', html)
+        self.assertIn('Delivery &lt;a href=x&gt;y&lt;/a&gt;', html)
+
 
 class DeliveryLabelCityPartTest(SimpleTestCase):
     """The label names the CITY: the part before the first comma, trimmed."""
