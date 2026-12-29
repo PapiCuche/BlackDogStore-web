@@ -21,8 +21,10 @@ from rest_framework.views import APIView
 
 from . import unit_codes
 from .models import CompanyLabelSettings
-from .settings_views import CAP_COMPANY_MANAGE, CAP_COMPANY_VIEW, _settings_context
-from .tenancy import has_capability
+from .settings_views import (
+    CAP_COMPANY_MANAGE, CAP_COMPANY_VIEW, _require_company_wide_scope, _settings_context,
+)
+from .tenancy import has_capability, has_company_wide_scope
 from .throttles import AdminUsersThrottle
 
 
@@ -44,11 +46,16 @@ class AdminLabelSettingsView(APIView):
         company, _row, error = _settings_context(request, CAP_COMPANY_VIEW)
         if error:
             return error
+        # WRITE-SCOPE-01: the settings label every branch's units (SEC-RBAC-01).
         return Response(_payload(unit_codes.settings_for(company),
-                                 can_manage=has_capability(request.user, company, CAP_COMPANY_MANAGE)))
+                                 can_manage=(has_capability(request.user, company, CAP_COMPANY_MANAGE)
+                                             and has_company_wide_scope(request.user, company))))
 
     def patch(self, request):
         company, _row, error = _settings_context(request, CAP_COMPANY_MANAGE)
+        if error:
+            return error
+        error = _require_company_wide_scope(request, company)
         if error:
             return error
         data = request.data if isinstance(request.data, dict) else {}

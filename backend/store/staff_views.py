@@ -29,7 +29,8 @@ from rest_framework.views import APIView
 
 from .access_views import _company_or_none, _deny_authority, _deny_not_found
 from .tenancy import (
-    BRANCH_SCOPE_NOT_GRANTABLE, can_delegate_branch_scope, can_delegate_capabilities, has_capability,
+    BRANCH_SCOPE_NOT_GRANTABLE, can_delegate_branch_scope, can_delegate_capabilities,
+    can_reactivate_membership, covers_membership_scope, has_capability,
 )
 from .models import AdminAuditLog, StaffInvitation
 from .permissions import HasCompanyMembership
@@ -642,6 +643,20 @@ class AdminStaffMembershipView(APIView):
                 {'detail': 'Indique `is_active` como verdadero o falso.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+
+        # SEC-RBAC-01. Desactivar o reactivar a alguien es operar sobre esa
+        # persona: sus sucursales tienen que estar dentro de las de quien llama.
+        if not covers_membership_scope(request.user, membership):
+            return Response(
+                {'detail': BRANCH_SCOPE_NOT_GRANTABLE}, status=status.HTTP_403_FORBIDDEN,
+            )
+
+        # SEC-RBAC-01. Reactivar devuelve la autoridad que la membresía resuelve
+        # sola (el rol heredado si nunca adoptó roles): es una concesión.
+        if activo and not membership.is_active and not can_reactivate_membership(
+            request.user, membership,
+        ):
+            return _deny_authority()
 
         membership.is_active = activo
         membership.save(update_fields=['is_active', 'updated_at'])

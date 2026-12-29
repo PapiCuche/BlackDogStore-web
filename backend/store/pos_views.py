@@ -50,7 +50,9 @@ from .models import (
 from .tenancy import (
     CrossTenantError,
     NoTenantError,
+    covers_membership_scope,
     has_capability,
+    has_company_wide_scope,
     resolve_company_for_user,
     visible_branches,
 )
@@ -857,6 +859,24 @@ class AdminCommissionSettingsView(APIView):
         membership = Membership.objects.filter(company=company, pk=pk).first()
         if membership is None:
             return Response({'detail': _NOT_FOUND}, status=status.HTTP_404_NOT_FOUND)
+
+        # SEC-RBAC-01. Setting one's own rate is setting one's own pay: only
+        # somebody with company-wide scope (or the platform master) may do it.
+        # Anyone else's rate is theirs to set only when that person's branches
+        # are within the caller's.
+        if membership.user_id == request.user.pk and not has_company_wide_scope(
+            request.user, company,
+        ):
+            return Response(
+                {'detail': 'No puedes cambiar tu propia comisión.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        if not covers_membership_scope(request.user, membership):
+            return Response(
+                {'detail': 'No puedes cambiar la comisión de alguien que trabaja en '
+                           'sucursales que tú no alcanzas.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
         try:
             rate = Decimal(str(request.data.get('commission_rate_percent'))).quantize(
