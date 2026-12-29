@@ -273,3 +273,71 @@ describe('an uncertain send', () => {
     expect(await screen.findByText('La consulta de CDR no está disponible en BETA.')).toBeInTheDocument();
   });
 });
+
+// FISCAL-BOLETA-STATE: a boleta stays «Firmado» for ever; the panel says whether its Resumen Diario already
+// informed it, with the sentence the backend derives. A factura is sent on its own and shows nothing new.
+describe('FISCAL-BOLETA-STATE — the boleta says where it stands at SUNAT', () => {
+  function serveBoleta(extra: Record<string, unknown>) {
+    jest.mocked(fetchWithAuth).mockResolvedValue({ ok: true, status: 200, json: async () => ({
+      id: 1, identifier: 'B001-9', document_type: '03', status: 'signed', status_label: 'Firmado',
+      environment_label: 'PRODUCCIÓN', currency: 'PEN', total: '100.00', has_xml: true,
+      can_submit: false, can_retry: false, can_download_pdf: true, ...extra,
+    }) } as Response);
+  }
+
+  it('says a boleta was informed by an accepted summary, in the success tone', async () => {
+    serveBoleta({
+      daily_summary: { identifier: 'RC-20261205-1', status: 'accepted', status_label: 'Aceptado por SUNAT',
+        reference_date: '2026-12-05' },
+      sunat_state: 'reported_by_summary', sunat_state_tone: 'ok',
+      sunat_state_label: 'Informada a SUNAT (resumen RC-20261205-1 aceptado)',
+    });
+    render(<FiscalDocumentPanel orderId={1} isPaid receiptType="boleta" canIssue />);
+    const state = await screen.findByTestId('fiscal-sunat-state');
+    expect(state).toHaveTextContent('Informada a SUNAT (resumen RC-20261205-1 aceptado)');
+    expect(state).toHaveAttribute('data-tone', 'ok');
+    expect(state.className).toMatch(/success/);
+  });
+
+  it('says a signed boleta goes in tonight’s summary and nothing has to be sent by hand', async () => {
+    serveBoleta({
+      daily_summary: null, sunat_state: 'pending_summary', sunat_state_tone: 'info',
+      sunat_state_label: 'Firmada. Se informa a SUNAT en el Resumen Diario automático de esta noche (23:30).',
+    });
+    render(<FiscalDocumentPanel orderId={1} isPaid receiptType="boleta" canIssue />);
+    const state = await screen.findByTestId('fiscal-sunat-state');
+    expect(state).toHaveTextContent('de esta noche (23:30)');
+    expect(state).toHaveAttribute('data-tone', 'info');
+    expect(screen.getByText(/no hace falta enviarlas a mano/)).toBeInTheDocument();
+    expect(screen.queryByText(/aún no está disponible en la web/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Enviar a SUNAT' })).not.toBeInTheDocument();
+  });
+
+  it('marks a rejected summary as needing review', async () => {
+    serveBoleta({
+      daily_summary: { identifier: 'RC-20261205-2', status: 'rejected', status_label: 'Rechazado por SUNAT',
+        reference_date: '2026-12-05' },
+      sunat_state: 'pending_summary_after_rejection', sunat_state_tone: 'warn',
+      sunat_state_label: 'Resumen RC-20261205-2 rechazado — necesita revisión',
+    });
+    render(<FiscalDocumentPanel orderId={1} isPaid receiptType="boleta" canIssue />);
+    const state = await screen.findByTestId('fiscal-sunat-state');
+    expect(state).toHaveTextContent('necesita revisión');
+    expect(state).toHaveAttribute('data-tone', 'warn');
+    expect(state.className).toMatch(/warning/);
+  });
+
+  it('shows nothing new for a factura', async () => {
+    jest.mocked(fetchWithAuth).mockResolvedValue({ ok: true, status: 200, json: async () => ({
+      id: 2, identifier: 'F001-3', document_type: '01', status: 'signed', status_label: 'Firmado',
+      environment_label: 'PRODUCCIÓN', currency: 'PEN', total: '118.00', has_xml: true,
+      can_submit: true, can_retry: false, can_download_pdf: true,
+      daily_summary: null, sunat_state: null, sunat_state_label: null, sunat_state_tone: null,
+    }) } as Response);
+    render(<FiscalDocumentPanel orderId={1} isPaid receiptType="factura" canIssue />);
+    await screen.findByText('F001-3');
+    expect(screen.queryByTestId('fiscal-sunat-state')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Resumen Diario/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Enviar a SUNAT' })).toBeInTheDocument();
+  });
+});

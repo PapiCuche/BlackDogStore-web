@@ -64,6 +64,13 @@ const TONE: Record<string, string> = {
   submission_unknown: "text-warning",
 };
 
+/** FISCAL-BOLETA-STATE: el tono de la frase «dónde está la boleta ante SUNAT». */
+const SUNAT_TONE: Record<string, string> = {
+  ok: "border-success-border bg-success-surface text-success",
+  info: "border-info-border bg-info-surface text-info",
+  warn: "border-warning-border bg-warning-surface text-warning",
+};
+
 /**
  * Lo que contestó una consulta que NO cambió el estado. Un veredicto (aceptado,
  * rechazado) ya se ve en el estado; esto cubre el resto, sin códigos internos.
@@ -235,7 +242,7 @@ export function FiscalDocumentPanel({ orderId, isPaid, receiptType, canIssue = f
         {receiptType === "factura" ? "Factura" : "Boleta"} solicitada.
       </p>
       {receiptType === "boleta" ? <p className="mb-4 text-xs text-muted">
-        El envío de boletas se gestiona mediante el Resumen Diario. Esta pantalla permite preparar, firmar y consultar; la gestión del resumen aún no está disponible en la web.
+        En producción, las boletas se informan solas a SUNAT cada noche (23:30) en el Resumen Diario: no hace falta enviarlas a mano.
       </p> : null}
 
       {!isPaid ? (
@@ -250,6 +257,18 @@ export function FiscalDocumentPanel({ orderId, isPaid, receiptType, canIssue = f
         </div>
       ) : (
         <>
+          {/*
+            FISCAL-BOLETA-STATE. Una boleta queda «Firmado» para siempre: lo que dice si SUNAT ya la conoce es su
+            Resumen Diario. La frase viene del backend, que no promete lo que la pasada de las 23:30 no hará.
+          */}
+          {document?.sunat_state_label ? (
+            <p data-testid="fiscal-sunat-state" data-tone={document.sunat_state_tone ?? "info"}
+              className={`mb-4 rounded-lg border px-4 py-3 text-sm font-medium ${
+                SUNAT_TONE[document.sunat_state_tone ?? "info"] ?? SUNAT_TONE.info}`}>
+              {document.sunat_state_label}
+            </p>
+          ) : null}
+
           {document ? (
             <dl className="mb-4 grid gap-x-6 gap-y-2 sm:grid-cols-2">
               <div>
