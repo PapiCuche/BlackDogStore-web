@@ -39764,7 +39764,12 @@ class G3DeactivationEscalationTest(TestCase):
     def test_assigning_a_DEACTIVATED_role_is_also_refused(self):
         # THE HOLE. `capability_set` is empty while inactive, so the delegation
         # check passed against nothing at all.
-        self.assertEqual(self._set_active(False).status_code, 200)
+        #
+        # SEC-RBAC-01: this caller may no longer switch the role off itself
+        # (they could not have granted it), so somebody else did.
+        self.assertEqual(self._set_active(False).status_code, 403)
+        self.powerful.is_active = False
+        self.powerful.save(update_fields=['is_active'])
         self.powerful.refresh_from_db()
         self.assertEqual(self.powerful.capability_set, frozenset())
         self.assertEqual(self._assign_to_self().status_code, 403)
