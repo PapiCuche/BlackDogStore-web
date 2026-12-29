@@ -368,6 +368,13 @@ Detalle y reproducción: checkpoint «AUDIT F1» (sección 11).
 
 | ID | Sev. | Dominio | Símbolo | Reproducción |
 |---|---|---|---|---|
+| SEC-OPEN-01 | MEDIUM | AUTH | `v1_auth_views.py` | DECISIÓN PROPIETARIO: política de sesión del canal nativo para personal (auditoría 2026-12) |
+| SEC-OPEN-02 | MEDIUM | INFRA | `deploy/backup.sh` | DECISIÓN PROPIETARIO: copia externa cifrada y snapshots del servidor |
+| SEC-OPEN-03 | LOW | AUTH | — | PROPUESTA: MFA para Master y administradores de empresa |
+| SEC-OPEN-04 | LOW | FRONTEND | `frontend/next.config.ts` | PROPUESTA: CSP con `script-src` por nonce (primero en modo informe) |
+| SEC-OPEN-05 | LOW | INFRA | `docker-compose.prod.yml` | PROPUESTA: red interna para la base, `no-new-privileges`, `cap_drop`, límites de memoria |
+| SEC-OPEN-06 | LOW | MEDIA | `storefront_media_views.py` | PROPUESTA: fotos de unidades no publicadas por ruta firmada |
+| SEC-OPEN-07 | LOW | APP | `v1_checkout_views.py`, `v1_customer_views.py` | DECISIÓN PROPIETARIO: primer pedido desde la app de una cuenta nueva (choca con DEC-CUSTOMER-01) |
 | F-TENANT-01 | MEDIUM | TENANCY | `tenant_views.py::AdminMembershipListView.post`; `test_membership_consent.py` | CORREGIDO: alta directa sólo platform admin; administradores de empresa usan invitación + aceptación; sin oracle de username ni enrolamiento sin consentimiento |
 | THROTTLE-CACHE-01 | MEDIUM | INFRA/AUTH | `backend/backend/settings.py` (sin `CACHES`) | LocMemCache por proceso: límite ×N workers |
 | IZIPAY-PRODUCT | MEDIUM | PAYMENTS | `payments/izipay.py`, `payments/micuentaweb.py`, `checkout_services.py::require_payment_provider_configured` | BLOCKED/CREDENTIALS: Izipay tiene dos productos y los dos están integrados detrás de `PAYMENT_PROVIDER`; falta saber cuál tiene el propietario y probarlo en TEST (`MiCuentaWebSandboxSmokeTest` / `IzipaySandboxSmokeTest`) |
@@ -441,6 +448,10 @@ llamador, sin datos del tenant. Evaluado en RBAC-01 y aceptado.
 
 | ID | Sev. original | Fix SHA | Símbolo | Regresión | Estado |
 |---|---|---|---|---|---|
+| SEC-AUTH-01 | MEDIUM | `aba70200` (#562) | `throttles.AddressRateThrottle`, `AccountToken.consume`, `revoke_all_tokens`, `authentication.refuse_foreign_origin` | `test_sec_auth_hardening.py` | CORREGIDO (sin desplegar) |
+| SEC-MONEY-01 | MEDIUM | `a813e163` (#563) | `checkout_services.validate_lines_and_subtotal`, `fiscal/rules._check_xml_texts`, `fiscal_note_services.check_debit_amounts`, `pos_services.resolve_discount` | `test_sec_money_integrity.py` | CORREGIDO (sin desplegar) |
+| SEC-INFRA-01 | LOW | `2b648c7d` (#564) | `security_log.login_failed`, `email_services`, `validate_asset_url`/`validate_cta_url`, `StoreLink`, `next.config.ts`, `deploy/backup.sh` | `test_security_log.py`, `test_deploy_scripts.py`, frontend `__tests__` | CORREGIDO (sin desplegar) |
+| SEC-RBAC-01 | MEDIUM | `80f991b8` (#565) | `tenancy.covers_membership_scope`, `can_reactivate_membership`; `access_views`, `tenant_views`, `staff_views`, `document_design_views`, `label_settings_views`, `promotion_views`, `pos_views` | `test_sec_rbac_scope.py` | CORREGIDO (sin desplegar) |
 | FE-AUTH-01 | HIGH | `4a9dd5c` | `frontend/app/api/[...path]/route.ts` | `frontend/__tests__/api-proxy-scope.test.ts` 11/11 + Playwright `pos-receipt-options`, `pos-ticket`, `h411-auth-interop` 8/8 | CORREGIDO |
 | F-BRANCH-01 | MEDIUM | `20d110c` | `tenancy.can_delegate_branch_scope`; `tenant_views` membership create/patch; `staff_views` invitaciones (mismo hueco, hallado en F2) | `F2BranchDelegationTest` | CORREGIDO |
 | F-BRANCH-01 · escritura parcial | LOW | `20d110c` | `AdminMembershipDetailView.patch` en `transaction.atomic` | `F2BranchDelegationTest.test_a_rejected_grant_list_rolls_the_whole_update_back` | CORREGIDO |
