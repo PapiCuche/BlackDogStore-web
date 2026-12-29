@@ -55,3 +55,43 @@ describe('images.localPatterns', () => {
     }
   });
 });
+
+/**
+ * SEC-INFRA-01 — `http://localhost` y `http://127.0.0.1` sólo fuera de un build
+ * de producción. En `next dev` (la pasada E2E en :3002 con la API en
+ * 127.0.0.1:8100) siguen ahí; en producción el optimizador no tiene por qué
+ * pedir nada a la propia máquina por HTTP.
+ */
+describe('images.remotePatterns y el bucle local', () => {
+  const env = process.env as Record<string, string | undefined>;
+  const saved = { NODE_ENV: env.NODE_ENV, NEXT_PUBLIC_IMAGE_HOSTS: env.NEXT_PUBLIC_IMAGE_HOSTS };
+  afterEach(() => {
+    env.NODE_ENV = saved.NODE_ENV;
+    env.NEXT_PUBLIC_IMAGE_HOSTS = saved.NEXT_PUBLIC_IMAGE_HOSTS;
+  });
+
+  function hostsFor(nodeEnv: string) {
+    env.NODE_ENV = nodeEnv;
+    env.NEXT_PUBLIC_IMAGE_HOSTS = 'cdn.example.com';
+    let config: typeof nextConfig | undefined;
+    jest.isolateModules(() => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      config = require('@/next.config').default;
+    });
+    return (config!.images?.remotePatterns ?? []).map((p) => {
+      const { protocol, hostname } = p as { protocol?: string; hostname: string };
+      return `${protocol}://${hostname}`;
+    });
+  }
+
+  it('en producción no hay localhost ni 127.0.0.1', () => {
+    const hosts = hostsFor('production');
+    expect(hosts).toEqual(['https://cdn.example.com']);
+  });
+
+  it('en desarrollo siguen permitidos', () => {
+    expect(hostsFor('development')).toEqual([
+      'https://cdn.example.com', 'http://localhost', 'http://127.0.0.1',
+    ]);
+  });
+});
