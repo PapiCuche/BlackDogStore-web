@@ -11,6 +11,17 @@
 # está encendido. Cada tarea escribe en su archivo dentro de `backups/`.
 # Qué hace cada una y cómo comprobarla: docs/despliegue-produccion.md §6.
 
+# Candados de `flock` (SEC-INFRA-01): en `backups/.locks/`, no en `/tmp`. `/tmp` es
+# de todos los usuarios: cualquiera podría crear antes el archivo del candado y
+# dejar la tarea sin correr. Cada línea que usa uno crea la carpeta. ESTE ARCHIVO
+# ES UN EJEMPLO: el crontab instalado en el servidor no cambia por editarlo aquí;
+# lo actualiza el propietario. Si se cambia el candado de una tarea ya instalada,
+# hacerlo cuando no esté corriendo: durante el cambio el candado viejo y el nuevo
+# no se ven entre sí.
+#
+# Rotación de los registros de `backups/*.log`: deploy/logrotate.blackdogstore
+# (también la instala el propietario).
+
 # Si el servidor puede enviar correo, cron manda aquí lo que imprima una tarea
 # que falla. Sin correo, los avisos quedan en backups/healthcheck.log.
 # MAILTO=alguien@example.com
@@ -64,7 +75,7 @@ C=docker compose -f docker-compose.prod.yml --env-file deploy/.env.production
 # recordatorios internos (campana; correo sólo si la empresa lo activó). Idempotente y segura si corre dos veces a la
 # vez; no registra pagos, no cierra ni anula nada y no envía WhatsApp. Cada 15 minutos. `ops_status` avisa si pasa
 # más de 1 hora sin pasada. SI SE VUELVE A UNA VERSIÓN ANTERIOR A FIN-REMIND-01, QUITA ESTA LÍNEA y deja la de arriba.
-*/15 * * * * cd $REPO && mkdir -p backups && flock -n /tmp/bds-run-finance-schedule.lock $C exec -T backend python manage.py run_finance_schedule >> backups/run_finance_schedule.log 2>&1
+*/15 * * * * cd $REPO && mkdir -p backups && mkdir -p backups/.locks && flock -n $REPO/backups/.locks/bds-run-finance-schedule.lock $C exec -T backend python manage.py run_finance_schedule >> backups/run_finance_schedule.log 2>&1
 
 # INV-DRAFT-01: borradores de «Recibir mercadería» vencidos (24 h sin cambios por
 # defecto, RECEIPT_DRAFT_TTL_SECONDS). Contienen series e IMEI: no se guardan más.
@@ -87,7 +98,7 @@ C=docker compose -f docker-compose.prod.yml --env-file deploy/.env.production
 # `== send_fiscal_copies <fecha> rc=N` por pasada. Interruptor: `touch backups/SEND_FISCAL_COPIES_OFF`. Es «al
 # menos una vez»: tras un corte a mitad de envío una copia puede llegar dos veces. SI SE VUELVE A UNA VERSIÓN
 # ANTERIOR A FISCAL-MAIL-COPY, QUITA ESTAS LÍNEAS: esa versión no tiene este comando.
-# 3-59/5 * * * * cd $REPO && mkdir -p backups && [ ! -f backups/SEND_FISCAL_COPIES_OFF ] && { flock -n -E 75 /tmp/bds-send-fiscal-copies.lock $C exec -T backend timeout -k 15 240 python manage.py send_fiscal_copies; echo "== send_fiscal_copies $(date -Iseconds) rc=$?"; } >> backups/send_fiscal_copies.log 2>&1
+# 3-59/5 * * * * cd $REPO && mkdir -p backups && mkdir -p backups/.locks && [ ! -f backups/SEND_FISCAL_COPIES_OFF ] && { flock -n -E 75 $REPO/backups/.locks/bds-send-fiscal-copies.lock $C exec -T backend timeout -k 15 240 python manage.py send_fiscal_copies; echo "== send_fiscal_copies $(date -Iseconds) rc=$?"; } >> backups/send_fiscal_copies.log 2>&1
 # Aviso (requiere GO, con la línea de arriba): sin latido en 16 minutos, o el último rc no es 0/75.
 # 9-59/15 * * * * cd $REPO && mkdir -p backups && [ ! -f backups/SEND_FISCAL_COPIES_OFF ] && { last=$(grep '^== send_fiscal_copies' backups/send_fiscal_copies.log 2>/dev/null | tail -n 1); if [ -z "$(find backups/send_fiscal_copies.log -mmin -16 2>/dev/null)" ]; then echo "ATENCIÓN copias fiscales: ninguna pasada de send_fiscal_copies en 16 minutos"; elif ! printf '\%s' "$last" | grep -Eq 'rc=(0|75)$'; then echo "ATENCIÓN copias fiscales: la última pasada falló ($last)"; fi; } >> backups/healthcheck.log 2>&1
 
@@ -103,7 +114,7 @@ C=docker compose -f docker-compose.prod.yml --env-file deploy/.env.production
 # contenedor y un latido `== fiscal_daily_summary_auto <fecha> rc=N` por pasada. Interruptor:
 # `touch backups/FISCAL_SUMMARY_OFF`. Códigos: 0 bien, 3 pendiente en SUNAT, 2 rechazado, 5 vencido, 4 incierto,
 # 1 negado o requiere revisión (boletas omitidas: `skipped=`), 75 ocupado. El aviso sólo acepta 0 y 3. SI SE VUELVE A UNA VERSIÓN ANTERIOR A FISCAL-SUMMARY-AUTO, QUITA ESTAS LÍNEAS.
-# 30 23 * * * cd $REPO && mkdir -p backups && [ ! -f backups/FISCAL_SUMMARY_OFF ] && { flock -n -E 75 /tmp/bds-fiscal-daily-summary.lock $C exec -T -e FISCAL_SUMMARY_AUTO_ACK=resumen-diario-automatico-SLUG_DE_LA_EMPRESA backend timeout -k 15 900 python manage.py fiscal_daily_summary_auto --sign-generated; echo "== fiscal_daily_summary_auto $(date -Iseconds) rc=$?"; } >> backups/fiscal_daily_summary.log 2>&1
+# 30 23 * * * cd $REPO && mkdir -p backups && mkdir -p backups/.locks && [ ! -f backups/FISCAL_SUMMARY_OFF ] && { flock -n -E 75 $REPO/backups/.locks/bds-fiscal-daily-summary.lock $C exec -T -e FISCAL_SUMMARY_AUTO_ACK=resumen-diario-automatico-SLUG_DE_LA_EMPRESA backend timeout -k 15 900 python manage.py fiscal_daily_summary_auto --sign-generated; echo "== fiscal_daily_summary_auto $(date -Iseconds) rc=$?"; } >> backups/fiscal_daily_summary.log 2>&1
 # Aviso (requiere el mismo GO, con la línea de arriba), cada hora: sin latido en 25 horas, o el último rc no es 0/3.
 # 50 * * * * cd $REPO && mkdir -p backups && [ ! -f backups/FISCAL_SUMMARY_OFF ] && { last=$(grep '^== fiscal_daily_summary_auto' backups/fiscal_daily_summary.log 2>/dev/null | tail -n 1); if [ -z "$(find backups/fiscal_daily_summary.log -mmin -1500 2>/dev/null)" ]; then echo "ATENCIÓN resumen diario: ninguna pasada de fiscal_daily_summary_auto en 25 horas"; elif ! printf '\%s' "$last" | grep -Eq 'rc=(0|3)$'; then echo "ATENCIÓN resumen diario: la última pasada no terminó bien ($last); ver backups/fiscal_daily_summary.log"; fi; } >> backups/healthcheck.log 2>&1
 

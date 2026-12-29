@@ -1,0 +1,47 @@
+# Black Dog Store — rotación de los registros de las tareas programadas (SEC-INFRA-01).
+#
+# EJEMPLO: no se instala solo. Lo instala el propietario en el servidor, desde la
+# raíz del repositorio:
+#
+#   sed "s|/ruta/al/repositorio|$(pwd)|g" deploy/logrotate.blackdogstore \
+#     | sudo tee /etc/logrotate.d/blackdogstore > /dev/null
+#   sudo logrotate -d /etc/logrotate.d/blackdogstore    # ensayo: no toca nada
+#
+# Cada tarea de deploy/crontab.example abre su registro con `>>` en cada pasada,
+# así que `copytruncate` no corta a ninguna a mitad de escritura. Con
+# `copytruncate`, logrotate no recrea el archivo y `create` no se aplica: el
+# archivo sigue con sus permisos; `create 0600` queda por si se quita
+# `copytruncate`. Si la carpeta `backups/` es de un usuario que no es root,
+# descomenta `su` con ese usuario y su grupo.
+#
+# NO SE ROTAN aquí, a propósito, los registros que se VIGILAN por su última
+# línea: `expire_sales_quotes.log` (deploy/healthcheck.sh), `send_fiscal_copies.log`,
+# `fiscal_daily_summary.log` y `reconcile_payments.log` (sus avisos en el crontab
+# del servidor). Por eso no es un `backups/*.log`: vaciarlos haría que el aviso lea
+# una «última pasada» vacía y alerte en falso hasta la siguiente pasada, que en el
+# resumen diario es al día siguiente. Crecen unas pocas líneas por pasada. Antes de
+# instalarlo, comparar con el crontab REAL (`crontab -l`): un registro vigilado así
+# que no esté en esta lista se queda fuera; uno que no se vigile y falte, se añade.
+
+/ruta/al/repositorio/backups/backup.log
+/ruta/al/repositorio/backups/flushexpiredtokens.log
+/ruta/al/repositorio/backups/cleanup_storefront_images.log
+/ruta/al/repositorio/backups/send_pending_notifications.log
+/ruta/al/repositorio/backups/send_pending_conversions.log
+/ruta/al/repositorio/backups/release_expired_unit_holds.log
+/ruta/al/repositorio/backups/expire_supplier_offers.log
+/ruta/al/repositorio/backups/generate_finance_obligations.log
+/ruta/al/repositorio/backups/run_finance_schedule.log
+/ruta/al/repositorio/backups/purge_receipt_drafts.log
+/ruta/al/repositorio/backups/healthcheck.log
+{
+    # su USUARIO GRUPO
+    weekly
+    rotate 8
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+    create 0600
+}
