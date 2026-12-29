@@ -50,6 +50,26 @@ export type FiscalDocument = {
   registered_with_other_data?: boolean;
   /** Sólo en la respuesta de `reconcileFiscalDocument`: qué contestó la consulta. */
   reconcile_action?: string;
+  /**
+   * FISCAL-BOLETA-STATE. Una boleta queda «Firmado» para siempre: SUNAT la conoce por el Resumen Diario que la
+   * lleva. El último resumen que la informa, o `null` si todavía no está en ninguno. Nulo en una factura.
+   */
+  daily_summary?: FiscalDailySummaryRef | null;
+  /** Dónde está la boleta ante SUNAT, en una frase del backend. Nulos en una factura (se envía sola). */
+  sunat_state?: string | null;
+  sunat_state_label?: string | null;
+  sunat_state_tone?: FiscalSunatTone | null;
+};
+
+export type FiscalSunatTone = "ok" | "info" | "warn";
+
+export type FiscalDailySummaryRef = {
+  /** `RC-yyyyMMdd-N`. */
+  identifier: string;
+  status: string;
+  status_label: string;
+  /** La fecha de emisión de las boletas que informa (ISO). */
+  reference_date: string;
 };
 
 async function readDetail(res: Response, fallback: string): Promise<string> {

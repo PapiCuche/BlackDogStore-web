@@ -37,6 +37,7 @@ from .fiscal_services import (
     get_or_create_fiscal_document, reconcile_fiscal_document, registered_with_other_data, sign_fiscal_document,
     submission_uncertainty, submit_fiscal_document, original_fiscal_documents,
 )
+from .fiscal_boleta_state import summary_state
 from .inventory_views import _company_context
 from .models import (
     AdminAuditLog, FISCAL_NOTE_TYPES, FiscalDocument, FiscalDocumentStatus, FiscalDocumentType, FiscalEnvironment,
@@ -330,6 +331,10 @@ def document_payload(document: FiscalDocument) -> dict:
             FiscalDocumentStatus.SUBMISSION_ERROR,
             FiscalDocumentStatus.SUBMISSION_UNKNOWN,
         ),
+        # FISCAL-BOLETA-STATE: a boleta (or a boleta's note) stays «Firmado» for ever; SUNAT learns of it through
+        # its Resumen Diario. `daily_summary` names that summary and `sunat_state_label` says, in one sentence,
+        # where it stands and what the 23:30 run will do. Read only; None for a factura.
+        **summary_state(document),
     }
 
 

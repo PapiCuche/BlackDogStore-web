@@ -3,6 +3,13 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-29 — FISCAL-BOLETA-STATE: estado de la boleta ante SUNAT en el panel
+
+- El comprobante de una boleta (o nota de boleta) trae su Resumen Diario (`daily_summary`) y una frase con su estado
+  ante SUNAT (`sunat_state`, `sunat_state_label`, `sunat_state_tone`), derivada de `accounting.fiscal_states` y de las
+  reglas de la pasada de las 23:30 (plazo de 7 días, BETA, fechas detenidas, ventas no pagadas). El panel la muestra
+  destacada y ya no dice que la gestión del resumen no está en la web. Sólo lectura; facturas sin cambios.
+
 ## 2026-12-29 — SEC-RBAC-01: alcance al retirar accesos (#565)
 
 - Retirar, desactivar o reactivar un acceso exige cubrir el alcance de sucursal de la persona y poder conceder lo que
