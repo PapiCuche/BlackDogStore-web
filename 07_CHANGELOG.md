@@ -3,7 +3,25 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
-## 2026-12-29 — SEC-INFRA-01: higiene de infraestructura y dependencias (PR abierto)
+## 2026-12-29 — SEC-RBAC-01: alcance al retirar accesos (#565)
+
+- Retirar, desactivar o reactivar un acceso exige cubrir el alcance de sucursal de la persona y poder conceder lo que
+  se retira. Diseño de documentos, etiquetas y cupones: sólo con alcance de toda la empresa. Comisiones: la propia
+  sólo con alcance de empresa. `is_active` de cupones leído como booleano.
+
+## 2026-12-29 — SEC-MONEY-01: integridad de precios y comprobantes (#563)
+
+- Checkout web y app: sin líneas de precio cero. Texto del comprador sin caracteres de control; las reglas fiscales
+  revisan todo texto del XML antes de reservar el número. Notas de débito con montos finitos, positivos, de dos
+  decimales y con IGV coherente. Caja: descuento NaN/infinito y cupón en minúsculas resueltos.
+
+## 2026-12-29 — SEC-AUTH-01: autenticación endurecida (#562)
+
+- Límites por dirección también con sesión (registro, cupón, verificación, restablecimiento, Google) y por cuenta en
+  reseñas. Enlaces de restablecimiento de un solo uso y anulados al cambiar la contraseña. Correo obligatorio en el
+  registro. Login y registro rechazan orígenes ajenos. `REQUIRE_EMAIL_VERIFICATION` activo por defecto sin `DEBUG`.
+
+## 2026-12-29 — SEC-INFRA-01: higiene de infraestructura y dependencias (#564)
 
 - Registro de logins fallidos sin texto que no parezca un usuario, etiquetas del correo de confirmación escapadas,
   URLs de la tienda sin barra invertida ni caracteres de control, optimizador de imágenes sin bucle local en

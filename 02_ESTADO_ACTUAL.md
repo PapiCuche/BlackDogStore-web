@@ -3,7 +3,28 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
-## 2026-12-29 — SEC-INFRA-01: higiene de infraestructura y dependencias (PR abierto, sin desplegar)
+## 2026-12-29 — Auditoría de seguridad 2026-12: cuatro correcciones fusionadas, sin desplegar
+
+- Revisión completa del código de `master` en cinco áreas (autenticación, aislamiento entre empresas y permisos,
+  dinero y fiscal, archivos y entradas, infraestructura) más escáneres (`pip-audit`, `npm audit`, `bandit`, `semgrep`,
+  `gitleaks` sobre todo el historial) y revisión en sólo lectura de prod-02. **Sin hallazgos críticos ni altos.** No se
+  encontró acceso de una empresa a datos de otra. El historial no tiene secretos reales.
+- Fusionado en `master` (`80f991b8`), **sin desplegar** (ninguna migración):
+  - #562 SEC-AUTH-01 — límites por dirección también con sesión, enlaces de restablecimiento de un solo uso e
+    invalidados al cambiar la contraseña, correo obligatorio al registrarse, origen comprobado en login y registro,
+    verificación de correo activa por defecto fuera de desarrollo.
+  - #563 SEC-MONEY-01 — la web y la app no venden líneas sin precio, caracteres de control rechazados antes de
+    reservar un número SUNAT, montos de notas de débito validados, descuento y cupón de caja robustos.
+  - #564 SEC-INFRA-01 — ver la entrada de abajo.
+  - #565 SEC-RBAC-01 — quien retira o reactiva accesos tiene que cubrir el alcance de la persona; ajustes y cupones
+    de toda la empresa sólo con alcance de empresa; comisiones con el mismo criterio.
+- Efecto en producción al desplegar: el rol «Caja · artículo rápido» sólo lo puede retirar el usuario Master (el
+  Administrador no tiene ese permiso). Los demás roles actuales los sigue gestionando el Administrador.
+- Pendiente de decisión del propietario (detalle en el informe privado de la auditoría): copia de seguridad externa y
+  cifrada, reinicio del servidor con actualizaciones, sesiones de la app nativa para el personal, MFA para Master y
+  administradores, primer pedido desde la app de una cuenta nueva (choca con DEC-CUSTOMER-01).
+
+## 2026-12-29 — SEC-INFRA-01: higiene de infraestructura y dependencias (#564 fusionado `2b648c7d`, sin desplegar)
 
 - Registro de inicios de sesión fallidos: lo escrito como usuario sólo se guarda si tiene forma de usuario o correo;
   si no, una marca y su longitud. Correo de confirmación simple: todas sus etiquetas escapadas. Destinos de enlaces y
