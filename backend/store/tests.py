@@ -47516,6 +47516,21 @@ class M12EAssetUrlValidationTest(TestCase):
         """
         self.assertIsNotNone(self._set('logo_url', '//evil.example/logo.png'))
 
+    def test_a_backslash_is_refused(self):
+        """
+        SEC-INFRA-01. Los navegadores leen `/\\host` como `//host`: tampoco es
+        una ruta del sitio. Ninguna ruta o URL legítima lleva barra invertida.
+        """
+        for bad in ('/\\evil.example/logo.png', '/assets\\logo.png', 'https://cdn.example\\@evil.example/x.png'):
+            with self.subTest(url=bad):
+                self.assertIsNotNone(self._set('logo_url', bad))
+
+    def test_a_tab_or_line_break_inside_is_refused(self):
+        """El navegador los quita de la URL: `/<tab>/evil.example` es `//evil.example`."""
+        for bad in ('/\t/evil.example/logo.png', '/\n/evil.example/logo.png', '/\r/evil.example'):
+            with self.subTest(url=bad):
+                self.assertIsNotNone(self._set('logo_url', bad))
+
     def test_empty_is_accepted(self):
         """Vacío significa «no tengo esta variante», y es legítimo."""
         for field in self.FIELDS:
@@ -47946,6 +47961,20 @@ class M12FCampaignValidationTest(TestCase):
         """`//evil.example` empieza por «/» y no es del sitio."""
         with self.assertRaises(_M12FValidationError):
             self._campaign(cta_label='Ir', cta_url='//evil.example').full_clean()
+
+    def test_a_backslash_is_refused(self):
+        """SEC-INFRA-01. `/\\evil.example` el navegador lo lee como `//evil.example`."""
+        for bad in ('/\\evil.example', '/\\/evil.example', '/promo\\x', 'https://evil.example\\x'):
+            with self.subTest(url=bad):
+                with self.assertRaises(_M12FValidationError):
+                    self._campaign(cta_label='Ir', cta_url=bad).full_clean()
+
+    def test_a_tab_or_line_break_inside_is_refused(self):
+        """El navegador los quita de la URL: `/<tab>/evil.example` es `//evil.example`."""
+        for bad in ('/\t/evil.example', '/\n/evil.example', 'tel:+51\n999'):
+            with self.subTest(url=bad):
+                with self.assertRaises(_M12FValidationError):
+                    self._campaign(cta_label='Ir', cta_url=bad).full_clean()
 
     def test_a_product_of_another_company_cannot_be_advertised(self):
         foreign = Product.objects.create(
