@@ -49,6 +49,8 @@ case "$*" in
       ok)      cat "$STUB_ARCHIVE" ;;
       cut)     head -c 40 "$STUB_ARCHIVE"; exit 1 ;;
       garbage) printf 'this is not an archive' ;;
+      # Stopped half-way, as a `kill` or a reboot would: the script gets TERM.
+      term)    head -c 40 "$STUB_ARCHIVE"; kill -TERM "$PPID" ;;
     esac ;;
 esac
 exit 0
@@ -167,6 +169,36 @@ class DeployScriptsTest(_Scripts):
         first = (self.dest / 'LAST_OK').read_text()
         self.assertNotEqual(self.run_script(BACKUP, files='cut').returncode, 0)
         self.assertEqual((self.dest / 'LAST_OK').read_text(), first)
+
+    # -- SEC-INFRA-01: permissions and leftovers --------------------------------
+
+    def test_a_backup_folder_it_creates_is_private_and_so_are_its_files(self):
+        result = self.run_script(BACKUP)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.dest.stat().st_mode & 0o777, 0o700)
+        for name in (*self.kept('db-*.sql.gz'), *self.kept('evidence-*.tar.gz'), 'LAST_OK'):
+            self.assertEqual((self.dest / name).stat().st_mode & 0o777, 0o600, name)
+
+    def test_a_backup_stopped_half_way_leaves_no_partial_file(self):
+        result = self.run_script(BACKUP, files='term')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.kept('.*.partial'), [], 'a stopped backup left its temporary file behind')
+        self.assertEqual(self.kept('evidence-*.tar.gz'), [])
+        self.assertFalse((self.dest / 'LAST_OK').exists())
+
+    def test_old_partial_files_are_swept_and_recent_ones_are_left_alone(self):
+        self.dest.mkdir()
+        old = self.dest / '.db-20200101-000000.sql.gz.partial'
+        recent = self.dest / '.evidence-20200101-000001.tar.gz.partial'
+        for path in (old, recent):
+            path.write_bytes(b'x')
+        two_days_ago = old.stat().st_mtime - 48 * 3600
+        os.utime(old, (two_days_ago, two_days_ago))
+        result = self.run_script(BACKUP)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(old.exists(), 'a partial file older than a day was kept')
+        # Another backup may be writing it right now.
+        self.assertTrue(recent.exists())
 
     # -- restore --------------------------------------------------------------
 
@@ -479,3 +511,58 @@ class CrontabExampleTest(SimpleTestCase):
         for line in lines:
             self.assertIn('cd $REPO && mkdir -p backups && ', line)
             self.assertNotIn('%', line, 'cron reads % as a newline')
+
+    def _all_job_lines(self):
+        """Installed and prepared lines alike: a prepared one is installed by removing its `# `."""
+        import re
+
+        text = (ROOT / 'deploy' / 'crontab.example').read_text(encoding='utf-8')
+        return [re.sub(r'^# ', '', line) for line in text.splitlines() if 'cd $REPO' in line]
+
+    def test_no_job_keeps_its_lock_in_a_folder_every_user_can_write(self):
+        """
+        SEC-INFRA-01. `/tmp` is everybody's: another user could create the lock
+        file first and the job would never run. Locks live in backups/.locks,
+        and every line that takes one creates that folder first.
+        """
+        locking = [line for line in self._all_job_lines() if 'flock' in line]
+        self.assertGreaterEqual(len(locking), 3)
+        for line in locking:
+            self.assertNotIn('/tmp/', line)
+            self.assertRegex(line, r'flock -n (?:-E 75 )?\$REPO/backups/\.locks/bds-[\w-]+\.lock ')
+            self.assertLess(line.index('mkdir -p backups/.locks'), line.index('flock'))
+
+
+@skipUnless(BACKUP.exists(), 'deploy/ is not part of this checkout')
+class LogrotateExampleTest(SimpleTestCase):
+    """SEC-INFRA-01. deploy/logrotate.blackdogstore: an example the owner installs on the server."""
+
+    #: Logs whose LAST LINE something reads (deploy/healthcheck.sh, or an alert line of the crontab).
+    #: `copytruncate` empties them, and the alert would read an empty «last pass» as a failure.
+    WATCHED = {'expire_sales_quotes.log', 'send_fiscal_copies.log', 'fiscal_daily_summary.log',
+               'reconcile_payments.log'}
+
+    def setUp(self):
+        import re
+
+        self.text = (ROOT / 'deploy' / 'logrotate.blackdogstore').read_text(encoding='utf-8')
+        self.rotated = set(re.findall(r'(?m)^/ruta/al/repositorio/backups/([\w.-]+\.log)$', self.text))
+        body = re.search(r'(?ms)^\{\n(.*?)^\}', self.text)
+        self.assertIsNotNone(body, 'the file declares no block')
+        self.directives = {line.strip() for line in body.group(1).splitlines()
+                           if line.strip() and not line.strip().startswith('#')}
+
+    def test_it_rotates_weekly_keeps_eight_and_compresses(self):
+        self.assertEqual(self.directives, {
+            'weekly', 'rotate 8', 'compress', 'delaycompress', 'missingok', 'notifempty',
+            'copytruncate', 'create 0600',
+        })
+
+    def test_every_log_a_job_writes_is_rotated_unless_something_reads_its_last_line(self):
+        import re
+
+        text = (ROOT / 'deploy' / 'crontab.example').read_text(encoding='utf-8')
+        written = set(re.findall(r'>> backups/([\w.-]+\.log)', text))
+        self.assertTrue(self.WATCHED <= written | {'reconcile_payments.log'})
+        self.assertEqual(self.rotated & self.WATCHED, set(), 'a watched log would be emptied by the rotation')
+        self.assertEqual(written - self.WATCHED - self.rotated, set(), 'a job log is never rotated')

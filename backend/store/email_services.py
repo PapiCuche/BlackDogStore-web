@@ -314,14 +314,14 @@ def _build_customer_html(ctx: dict) -> str:
   </table>
 
   <div style="display:grid;gap:8px;margin-bottom:20px">
-    <p style="margin:4px 0"><strong>Comprobante:</strong> {ctx['receipt_label']}</p>
-    <p style="margin:4px 0"><strong>Documento:</strong> {ctx['document_label']} {_h(ctx['document_number'])}</p>
+    <p style="margin:4px 0"><strong>Comprobante:</strong> {_h(ctx['receipt_label'])}</p>
+    <p style="margin:4px 0"><strong>Documento:</strong> {_h(ctx['document_label'])} {_h(ctx['document_number'])}</p>
     <p style="margin:4px 0"><strong>Teléfono:</strong> {_h(ctx['customer_phone'])}</p>
   </div>
 
   <div style="border-top:1px solid #e5e7eb;padding-top:16px;margin-bottom:20px">
     <p style="margin:0 0 8px;font-weight:bold">Entrega</p>
-    <p style="margin:4px 0"><strong>Método:</strong> {ctx['delivery_label']}</p>
+    <p style="margin:4px 0"><strong>Método:</strong> {_h(ctx['delivery_label'])}</p>
     {address_html}
   </div>
 

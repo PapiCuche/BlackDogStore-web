@@ -30,10 +30,11 @@ import type { NextConfig } from "next";
  *
  * WHY NO WILDCARD FALLBACK
  * ------------------------
- * An unset variable yields the local development hosts and nothing else. A
- * missing configuration therefore breaks a remote image visibly — a 400 on that
- * one image, which somebody notices and fixes — instead of silently restoring
- * the open proxy. Failing closed is the whole point of the change.
+ * An unset variable yields no remote host in production, and only the local
+ * development hosts outside it. A missing configuration therefore breaks a
+ * remote image visibly — a 400 on that one image, which somebody notices and
+ * fixes — instead of silently restoring the open proxy. Failing closed is the
+ * whole point of the change.
  */
 
 function remoteImagePatterns() {
@@ -47,12 +48,21 @@ function remoteImagePatterns() {
     .filter(Boolean)
     .filter((h) => h !== "*" && h !== "**");
 
+  // Local development only (`next dev`, the E2E pass on :3002 with the API on
+  // 127.0.0.1:8100). A production build has no reason to let the optimizer
+  // fetch from its own machine over plain HTTP, so there they are absent
+  // (SEC-INFRA-01). `next build` and `next start` run with NODE_ENV=production.
+  const loopback =
+    process.env.NODE_ENV === "production"
+      ? []
+      : [
+          { protocol: "http" as const, hostname: "localhost" },
+          { protocol: "http" as const, hostname: "127.0.0.1" },
+        ];
+
   return [
     ...hosts.map((hostname) => ({ protocol: "https" as const, hostname })),
-    // Local development only. These are unreachable from the internet, so they
-    // are not an open-proxy surface.
-    { protocol: "http" as const, hostname: "localhost" },
-    { protocol: "http" as const, hostname: "127.0.0.1" },
+    ...loopback,
   ];
 }
 

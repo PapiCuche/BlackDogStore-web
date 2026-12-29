@@ -11,10 +11,13 @@ __pycache__/
 !.env.production.example
 # Fiscal secrets: certificate containers and the local SUNAT env live OUTSIDE
 # the repo (~/.blackdog-secrets/). These are defensive so a stray copy in the
-# tree is never committed. NOT a global *.pem: legitimate public certs/fixtures
-# may need versioning.
+# tree is never committed.
 *.p12
 *.pfx
+# Certificates and PEM keys (SEC-INFRA-01). None is tracked today; a public
+# fixture that must be versioned gets its own `!path` negation right below.
+*.pem
+*.crt
 sunat.env
 .blackdog-secrets/
 .DS_Store
@@ -33,7 +36,7 @@ coverage/
 *.sql
 *.sql.gz
 *.dump
-# Private keys. (*.pem stays versionable: see the note above.)
+# Private keys.
 *.key
 
 # Production secrets and local backups never enter the repo.

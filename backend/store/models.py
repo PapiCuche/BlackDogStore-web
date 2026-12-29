@@ -110,15 +110,19 @@ def validate_asset_url(value):
     if not value:
         return
     text = str(value).strip()
+    message = 'Usa una ruta del sitio que empiece por «/» o una URL http(s).'
+    # SEC-INFRA-01. Los navegadores leen `\` como `/` en una URL y quitan los
+    # tabuladores y saltos de línea: `/\evil.example` y `/<tab>/evil.example` son
+    # `//evil.example`. Ninguna ruta ni URL legítima lleva ninguno de los dos.
+    if '\\' in text or re.search(r'[\x00-\x1f\x7f]', text):
+        raise ValidationError(message)
     # Relativa del propio sitio. `//` queda fuera a propósito: `//evil.example`
     # es una URL absoluta de protocolo relativo disfrazada de ruta.
     if text.startswith('/') and not text.startswith('//'):
         return
     if re.match(r'^https?://[^\s]+$', text, re.IGNORECASE):
         return
-    raise ValidationError(
-        'Usa una ruta del sitio que empiece por «/» o una URL http(s).'
-    )
+    raise ValidationError(message)
 
 
 class Category(models.Model):
@@ -10400,6 +10404,15 @@ def validate_cta_url(value):
     if not value:
         return
     text = str(value).strip()
+    message = (
+        'Usa una ruta del sitio que empiece por «/», una URL http(s), '
+        '«tel:» o «mailto:».'
+    )
+    # SEC-INFRA-01. El navegador lee `/\evil.example` como `//evil.example`, y
+    # quita tabuladores y saltos de línea (`/<tab>/evil.example`). Ningún destino
+    # legítimo lleva barra invertida ni caracteres de control.
+    if '\\' in text or re.search(r'[\x00-\x1f\x7f]', text):
+        raise ValidationError(message)
     # `//evil.example` es una URL absoluta de protocolo relativo disfrazada de
     # ruta interna. Empieza por «/» y no es del sitio.
     if text.startswith('/') and not text.startswith('//'):
@@ -10410,10 +10423,7 @@ def validate_cta_url(value):
         return
     if re.match(r'^mailto:[^\s@]+@[^\s@]+\.[^\s@]+$', text, re.IGNORECASE):
         return
-    raise ValidationError(
-        'Usa una ruta del sitio que empiece por «/», una URL http(s), '
-        '«tel:» o «mailto:».'
-    )
+    raise ValidationError(message)
 
 
 class StorefrontCampaignQuerySet(models.QuerySet):
