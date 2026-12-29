@@ -101,7 +101,7 @@ openpyxl==3.1.5
 # CVE-2026-71491, all fixed in 0.6.0. Django does not pin it tightly, so without
 # this line a fresh install resolves to whatever is current and the fix is not
 # guaranteed.
-sqlparse==0.6.0
+sqlparse==0.6.1
 
 # Firma XMLDSig y validación contra el esquema oficial de SUNAT (C2.2A.1)
 #
