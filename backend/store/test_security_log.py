@@ -99,3 +99,32 @@ class LoginSecurityLogTest(TestCase):
         with self.assertLogs('store.security', level='INFO') as logs:
             self._web('x' * 5000, WRONG)
         self.assertLess(len(logs.records[0].getMessage()), 400)
+
+    # SEC-INFRA-01 — a veces la gente escribe la contraseña en el campo del
+    # usuario. Lo escrito sólo se registra si tiene forma de usuario o correo.
+    def test_something_that_looks_like_a_password_is_not_logged_verbatim(self):
+        for typed in ('Mi clave secreta 99', 'Cl@ve#Secreta!2026', 'abc def'):
+            with self.subTest(typed=typed):
+                cache.clear()
+                with self.assertLogs('store.security', level='INFO') as logs:
+                    self._web(typed, WRONG)
+                line = logs.records[0].getMessage()
+                self.assertTrue(line.startswith('login_failed'))
+                self.assertNotIn(typed, line)
+                self.assertIn('<no válido', line)
+                self.assertIn(f'len={len(typed)}', line)
+
+    def test_a_too_long_identifier_is_not_logged_verbatim(self):
+        with self.assertLogs('store.security', level='INFO') as logs:
+            self._web('y' * 151, WRONG)
+        line = logs.records[0].getMessage()
+        self.assertNotIn('y' * 20, line)
+        self.assertIn('len=151', line)
+
+    def test_a_normal_username_or_email_is_still_logged(self):
+        for typed in ('registro_ok', 'otra.persona+tienda@example.invalid'):
+            with self.subTest(typed=typed):
+                cache.clear()
+                with self.assertLogs('store.security', level='INFO') as logs:
+                    self._web(typed, WRONG)
+                self.assertIn(f"identifier='{typed}'", logs.records[0].getMessage())

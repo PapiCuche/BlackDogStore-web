@@ -11,9 +11,11 @@ for what an authenticated member DID inside a company; a failed login belongs to
 no company and to no user, and writing a row for each one would hand an
 anonymous caller a way to fill a table.
 
-NEVER LOGGED: the password, a token, or a cookie.
+NEVER LOGGED: the password, a token, or a cookie — nor a typed name that does
+not look like one (it may be the password in the wrong field).
 """
 import logging
+import re
 
 from .client_ip import get_client_ip
 
@@ -34,10 +36,29 @@ def _clean(value) -> str:
     return text[:_MAX_IDENTIFIER]
 
 
+# The characters Django accepts in a username (`UnicodeUsernameValidator`),
+# which also covers an ordinary e-mail address. No spaces, nothing else.
+_IDENTIFIER_SHAPE = re.compile(r'[\w.@+-]{1,%d}' % _MAX_IDENTIFIER)
+
+
+def _identifier(value) -> str:
+    """
+    What goes on the line for the name the caller typed — SEC-INFRA-01.
+
+    People sometimes type their password into the name field. What does not
+    look like a username or an e-mail address is therefore not written: only a
+    marker and how long it was, which is enough to see a burst of attempts.
+    """
+    text = '' if value is None else str(value)
+    if not text or _IDENTIFIER_SHAPE.fullmatch(text):
+        return repr(_clean(text))
+    return f'<no válido len={len(text)}>'
+
+
 def login_failed(request, *, channel: str, identifier) -> None:
     logger.warning(
-        'login_failed channel=%s ip=%s identifier=%r',
-        channel, get_client_ip(request) or '-', _clean(identifier),
+        'login_failed channel=%s ip=%s identifier=%s',
+        channel, get_client_ip(request) or '-', _identifier(identifier),
     )
 
 
