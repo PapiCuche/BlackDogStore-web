@@ -21,7 +21,7 @@ from .auth_serializers import (
     ChangePasswordSerializer,
 )
 from . import accounts, auth_sessions, security_log, verification_codes
-from .authentication import enforce_csrf
+from .authentication import enforce_csrf, refuse_foreign_origin
 from .emails import send_verification_email, send_password_reset_email
 from .models import AccountToken, AuthSession
 from .permissions import get_user_role
@@ -74,6 +74,7 @@ class RegisterView(generics.CreateAPIView):
     dead_session_is_guest = True
 
     def create(self, request, *args, **kwargs):
+        refuse_foreign_origin(request)
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
@@ -244,6 +245,8 @@ class LoginView(APIView):
     dead_session_is_guest = True
 
     def post(self, request):
+        # SEC-AUTH-01: a page on another site cannot sign this browser into an account.
+        refuse_foreign_origin(request)
         serializer = _CredentialsSerializer(data=request.data, context={'request': request})
         try:
             serializer.is_valid(raise_exception=True)

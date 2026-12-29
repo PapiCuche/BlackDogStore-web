@@ -703,7 +703,9 @@ WHATSAPP_SEND_INLINE = env.bool('WHATSAPP_SEND_INLINE', default=True)
 MEASUREMENT_SEND_INLINE = env.bool('MEASUREMENT_SEND_INLINE', default=True)
 if not DEBUG:
     _require_public_url('FRONTEND_URL', FRONTEND_URL)
-REQUIRE_EMAIL_VERIFICATION = env.bool('REQUIRE_EMAIL_VERIFICATION', default=False)
+# SEC-AUTH-01. On unless told otherwise outside development: a server that
+# forgot the variable must not open accounts on addresses nobody proved.
+REQUIRE_EMAIL_VERIFICATION = env.bool('REQUIRE_EMAIL_VERIFICATION', default=not DEBUG)
 EMAIL_HOST = env('EMAIL_HOST', default='')
 EMAIL_PORT = env.int('EMAIL_PORT', default=587)
 EMAIL_HOST_USER = env('EMAIL_HOST_USER', default='')

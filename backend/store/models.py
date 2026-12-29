@@ -1758,8 +1758,15 @@ class AccountToken(models.Model):
         if obj.used_at is not None:
             raise ValueError('Este token ya fue utilizado.')
 
+        # SEC-AUTH-01. Spent by ONE conditional write, not read-then-save: two
+        # requests presenting the same link at once both pass the checks above,
+        # and only the one whose write still finds the row unused gets through.
+        spent = cls.objects.filter(
+            pk=obj.pk, used_at__isnull=True, expires_at__gt=now,
+        ).update(used_at=now)
+        if spent != 1:
+            raise ValueError('Este token ya fue utilizado.')
         obj.used_at = now
-        obj.save(update_fields=['used_at'])
         return obj
 
 

@@ -136,13 +136,19 @@ def _blacklist_outstanding_refreshes(user) -> None:
 
 def revoke_all_tokens(user) -> None:
     """Cierra TODAS las sesiones de la cuenta: contraseña cambiada o restablecida."""
-    from .models import UserProfile
+    from .models import AccountToken, UserProfile
 
     if user is None or not getattr(user, 'pk', None):
         return
+    now = timezone.now()
     UserProfile.objects.update_or_create(
-        user=user, defaults={'tokens_valid_after': timezone.now()},
+        user=user, defaults={'tokens_valid_after': now},
     )
+    # SEC-AUTH-01. Y ningún enlace de restablecimiento pendiente sobrevive: la
+    # contraseña nueva no queda a merced de un enlace pedido antes de ponerla.
+    AccountToken.objects.filter(
+        user=user, purpose=AccountToken.PURPOSE_PASSWORD_RESET, used_at__isnull=True,
+    ).update(used_at=now)
     _blacklist_outstanding_refreshes(user)
     # AUTH-B: and every web session of the account is over, by name.
     from . import auth_sessions

@@ -61,6 +61,9 @@ class RegisterSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ['username', 'email', 'first_name', 'last_name', 'password', 'password_confirm']
+        # SEC-AUTH-01. An account is verified and recovered through its address:
+        # without one it could do neither (and the view read it unconditionally).
+        extra_kwargs = {'email': {'required': True, 'allow_blank': False}}
 
     def validate_email(self, value):
         normalized = value.lower().strip()
