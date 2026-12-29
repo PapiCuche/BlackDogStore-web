@@ -3,6 +3,13 @@
 Este archivo no existía en el baseline. La fuente histórica sigue siendo
 [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-29 — SEC-INFRA-01: higiene de infraestructura y dependencias (PR abierto)
+
+- Registro de logins fallidos sin texto que no parezca un usuario, etiquetas del correo de confirmación escapadas,
+  URLs de la tienda sin barra invertida ni caracteres de control, optimizador de imágenes sin bucle local en
+  producción, copias de seguridad privadas y sin temporales huérfanos, ejemplos de crontab y logrotate, `*.pem`/`*.crt`
+  ignorados, `sqlparse 0.6.1` y lockfile de desarrollo del frontend al día.
+
 ## 2026-12-28 — R26 en producción
 
 - R26 `4ffeab5a` (R25 + #556 + #557) desplegada en prod-02 sobre R24 con «GO despliegue R26 prod-02»: migración 0218

@@ -3,6 +3,19 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-29 — SEC-INFRA-01: higiene de infraestructura y dependencias (PR abierto, sin desplegar)
+
+- Registro de inicios de sesión fallidos: lo escrito como usuario sólo se guarda si tiene forma de usuario o correo;
+  si no, una marca y su longitud. Correo de confirmación simple: todas sus etiquetas escapadas. Destinos de enlaces y
+  rutas de imágenes de la tienda: se rechaza la barra invertida y los caracteres de control (servidor y `StoreLink`).
+- `next.config.ts`: `http://localhost` y `http://127.0.0.1` sólo fuera de un build de producción.
+- `deploy/backup.sh`: `umask 077` antes de crear nada, temporales borrados al salir y barrido de los de más de un día.
+- `deploy/crontab.example` (candados en `backups/.locks`) y `deploy/logrotate.blackdogstore` son EJEMPLOS: el
+  crontab y la rotación del servidor no cambian hasta que el propietario los aplique. La rotación deja fuera los
+  registros que un aviso lee por su última línea.
+- `.gitignore` con `*.pem` y `*.crt`; `sqlparse 0.6.1`; dependencias de desarrollo del frontend actualizadas sólo en
+  el lockfile (sin cambios mayores: quedan avisos de `jest`/`jsdom` que piden la versión 30).
+
 ## 2026-12-29 — Piloto de «Artículo rápido» activado (fase 1)
 
 - Con el GO del propietario «GO permiso venta personalizada piloto» (12:13 Lima, bajo `prod_lock.sh`, R26 `4ffeab5a`):
