@@ -36,8 +36,10 @@ from rest_framework.views import APIView
 
 from . import company_settings, document_design
 from .models import CompanyDocumentDesign
-from .settings_views import CAP_COMPANY_MANAGE, CAP_COMPANY_VIEW, _company_for
-from .tenancy import has_capability
+from .settings_views import (
+    CAP_COMPANY_MANAGE, CAP_COMPANY_VIEW, _company_for, _require_company_wide_scope,
+)
+from .tenancy import has_capability, has_company_wide_scope
 from .throttles import AdminUsersThrottle
 
 
@@ -117,11 +119,17 @@ class AdminDocumentDesignView(APIView):
         if error:
             return error
         design, version = document_design.saved(company)
+        # WRITE-SCOPE-01: the design prints on every branch's papers, so managing
+        # it takes the capability AND company-wide scope (SEC-RBAC-01).
         return _respond(company, design, version,
-                        can_manage=has_capability(request.user, company, CAP_COMPANY_MANAGE))
+                        can_manage=(has_capability(request.user, company, CAP_COMPANY_MANAGE)
+                                    and has_company_wide_scope(request.user, company)))
 
     def patch(self, request):
         company, error = _company_for(request, CAP_COMPANY_MANAGE)
+        if error:
+            return error
+        error = _require_company_wide_scope(request, company)
         if error:
             return error
         try:

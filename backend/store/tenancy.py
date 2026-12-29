@@ -576,6 +576,59 @@ def can_delegate_branch_scope(user, company, *, mode, branch_ids, current=None) 
     return _within_reach(mode, branch_ids)
 
 
+def membership_branch_scope(membership):
+    """
+    `(mode, branch_ids)` a membership holds today: the `current` that
+    can_delegate_branch_scope() takes. Grants to inactive branches are left out,
+    as they are wherever that helper is fed.
+    """
+    ids = list(membership.branch_access.filter(
+        is_active=True, branch__is_active=True,
+    ).values_list('branch_id', flat=True))
+    return membership.branch_access_mode, ids
+
+
+def covers_membership_scope(user, membership) -> bool:
+    """
+    SEC-RBAC-01. Whether the caller's branch scope covers everything
+    `membership` reaches, so the caller may operate on that person's access.
+
+    BRANCH-03 asked this when a branch was GRANTED. Removing, deactivating or
+    re-shaping somebody's access is operating on them just as much: a member
+    restricted to B1 must not switch off a colleague who runs the whole company.
+    Company-wide authority covers everyone; a SELECTED member covers only those
+    whose branches are a subset of theirs, never somebody in mode ALL.
+    """
+    mode, ids = membership_branch_scope(membership)
+    return can_delegate_branch_scope(
+        user, membership.company, mode=mode, branch_ids=ids,
+    )
+
+
+def can_reactivate_membership(user, membership, *, role=None) -> bool:
+    """
+    SEC-RBAC-01. Switching a membership back on is a grant.
+
+    A membership that never adopted RBAC resolves through its legacy `role`
+    (resolve_capabilities step 4), so reactivating it hands that role's
+    capabilities back: the caller must be able to grant that role (`role`
+    overrides it when the same request changes it). One with RBAC history holds
+    what its ACTIVE assignments say; deactivation retires them, but a row left
+    active by older data would come back too, so those roles' own capabilities
+    (G3: `capabilities`, not the live `capability_set`) must be the caller's to
+    delegate.
+    """
+    company = membership.company
+    if has_custom_role_history(membership):
+        codes: set[str] = set()
+        for assignment in membership.role_assignments.filter(
+            is_active=True,
+        ).select_related('role'):
+            codes |= set(assignment.role.capabilities or [])
+        return can_delegate_capabilities(user, company, codes)
+    return can_grant_company_role(user, company, role or membership.role)
+
+
 # ---------------------------------------------------------------------------
 # Company context
 # ---------------------------------------------------------------------------

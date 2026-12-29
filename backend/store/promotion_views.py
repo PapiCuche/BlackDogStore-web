@@ -22,7 +22,7 @@ from decimal import Decimal, InvalidOperation
 from django.db import transaction
 from django.db.models import Count, Sum
 from django.utils import timezone
-from rest_framework import permissions, status
+from rest_framework import permissions, serializers, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -40,7 +40,9 @@ from .models import (
     PromotionItem,
 )
 from .pos_views import _NOT_FOUND, _context
-from .tenancy import can_delegate_branch_scope, has_capability
+from .tenancy import (
+    COMPANY_WIDE_SCOPE_REQUIRED, can_delegate_branch_scope, has_capability, has_company_wide_scope,
+)
 from .throttles import AdminSalesAnalyticsThrottle
 
 CAP_VIEW = 'sales.promotions.view'
@@ -439,12 +441,30 @@ class AdminCouponView(APIView):
             'is_expired': bool(coupon.expires_at and coupon.expires_at < timezone.now()),
         }
 
+    @staticmethod
+    def _manage_context(request):
+        """
+        SEC-RBAC-01 · WRITE-SCOPE-01. A coupon is redeemed at every branch, so
+        writing one takes `sales.promotions.manage` AND company-wide scope.
+        """
+        company, error = _context(request, CAP_MANAGE)
+        if error:
+            return None, error
+        if not has_company_wide_scope(request.user, company):
+            return None, Response(
+                {'detail': COMPANY_WIDE_SCOPE_REQUIRED}, status=status.HTTP_403_FORBIDDEN,
+            )
+        return company, None
+
     def get(self, request):
         company, error = _context(request, CAP_VIEW)
         if error:
             return error
         return Response({
-            'can_manage': has_capability(request.user, company, CAP_MANAGE),
+            'can_manage': (
+                has_capability(request.user, company, CAP_MANAGE)
+                and has_company_wide_scope(request.user, company)
+            ),
             'results': [
                 self._payload(c)
                 for c in Coupon.objects.filter(company=company).order_by('code')
@@ -452,7 +472,7 @@ class AdminCouponView(APIView):
         })
 
     def post(self, request):
-        company, error = _context(request, CAP_MANAGE)
+        company, error = self._manage_context(request)
         if error:
             return error
 
@@ -496,7 +516,7 @@ class AdminCouponView(APIView):
         return Response(self._payload(coupon), status=status.HTTP_201_CREATED)
 
     def patch(self, request, pk):
-        company, error = _context(request, CAP_MANAGE)
+        company, error = self._manage_context(request)
         if error:
             return error
         coupon = Coupon.objects.filter(company=company, pk=pk).first()
@@ -505,7 +525,15 @@ class AdminCouponView(APIView):
 
         changed = []
         if 'is_active' in request.data:
-            coupon.is_active = bool(request.data['is_active'])
+            # Parsed, not truth-tested: `bool("false")` is True, so the string a
+            # form sends to switch a coupon off used to leave it on.
+            try:
+                coupon.is_active = serializers.BooleanField().to_internal_value(
+                    request.data['is_active'],
+                )
+            except serializers.ValidationError:
+                return Response({'is_active': ['Indica verdadero o falso.']},
+                                status=status.HTTP_400_BAD_REQUEST)
             changed.append('is_active')
         if 'discount_percent' in request.data:
             try:

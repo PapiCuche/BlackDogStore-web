@@ -38,10 +38,12 @@ from .serializers import (
     MembershipRoleAssignmentWriteSerializer,
 )
 from .tenancy import (
+    BRANCH_SCOPE_NOT_GRANTABLE,
     CrossTenantError,
     NoTenantError,
     active_memberships,
     can_delegate_capabilities,
+    covers_membership_scope,
     describe_branch_scope,
     legacy_catalog_company,
     has_capability,
@@ -60,6 +62,11 @@ _NOT_FOUND = 'No encontrado o sin acceso.'
 _NEEDS_AUTHORITY = 'No tienes autoridad para esta acción en la empresa indicada.'
 _CANNOT_DELEGATE = (
     'No puedes otorgar a un rol capacidades que tú mismo no tienes. '
+    'Pide a un administrador con esas capacidades que lo haga.'
+)
+# SEC-RBAC-01: taking a role away is the mirror of handing it over.
+_CANNOT_REVOKE = (
+    'No puedes retirar ni desactivar un rol con capacidades que tú mismo no tienes. '
     'Pide a un administrador con esas capacidades que lo haga.'
 )
 
@@ -432,6 +439,13 @@ class AdminRoleDetailView(APIView):
             if not can_delegate_capabilities(request.user, role.company, set(before)):
                 return Response({'detail': _CANNOT_DELEGATE}, status=status.HTTP_403_FORBIDDEN)
 
+        # SEC-RBAC-01 — and switching it OFF takes those capabilities away from
+        # everybody holding it. A caller may not revoke what they could not
+        # have granted: otherwise a limited admin strips a stronger colleague.
+        if ser.validated_data.get('is_active') is False and role.is_active:
+            if not can_delegate_capabilities(request.user, role.company, set(before)):
+                return Response({'detail': _CANNOT_REVOKE}, status=status.HTTP_403_FORBIDDEN)
+
         updated = ser.save()
         action = 'role_permissions_updated' if capabilities_changed else 'company_role_updated'
         AdminAuditLog.log(
@@ -530,6 +544,13 @@ class AdminRoleAssignmentListView(APIView):
         ):
             return Response({'detail': _CANNOT_DELEGATE}, status=status.HTTP_403_FORBIDDEN)
 
+        # SEC-RBAC-01 · BRANCH-03 on the WHAT axis: nobody re-shapes the
+        # authority of somebody who reaches branches they do not.
+        if not covers_membership_scope(request.user, membership):
+            return Response(
+                {'detail': BRANCH_SCOPE_NOT_GRANTABLE}, status=status.HTTP_403_FORBIDDEN,
+            )
+
         area = None
         if data.get('area'):
             area = CompanyArea.objects.filter(pk=data['area'], company=company).first()
@@ -627,6 +648,13 @@ class AdminRoleAssignmentDetailView(APIView):
         ser.is_valid(raise_exception=True)
         data = ser.validated_data
 
+        # SEC-RBAC-01. Editing somebody's role assignment is operating on them:
+        # their branch scope must be within the caller's.
+        if not covers_membership_scope(request.user, assignment.membership):
+            return Response(
+                {'detail': BRANCH_SCOPE_NOT_GRANTABLE}, status=status.HTTP_403_FORBIDDEN,
+            )
+
         if 'area' in data:
             if data['area'] is None:
                 assignment.area = None
@@ -645,6 +673,11 @@ class AdminRoleAssignmentDetailView(APIView):
                 request.user, company, set(assignment.role.capabilities or []),
             ):
                 return Response({'detail': _CANNOT_DELEGATE}, status=status.HTTP_403_FORBIDDEN)
+            # SEC-RBAC-01: and switching it off is revoking it — same limit.
+            if not data['is_active'] and not can_delegate_capabilities(
+                request.user, company, set(assignment.role.capabilities or []),
+            ):
+                return Response({'detail': _CANNOT_REVOKE}, status=status.HTTP_403_FORBIDDEN)
             assignment.is_active = data['is_active']
 
         assignment.save()
@@ -670,6 +703,18 @@ class AdminRoleAssignmentDetailView(APIView):
         company = assignment.membership.company
         if not has_capability(request.user, company, CAP_MEMBERSHIPS_MANAGE):
             return _deny_authority()
+
+        # SEC-RBAC-01. A caller may not revoke a role they could not have
+        # granted (G3, mirrored), nor from somebody reaching further than they
+        # do (BRANCH-03, mirrored).
+        if not can_delegate_capabilities(
+            request.user, company, set(assignment.role.capabilities or []),
+        ):
+            return Response({'detail': _CANNOT_REVOKE}, status=status.HTTP_403_FORBIDDEN)
+        if not covers_membership_scope(request.user, assignment.membership):
+            return Response(
+                {'detail': BRANCH_SCOPE_NOT_GRANTABLE}, status=status.HTTP_403_FORBIDDEN,
+            )
 
         assignment.is_active = False
         assignment.save(update_fields=['is_active', 'updated_at'])

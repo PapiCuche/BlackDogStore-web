@@ -46,8 +46,10 @@ from .tenancy import (
     can_grant_company_role,
     can_manage_company,
     can_manage_company_memberships,
+    can_reactivate_membership,
     has_company_wide_scope,
     is_platform_admin,
+    membership_branch_scope,
     resolve_capabilities,
     scope_queryset,
     visible_branches,
@@ -99,6 +101,8 @@ _ROLE_NOT_GRANTABLE = (
 # lies outside what the caller may grant (RBAC-02): none of them is theirs.
 _BRANCH_NOT_FOUND = 'Sucursal no encontrada o sin acceso.'
 _BRANCH_NOT_REACHED = 'No puedes modificar una sucursal que no alcanzas.'
+# SEC-RBAC-01: same words as the staff toggle (`staff_views`).
+_CANNOT_DEACTIVATE_SELF = 'No puedes desactivar tu propio acceso.'
 
 
 def _grantable_branch(actor, company, branch_id):
@@ -800,22 +804,45 @@ class AdminMembershipDetailView(APIView):
                 {'detail': _ROLE_NOT_GRANTABLE}, status=status.HTTP_403_FORBIDDEN
             )
 
+        # SEC-RBAC-01. Switching off one's own membership can leave the company
+        # with nobody able to switch it back on — refused here as on the staff
+        # toggle. A platform master keeps its authority without a membership.
+        if (
+            data.get('is_active') is False
+            and membership.user_id == request.user.pk
+            and not is_platform_admin(request.user)
+        ):
+            return Response(
+                {'detail': _CANNOT_DEACTIVATE_SELF}, status=status.HTTP_400_BAD_REQUEST,
+            )
+
         # F2 · F-BRANCH-01. Checked before anything is written: a refused
         # scope change must not leave the rest of the request applied.
-        if 'branch_access_mode' in data or 'branch_access' in data:
-            current_ids = list(membership.branch_access.filter(
-                is_active=True, branch__is_active=True,
-            ).values_list('branch_id', flat=True))
-            wanted_ids = data.get('branch_access', current_ids)
-            if not can_delegate_branch_scope(
-                request.user, membership.company,
-                mode=data.get('branch_access_mode', membership.branch_access_mode),
-                branch_ids=wanted_ids,
-                current=(membership.branch_access_mode, current_ids),
+        #
+        # SEC-RBAC-01: ALWAYS, not only when the body names a branch field.
+        # Deactivating somebody or changing their role is operating on them, so
+        # their current scope must be within the caller's; with no branch field
+        # in the body the wanted scope IS the current one, and that is the check.
+        current_mode, current_ids = membership_branch_scope(membership)
+        if not can_delegate_branch_scope(
+            request.user, membership.company,
+            mode=data.get('branch_access_mode', current_mode),
+            branch_ids=data.get('branch_access', current_ids),
+            current=(current_mode, current_ids),
+        ):
+            return Response(
+                {'detail': BRANCH_SCOPE_NOT_GRANTABLE},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        # SEC-RBAC-01. Reactivating hands authority back (the legacy role of a
+        # membership that never adopted RBAC), so it is checked like a grant.
+        if data.get('is_active') is True and not membership.is_active:
+            if not can_reactivate_membership(
+                request.user, membership, role=data.get('role'),
             ):
                 return Response(
-                    {'detail': BRANCH_SCOPE_NOT_GRANTABLE},
-                    status=status.HTTP_403_FORBIDDEN,
+                    {'detail': _ROLE_NOT_GRANTABLE}, status=status.HTTP_403_FORBIDDEN,
                 )
 
         if 'branch' in data:
