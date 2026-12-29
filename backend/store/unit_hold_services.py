@@ -213,11 +213,13 @@ def key_of(session_key: str) -> str:
 
 def price_for(unit, product) -> object:
     """The web price of one device: its own when used, its variant's when new. None = not for sale."""
+    from .stock_unit_services import has_usable_price
+
     if product.condition_line == Product.CONDITION_USED:
         # INV-RECEIVE-PRICE-03: a zero (or absent) price is «not for sale», never the product's price.
-        from .stock_unit_services import has_usable_price
         return unit.sale_price if has_usable_price(unit.sale_price) else None
-    return product.price
+    # SEC-MONEY-01 — a new device takes its variant's price, and an unpriced variant (0.00) is not for sale either.
+    return product.price if has_usable_price(product.price) else None
 
 
 def held_units(session_key, company, *, product=None, now=None):

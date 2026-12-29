@@ -597,10 +597,17 @@ def _parse_note_amount(raw) -> "Decimal | None":
 
     if raw is None or (isinstance(raw, str) and not raw.strip()):
         return None
+    # SEC-MONEY-01: a number or a decimal text, nothing else (a boolean, a list or an object is not an amount).
+    if isinstance(raw, bool) or not isinstance(raw, (str, int, float)):
+        raise FiscalError('Importe de la nota inválido.')
     try:
-        return Decimal(str(raw))
+        value = Decimal(str(raw).strip())
     except (InvalidOperation, ValueError):
         raise FiscalError('Importe de la nota inválido.')
+    # Finite, greater than zero and in céntimos, before the service reserves anything (it checks again).
+    if not value.is_finite() or value <= 0 or value != value.quantize(Decimal('0.01')):
+        raise FiscalError('Importe de la nota inválido: un monto mayor que cero, con dos decimales como máximo.')
+    return value
 
 
 class _AdminFiscalNoteView(APIView):
