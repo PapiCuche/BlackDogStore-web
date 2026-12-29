@@ -3,6 +3,15 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-29 — R27 lista y ensayada (`b74cb81c`, sin migraciones), espera GO
+
+- R27 = `master` `b74cb81c`: auditoría de seguridad #562–#565 y estado de la boleta en el Resumen Diario #568. Sin
+  migraciones (sigue 0218); único cambio de dependencias de producción `sqlparse 0.6.1`.
+- Kit `backups/release-r27/` en prod-02: compilado (`BUILD_DONE rc=0`), ensayo `R27_REHEARSAL_DONE fails=0` partiendo de
+  R26 (copia de seguridad con el `backup.sh` nuevo: archivos `600`, sin temporales), preflights de despliegue y de
+  vuelta atrás de código a R26 `4ffeab5` OK; vuelta atrás de esquema: nada que hacer.
+- GO: «GO despliegue R27 prod-02» (ventanas :54–:58 / :09–:13). Vuelta atrás: «GO vuelta atrás R27 a 4ffeab5 prod-02».
+
 ## 2026-12-29 — FISCAL-BOLETA-STATE: la boleta dice si ya se informó en el Resumen Diario (PR abierto, sin fusionar)
 
 - Problema del propietario: una boleta firmada se ve «Firmado» para siempre (por diseño, la informa el CDR aceptado de
