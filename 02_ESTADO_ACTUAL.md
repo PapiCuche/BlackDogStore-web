@@ -3,6 +3,18 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-29 — R27 EN PRODUCCIÓN (`b74cb81c`, sin migraciones)
+
+- GO del propietario «GO despliegue R27 prod-02». Lanzado 19:54 Lima (intento 1), `D_DONE 2026-12-29T20:02:11-05:00
+  fails=0`, imágenes be `27c0137ceebd` / fe `166a2e99d46e`, esquema 0218 sin cambios.
+- `R27POST_DONE 2026-12-29T20:08:51-05:00 fails=0`.
+- Resumen Diario 23:30 del 2026-12-29: RC-20261229-1 aceptado por SUNAT (1 boleta). Lectura posterior: B001-194 (pedido
+  41) figura «Informada a SUNAT» en el panel.
+- Vuelta atrás (sólo código) a R26 `4ffeab5`: «GO vuelta atrás R27 a 4ffeab5 prod-02».
+- Aviso: al leer el certificado PKCS#12 la librería `cryptography` advierte que lo analiza como BER y que en el futuro
+  podría rechazarlo. Hoy firma bien; antes de actualizar `cryptography` hay que comprobarlo o volver a exportar el
+  certificado.
+
 ## 2026-12-29 — R27 lista y ensayada (`b74cb81c`, sin migraciones), espera GO
 
 - R27 = `master` `b74cb81c`: auditoría de seguridad #562–#565 y estado de la boleta en el Resumen Diario #568. Sin
