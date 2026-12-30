@@ -25,7 +25,8 @@
 # puede borrar las copias anteriores.
 #
 # Es idempotente: si la copia de esa fecha ya se subió y se comprobó, no hace
-# nada. Termina con 0 si la copia está fuera y comprobada, o con 1 si no.
+# nada. Un reintento reutiliza lo ya cifrado y sólo sube lo que falta, porque un
+# bucket con candado no deja sobrescribir. Termina con 0 si la copia está fuera y comprobada, o con 1 si no.
 #
 # Configuración, en `deploy/offsite.env` (permisos 600, fuera de git), con
 # líneas NOMBRE=valor que no se ejecutan como shell:
@@ -95,42 +96,85 @@ if [ -f "$MARKS/SENT-$STAMP" ]; then
   exit 0
 fi
 
-# Lo cifrado se prepara aquí y se borra al terminar, pase lo que pase.
-WORK="$MARKS/.staging-$STAMP"
-rm -rf "$WORK"
-mkdir "$WORK"
-trap 'rm -rf "$WORK"' EXIT
+rc() { $RCLONE --config "$RCONF" "$@"; }
+# sha256 de un archivo en el destino; el de un texto vacío si no existe o no se pudo leer.
+remote_sha() { rc cat "$REMOTE/$STAMP/$1" 2>/dev/null | sha; }
+NONE=$(printf '' | sha)
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-for name in "$DB" "$EV"; do
-  $AGE -e -R "$RECIPIENTS" -o "$WORK/$name.age" "$DEST/$name" || die "no se pudo cifrar $name"
-  [ -s "$WORK/$name.age" ] || die "el cifrado de $name quedó vacío"
-done
+# Lo cifrado se prepara en WORK y se GUARDA hasta que la subida termina bien.
+# `age` cifra distinto cada vez. Un bucket con candado no deja sobrescribir: un
+# reintento con bytes nuevos chocaría con lo que la pasada anterior ya subió.
+# Reintentar con los MISMOS archivos cifrados sí funciona. En WORK sólo hay datos
+# cifrados (archivos 600). El manifiesto se escribe el último: si está, WORK está
+# completo.
+WORK="$MARKS/.staging-$STAMP"
+find "$MARKS" -maxdepth 1 -type d -name '.staging-*' ! -name ".staging-$STAMP" -mtime +2 -exec rm -rf {} +
 
-{
-  printf '# Black Dog Store, copia externa %s\n' "$STAMP"
-  printf '# <tipo> <sha256> <bytes> <archivo>; «plain» es el archivo antes de cifrar\n'
-  for name in "$DB" "$EV"; do
-    printf 'plain %s %s %s\n' "$(sha < "$DEST/$name")" "$(size "$DEST/$name")" "$name"
-    printf 'age %s %s %s\n' "$(sha < "$WORK/$name.age")" "$(size "$WORK/$name.age")" "$name.age"
-  done
-} > "$WORK/$MAN"
+ADOPTED=no
+if [ ! -f "$WORK/$MAN" ]; then
+  # Sin WORK completo, quizá una pasada anterior ya dejó la copia entera en el
+  # destino y luego perdió WORK. Se acepta si su manifiesto describe ESTA copia y
+  # los archivos cifrados del destino coinciden con él.
+  RM="$MARKS/.remote-$MAN"
+  if rc cat "$REMOTE/$STAMP/$MAN" > "$RM" 2>/dev/null && [ -s "$RM" ]; then
+    for name in "$DB" "$EV"; do
+      w=$(awk -v n="$name" '$1 == "plain" && $4 == n {print $2, $3}' "$RM")
+      [ "$w" = "$(sha < "$DEST/$name") $(size "$DEST/$name")" ] \
+        || { rm -f "$RM"; die "en $REMOTE/$STAMP/ ya hay una copia que NO es la de esta noche ($name distinto); revísala a mano"; }
+      w=$(awk -v n="$name.age" '$1 == "age" && $4 == n {print $2}' "$RM")
+      [ -n "$w" ] && [ "$(remote_sha "$name.age")" = "$w" ] \
+        || { rm -f "$RM"; die "en $REMOTE/$STAMP/ el manifiesto está, pero $name.age no coincide con él; revísala a mano"; }
+    done
+    ADOPTED_MAN_SHA=$(sha < "$RM")
+    rm -f "$RM"
+    ADOPTED=yes
+  else
+    rm -f "$RM"
+    rm -rf "$WORK"
+    mkdir "$WORK"
+    for name in "$DB" "$EV"; do
+      $AGE -e -R "$RECIPIENTS" -o "$WORK/$name.age" "$DEST/$name" || die "no se pudo cifrar $name"
+      [ -s "$WORK/$name.age" ] || die "el cifrado de $name quedó vacío"
+    done
+    {
+      printf '# Black Dog Store, copia externa %s\n' "$STAMP"
+      printf '# <tipo> <sha256> <bytes> <archivo>; «plain» es el archivo antes de cifrar\n'
+      for name in "$DB" "$EV"; do
+        printf 'plain %s %s %s\n' "$(sha < "$DEST/$name")" "$(size "$DEST/$name")" "$name"
+        printf 'age %s %s %s\n' "$(sha < "$WORK/$name.age")" "$(size "$WORK/$name.age")" "$name.age"
+      done
+    } > "$WORK/.$MAN"
+    mv "$WORK/.$MAN" "$WORK/$MAN"
+  fi
+fi
 
-rc() { $RCLONE --config "$RCONF" "$@"; }
-# El manifiesto se sube el último: si está en el destino, los otros dos también.
-for name in "$DB.age" "$EV.age" "$MAN"; do
-  rc copyto "$WORK/$name" "$REMOTE/$STAMP/$name" || die "no se pudo subir $name a $REMOTE/$STAMP/"
-done
 TOTAL=0
-for name in "$DB.age" "$EV.age" "$MAN"; do
-  want=$(sha < "$WORK/$name")
-  got=$(rc cat "$REMOTE/$STAMP/$name" | sha)
-  [ "$got" = "$want" ] || die "$name en el destino no coincide con lo que se subió"
-  TOTAL=$((TOTAL + $(size "$WORK/$name")))
-done
+MAN_SHA=${ADOPTED_MAN_SHA:--}
+if [ "$ADOPTED" = no ]; then
+  # El manifiesto se sube el último: si está en el destino, los otros dos también.
+  # Lo que ya está en el destino con los mismos bytes no se vuelve a subir.
+  for name in "$DB.age" "$EV.age" "$MAN"; do
+    want=$(sha < "$WORK/$name")
+    got=$(remote_sha "$name")
+    [ "$got" = "$want" ] && continue
+    [ "$got" = "$NONE" ] || die "en $REMOTE/$STAMP/ ya hay un $name distinto (el candado no deja sobrescribirlo); revísalo a mano"
+    rc copyto "$WORK/$name" "$REMOTE/$STAMP/$name" || die "no se pudo subir $name a $REMOTE/$STAMP/"
+  done
+  for name in "$DB.age" "$EV.age" "$MAN"; do
+    want=$(sha < "$WORK/$name")
+    got=$(remote_sha "$name")
+    [ "$got" = "$want" ] || die "$name en el destino no coincide con lo que se subió"
+    TOTAL=$((TOTAL + $(size "$WORK/$name")))
+  done
+  MAN_SHA=$(sha < "$WORK/$MAN")
+fi
 
 : > "$MARKS/SENT-$STAMP"
 printf '%s\n' "$STAMP" > "$DEST/OFFSITE_LAST_OK"
+rm -rf "$WORK"
 find "$MARKS" -maxdepth 1 -type f -name 'SENT-*' -mtime +"$MARKS_KEEP_DAYS" -delete
-printf 'OFFSITE_DONE rc=0 stamp=%s files=3 bytes=%s keys=%s remote=%s/%s/\n' "$STAMP" "$TOTAL" "$KEYS" "$REMOTE" "$STAMP"
+# El sha256 del manifiesto sirve para reconocer después, fuera del servidor, la copia auténtica de esta noche.
+printf 'OFFSITE_DONE rc=0 stamp=%s files=3 bytes=%s keys=%s adopted=%s manifest_sha256=%s remote=%s/%s/\n' \
+  "$STAMP" "$TOTAL" "$KEYS" "$ADOPTED" "$MAN_SHA" "$REMOTE" "$STAMP"

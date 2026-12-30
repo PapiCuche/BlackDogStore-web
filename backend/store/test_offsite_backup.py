@@ -38,7 +38,8 @@ PQ_KEY = 'age1pq1' + 'q' * 60
 CLASSIC_KEY = 'age1' + 'q' * 58
 
 #: Plays rclone. «name:path» lives in $STUB_REMOTE/name/path. Every call goes to $STUB_LOG.
-#: $STUB_RCLONE_FAIL: «copyto» refuses uploads; «corrupt» serves altered bytes on `cat`.
+#: $STUB_RCLONE_FAIL: «copyto» refuses uploads, «copyto-evidence» only the evidence one; «corrupt» serves altered
+#: bytes on `cat`. $STUB_LOCKED plays a bucket lock: an existing object is never overwritten.
 RCLONE_STUB = r'''#!/bin/sh
 echo "rclone $*" >> "$STUB_LOG"
 if [ "$1" = "--config" ]; then shift 2; fi
@@ -48,7 +49,11 @@ case "$cmd" in
   version) echo "rclone v0-stub" ;;
   copyto)
     [ "${STUB_RCLONE_FAIL:-}" = copyto ] && { echo "upload refused" >&2; exit 1; }
-    dst=$(local_path "$2"); mkdir -p "$(dirname "$dst")"; cp "$1" "$dst" ;;
+    case "$2" in *evidence*) [ "${STUB_RCLONE_FAIL:-}" = copyto-evidence ] && { echo "network error" >&2; exit 1; } ;; esac
+    dst=$(local_path "$2")
+    # A locked bucket: an object that exists can be neither overwritten nor deleted.
+    [ -n "${STUB_LOCKED:-}" ] && [ -f "$dst" ] && { echo "object is locked" >&2; exit 1; }
+    mkdir -p "$(dirname "$dst")"; cp "$1" "$dst" ;;
   cat)
     src=$(local_path "$1"); [ -f "$src" ] || exit 1
     if [ "${STUB_RCLONE_FAIL:-}" = corrupt ]; then printf 'x'; fi
@@ -257,8 +262,8 @@ class OffsiteBackupTest(_Offsite):
         uploads = [line for line in lines if ' copyto ' in line]
         self.assertEqual(len(uploads), 3)
         self.assertIn(f'manifest-{STAMP}.txt', uploads[-1])
-        self.assertEqual(len([line for line in lines if ' cat ' in line]), 3)
-        self.assertLess(lines.index(uploads[-1]), min(i for i, line in enumerate(lines) if ' cat ' in line))
+        after = lines[lines.index(uploads[-1]) + 1:]
+        self.assertEqual(len([line for line in after if ' cat ' in line]), 3)
 
     def test_it_never_deletes_anything_at_the_destination(self):
         self.configure()
@@ -280,14 +285,71 @@ class OffsiteBackupTest(_Offsite):
         self.assertIn('already=yes', result.stdout)
         self.assertNotIn('copyto', self.calls())
 
-    def test_a_refused_upload_is_a_failure_and_leaves_nothing_marked_or_staged(self):
+    def test_a_refused_upload_is_a_failure_and_keeps_only_ciphertext_for_the_retry(self):
         self.configure()
         self.backup()
         result = self.run_sh(OFFSITE, STUB_RCLONE_FAIL='copyto')
         self.assertEqual(result.returncode, 1)
         self.assertIn('OFFSITE_FAIL no se pudo subir', result.stdout)
         self.assertFalse((self.dest / 'OFFSITE_LAST_OK').exists())
-        self.assertEqual(list((self.dest / 'offsite').iterdir()), [])
+        self.assertFalse((self.dest / 'offsite' / f'SENT-{STAMP}').exists())
+        staged = self.dest / 'offsite' / f'.staging-{STAMP}'
+        self.assertEqual(sorted(p.name for p in staged.iterdir()),
+                         [f'db-{STAMP}.sql.gz.age', f'evidence-{STAMP}.tar.gz.age', f'manifest-{STAMP}.txt'])
+        self.assertNotIn(self.db, (staged / f'db-{STAMP}.sql.gz.age').read_bytes())
+
+    def test_a_retry_on_a_locked_bucket_finishes_what_the_first_attempt_started(self):
+        """
+        Review of PR #571: age encrypts differently every time and a locked bucket refuses an overwrite. The retry
+        must reuse the first attempt's ciphertext and only upload what is missing.
+        """
+        self.configure()
+        self.backup()
+        first = self.run_sh(OFFSITE, STUB_RCLONE_FAIL='copyto-evidence', STUB_LOCKED='1')
+        self.assertEqual(first.returncode, 1)
+        self.assertEqual(self.uploaded(), [f'db-{STAMP}.sql.gz.age'])
+        sent_db = self.remote_file(f'db-{STAMP}.sql.gz.age')
+        self.log.write_text('')
+        retry = self.run_sh(OFFSITE, STUB_LOCKED='1')
+        self.assertEqual(retry.returncode, 0, retry.stdout + retry.stderr)
+        self.assertIn('adopted=no', retry.stdout)
+        uploads = [line for line in self.calls().splitlines() if ' copyto ' in line]
+        self.assertEqual(len(uploads), 2)
+        self.assertNotIn(f'db-{STAMP}', ''.join(uploads))
+        self.assertEqual(self.remote_file(f'db-{STAMP}.sql.gz.age'), sent_db)
+        self.assertEqual(len(self.uploaded()), 3)
+        self.assertFalse((self.dest / 'offsite' / f'.staging-{STAMP}').exists())
+
+    def test_a_whole_copy_already_at_the_destination_is_recognised_without_uploading(self):
+        self.configure()
+        self.backup()
+        self.assertEqual(self.run_sh(OFFSITE).returncode, 0)
+        (self.dest / 'offsite' / f'SENT-{STAMP}').unlink()
+        (self.dest / 'OFFSITE_LAST_OK').unlink()
+        self.log.write_text('')
+        result = self.run_sh(OFFSITE, STUB_LOCKED='1')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('adopted=yes', result.stdout)
+        self.assertNotIn('copyto', self.calls())
+        self.assertEqual((self.dest / 'OFFSITE_LAST_OK').read_text(), f'{STAMP}\n')
+
+    def test_a_different_copy_under_the_same_date_is_never_taken_for_tonights(self):
+        self.configure()
+        self.backup()
+        self.assertEqual(self.run_sh(OFFSITE).returncode, 0)
+        (self.dest / 'offsite' / f'SENT-{STAMP}').unlink()
+        (self.dest / 'OFFSITE_LAST_OK').unlink()
+        (self.dest / f'db-{STAMP}.sql.gz').write_bytes(gzip.compress(b'other night\n'))
+        result = self.run_sh(OFFSITE, STUB_LOCKED='1')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('NO es la de esta noche', result.stdout)
+        self.assertFalse((self.dest / 'OFFSITE_LAST_OK').exists())
+
+    def test_the_done_line_names_the_manifest_sha256(self):
+        self.configure()
+        self.backup()
+        result = self.run_sh(OFFSITE)
+        self.assertIn(f'manifest_sha256={_sha(self.remote_file(f"manifest-{STAMP}.txt"))} ', result.stdout)
 
     def test_a_copy_that_reads_back_different_is_a_failure(self):
         self.configure()

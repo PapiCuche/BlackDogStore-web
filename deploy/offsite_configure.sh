@@ -31,14 +31,26 @@ NAME=bds-offsite
 
 die() { printf '\nOFFSITE_CONFIGURE_FAIL %s\n' "$*"; exit 1; }
 ask() { printf '%s' "$1" > /dev/tty; read -r REPLY < /dev/tty || REPLY=""; }
+STTY_OLD=""
 secret() {
   printf '%s' "$1" > /dev/tty
-  old=$(stty -g < /dev/tty)
+  STTY_OLD=$(stty -g < /dev/tty)
   stty -echo < /dev/tty
   read -r REPLY < /dev/tty || REPLY=""
-  stty "$old" < /dev/tty
+  stty "$STTY_OLD" < /dev/tty
+  STTY_OLD=""
   printf '\n' > /dev/tty
 }
+# Un Ctrl-C a mitad no deja la terminal sin eco ni un temporal con la clave del bucket.
+TMPC=""; TMPR=""; TMPE=""; PROBE_DIR=""
+cleanup() {
+  [ -z "$STTY_OLD" ] || stty "$STTY_OLD" < /dev/tty 2>/dev/null || true
+  rm -f ${TMPC:+"$TMPC"} ${TMPR:+"$TMPR"} ${TMPE:+"$TMPE"}
+  [ -z "$PROBE_DIR" ] || rm -rf "$PROBE_DIR"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 plain() { case "$1" in *[!A-Za-z0-9._-]*|'') return 1 ;; esac; }
 
 [ -f docker-compose.prod.yml ] || die "ejecútalo desde la raíz del repositorio (/srv/blackdogstore)"
@@ -101,7 +113,6 @@ done
 
 # Se escriben a un temporal y se mueven al final: si algo falla, no queda una configuración a medias.
 TMPC="$RCONF.new.$$"; TMPR="$RECIPIENTS.new.$$"; TMPE="$CONF.new.$$"
-trap 'rm -f "$TMPC" "$TMPR" "$TMPE"' EXIT
 {
   printf '[%s]\n' "$NAME"
   printf 'type = s3\nprovider = %s\n' "$PROVIDER"
@@ -126,20 +137,18 @@ PROBE_DIR=$(mktemp -d)
 PROBE="probe-$(date +%Y%m%d-%H%M%S).txt"
 printf 'Black Dog Store: prueba de la copia externa\n' > "$PROBE_DIR/$PROBE"
 TARGET="$NAME:$BUCKET/$FOLDER/_probe/$PROBE"
-$RCLONE --config "$TMPC" copyto "$PROBE_DIR/$PROBE" "$TARGET" || { rm -rf "$PROBE_DIR"; die "no se pudo subir al bucket: revisa la dirección, el nombre y las claves"; }
-[ "$($RCLONE --config "$TMPC" cat "$TARGET")" = "$(cat "$PROBE_DIR/$PROBE")" ] || { rm -rf "$PROBE_DIR"; die "se subió, pero no se pudo volver a leer igual"; }
+$RCLONE --config "$TMPC" copyto "$PROBE_DIR/$PROBE" "$TARGET" || { die "no se pudo subir al bucket: revisa la dirección, el nombre y las claves"; }
+[ "$($RCLONE --config "$TMPC" cat "$TARGET")" = "$(cat "$PROBE_DIR/$PROBE")" ] || { die "se subió, pero no se pudo volver a leer igual"; }
 if $RCLONE --config "$TMPC" deletefile "$TARGET" > /dev/null 2>&1 \
    && ! $RCLONE --config "$TMPC" cat "$TARGET" > /dev/null 2>&1; then
   LOCK="ATENCIÓN: el bucket PERMITIÓ borrar. Activa su candado (docs/copia-externa.md §2) antes de confiar en él."
 else
   LOCK="Bien: el bucket rechazó el borrado (el candado protege las copias)."
 fi
-rm -rf "$PROBE_DIR"
-
 mv "$TMPC" "$RCONF"
 mv "$TMPR" "$RECIPIENTS"
 mv "$TMPE" "$CONF"
-trap - EXIT
+TMPC=""; TMPR=""; TMPE=""
 echo
 echo "Configuración guardada: $CONF, $RCONF (600), $RECIPIENTS."
 echo "$LOCK"

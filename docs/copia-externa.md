@@ -18,8 +18,8 @@ saca cada noche una copia **cifrada** a un almacenamiento de otro proveedor.
   `backups/OFFSITE_LAST_OK`.
 - **El script nunca borra nada en el bucket.** Dos reglas del propio bucket deciden
   cuánto tiempo se guarda cada copia:
-  - un **candado** (retención): nadie puede borrar ni sobrescribir una copia
-    durante 35 días, ni siquiera con las claves del servidor;
+  - un **candado** (retención): en R2, nadie puede borrar ni sobrescribir una
+    copia durante 35 días, ni siquiera con las claves del servidor;
   - un **ciclo de vida**: el bucket borra solo las copias de más de 90 días.
 - `deploy/healthcheck.sh` avisa si la última subida comprobada tiene más de 30 horas.
 
@@ -49,7 +49,10 @@ cuenta de AWS no se lleva las copias. Incluye 10 GB gratis y no cobra por descar
    paso 5.
 5. En Amazon S3 se hace lo mismo con *Object Lock* (modo *compliance*, 35 días), una
    regla de ciclo de vida y un usuario IAM que sólo pueda hacer `s3:PutObject`,
-   `s3:GetObject` y `s3:ListBucket` en ese bucket.
+   `s3:GetObject` y `s3:ListBucket` en ese bucket. **Diferencia con R2:** S3 no
+   rechaza una escritura sobre una copia existente. Guarda una versión nueva y
+   conserva la anterior. Al restaurar en S3, usa la versión **más antigua** de cada
+   archivo.
 
 ## 3. La clave de cifrado (en el equipo del propietario)
 
@@ -114,6 +117,17 @@ El script comprueba lo siguiente:
 
 Debe terminar con `OFFSITE_VERIFY_OK`. Lo descifrado se borra al terminar.
 
+**¿Es la copia auténtica?** El servidor tiene las claves públicas y las del bucket.
+Un intruso en el servidor podría subir una copia falsa con una fecha nueva, y esa
+copia también se descifraría bien. `offsite_verify.sh` comprueba que una copia está
+entera, no quién la hizo. Por eso, después de un incidente:
+
+- restaura una copia de una fecha **anterior** al incidente;
+- si puedes, compara el sha256 de su manifiesto (`shasum -a 256 manifest-<fecha>.txt`)
+  con el `manifest_sha256=` que `offsite_backup.sh` escribió esa noche en
+  `backups/offsite_backup.log`. Sirve una copia de ese registro guardada fuera del
+  servidor.
+
 Para una restauración real, añade `--keep <carpeta>`. Los dos archivos quedan
 descifrados en esa carpeta, listos para `sh deploy/restore.sh` en el servidor nuevo.
 Bórralos después: llevan datos de clientes.
@@ -130,6 +144,8 @@ Bórralos después: llevan datos de clientes.
 - **La pérdida de la clave privada:** sin ella las copias no sirven. Por eso se
   guarda en dos sitios.
 - **Los datos de entre copias:** una copia diaria pierde, como mucho, lo de un día.
+- **Una copia falsa subida desde un servidor tomado:** se descifra bien. Restaura
+  una fecha anterior al incidente (§5).
 - **Una cuenta del proveedor tomada por otra persona,** después de que venza el
   candado. Por eso la cuenta del bucket necesita su propia contraseña y su propio
   segundo factor.
