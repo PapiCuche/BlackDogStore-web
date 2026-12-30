@@ -43,6 +43,12 @@ coverage/
 .env.production
 deploy/.env.production
 backups/
+# Off-site backup (SEC-OPEN-02): bucket keys, its settings and the public keys live on the server only.
+deploy/rclone.conf
+deploy/offsite.env
+deploy/offsite-recipients.txt
+deploy/*.new.*
+*.age
 # Stored files: service evidence photos and shop images. They are data, some of
 # it private, and must never be committed.
 backend/private-media/

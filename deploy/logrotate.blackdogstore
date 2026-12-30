@@ -24,6 +24,7 @@
 # que no esté en esta lista se queda fuera; uno que no se vigile y falte, se añade.
 
 /ruta/al/repositorio/backups/backup.log
+/ruta/al/repositorio/backups/offsite_backup.log
 /ruta/al/repositorio/backups/flushexpiredtokens.log
 /ruta/al/repositorio/backups/cleanup_storefront_images.log
 /ruta/al/repositorio/backups/send_pending_notifications.log

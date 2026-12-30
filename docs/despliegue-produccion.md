@@ -819,10 +819,12 @@ de una invitación, un IMEI o un documento escritos en un buscador.
 
 ### 6.2 Copia externa
 
-Una copia en el mismo servidor no protege si se pierde el servidor. Lleva la
-carpeta `backups/` a otro sitio (otro equipo o un almacenamiento de objetos), por
-ejemplo con `rclone` después de cada copia. Elegir el destino es decisión tuya; no
-está configurado.
+Una copia en el mismo servidor no protege si se pierde el servidor.
+`deploy/offsite_backup.sh` saca cada noche la última copia, cifrada con `age` para
+claves públicas post-cuánticas, a un bucket de otro proveedor. Después comprueba
+lo subido. El bucket lleva un candado para que nadie borre las copias: ni siquiera
+quien tenga las claves del servidor. El proveedor, la clave privada y la instalación
+los decide el propietario: [copia-externa.md](copia-externa.md).
 
 ### 6.3 Respaldo de los datos locales
 

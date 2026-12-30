@@ -32,6 +32,12 @@ C=docker compose -f docker-compose.prod.yml --env-file deploy/.env.production
 # Copia de seguridad: base de datos y archivos subidos. Cada noche.
 15 3 * * *   cd $REPO && mkdir -p backups && sh deploy/backup.sh >> backups/backup.log 2>&1
 
+# Copia EXTERNA cifrada de la copia de la noche (SEC-OPEN-02): docs/copia-externa.md.
+# PREPARADA: se instala quitando el `# ` sólo después de `sh deploy/offsite_configure.sh` y de
+# una primera `sh deploy/offsite_backup.sh` que termine con OFFSITE_DONE rc=0. Es idempotente:
+# la pasada de las 09:20 sólo sube algo si la de las 04:20 no pudo.
+# 20 4,9 * * * cd $REPO && mkdir -p backups && mkdir -p backups/.locks && { flock -n -E 75 $REPO/backups/.locks/bds-offsite-backup.lock sh deploy/offsite_backup.sh; echo "== offsite_backup $(date -Iseconds) rc=$?"; } >> backups/offsite_backup.log 2>&1
+
 # Sesiones caducadas. Cada noche, después de la copia.
 45 3 * * *   cd $REPO && mkdir -p backups && $C exec -T backend python manage.py flushexpiredtokens >> backups/flushexpiredtokens.log 2>&1
 
