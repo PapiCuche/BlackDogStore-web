@@ -3,6 +3,19 @@
 Este archivo no existía en el baseline. Se incorpora como entrada resumida a la
 documentación real, sin reemplazar su historial.
 
+## 2026-12-30 — SEC-OPEN-02: copia externa cifrada preparada (sin instalar)
+
+- `deploy/offsite_backup.sh`: cifra la copia de la noche con `age` (sólo claves públicas post-cuánticas `age1pq1…`),
+  la sube con `rclone`, vuelve a descargar y compara sha256, y sólo entonces anota `backups/OFFSITE_LAST_OK`. No borra
+  nada en el bucket: retención con candado (35 días) y ciclo de vida (90 días) del propio bucket.
+- `deploy/offsite_verify.sh` (equipo del propietario, con la clave privada), `deploy/offsite_install_tools.sh` (age
+  v1.4.0 y rclone v1.76.1 con sha256 fijados, sin sudo) y `deploy/offsite_configure.sh` (asistente; la clave del
+  bucket no se ve ni pasa por la línea de comandos).
+- `deploy/healthcheck.sh` avisa si la copia externa configurada tiene más de 30 horas; sin configurar, sólo una NOTA.
+- Línea de `crontab` preparada (04:20 y 09:20), comentada. Guía: [docs/copia-externa.md](docs/copia-externa.md).
+- Falta del propietario: crear el bucket (recomendado Cloudflare R2) con candado y ciclo de vida, generar la clave
+  `age-keygen -pq`, y el GO de instalación en prod-02.
+
 ## 2026-12-29 — R27 EN PRODUCCIÓN (`b74cb81c`, sin migraciones)
 
 - GO del propietario «GO despliegue R27 prod-02». Lanzado 19:54 Lima (intento 1), `D_DONE 2026-12-29T20:02:11-05:00

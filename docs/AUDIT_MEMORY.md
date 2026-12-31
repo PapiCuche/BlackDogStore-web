@@ -369,7 +369,7 @@ Detalle y reproducción: checkpoint «AUDIT F1» (sección 11).
 | ID | Sev. | Dominio | Símbolo | Reproducción |
 |---|---|---|---|---|
 | SEC-OPEN-01 | MEDIUM | AUTH | `v1_auth_views.py` | DECISIÓN PROPIETARIO: política de sesión del canal nativo para personal (auditoría 2026-12) |
-| SEC-OPEN-02 | MEDIUM | INFRA | `deploy/backup.sh` | DECISIÓN PROPIETARIO: copia externa cifrada y snapshots del servidor |
+| SEC-OPEN-02 | MEDIUM | INFRA | `deploy/backup.sh` | PREPARADO (copia externa cifrada `deploy/offsite_*.sh`, docs/copia-externa.md); falta bucket, clave y GO del propietario. Snapshots del servidor: decisión del propietario |
 | SEC-OPEN-03 | LOW | AUTH | — | PROPUESTA: MFA para Master y administradores de empresa |
 | SEC-OPEN-04 | LOW | FRONTEND | `frontend/next.config.ts` | PROPUESTA: CSP con `script-src` por nonce (primero en modo informe) |
 | SEC-OPEN-05 | LOW | INFRA | `docker-compose.prod.yml` | PROPUESTA: red interna para la base, `no-new-privileges`, `cap_drop`, límites de memoria |

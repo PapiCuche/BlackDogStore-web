@@ -15,6 +15,8 @@
 #     rechazadas, pagos esperando ni avisos de WhatsApp fallidos o atrasados
 #     (`python manage.py ops_status`);
 #   · la última copia de seguridad completa es reciente;
+#   · la copia externa cifrada (deploy/offsite_backup.sh) es reciente — sólo cuando
+#     está configurada (existe deploy/offsite.env); si no, una NOTA lo recuerda;
 #   · la pasada horaria de cotizaciones vencidas (`expire_sales_quotes`) corre y
 #     termina bien — sólo cuando su registro existe, es decir, desde que su línea
 #     del crontab está instalada;
@@ -31,6 +33,8 @@ MAX_AGE_HOURS="${BACKUP_MAX_AGE_HOURS:-26}"
 QUOTES_LOG="$DEST/expire_sales_quotes.log"
 QUOTES_MAX_AGE_MINUTES="${QUOTES_MAX_AGE_MINUTES:-120}"
 DISK_MAX_PERCENT="${DISK_MAX_PERCENT:-90}"
+OFFSITE_ENV="${OFFSITE_ENV:-deploy/offsite.env}"
+OFFSITE_MAX_AGE_HOURS="${OFFSITE_MAX_AGE_HOURS:-30}"
 # El valor puede venir entre comillas en el archivo de variables: Compose las quita, y aquí también.
 DOMAIN="${SITE_DOMAIN:-$(grep '^SITE_DOMAIN=' "$ENV_FILE" 2>/dev/null | cut -d= -f2- | tr -d "\"'\r ")}"
 CURL="${HEALTH_CURL:-curl -s --max-time 15}"
@@ -91,6 +95,17 @@ elif [ -n "$(find "$DEST/LAST_OK" -mmin +$((MAX_AGE_HOURS * 60)) 2>/dev/null)" ]
   bad "copia de seguridad: la última copia completa tiene más de $MAX_AGE_HOURS horas ($(cat "$DEST/LAST_OK"))"
 else
   ok "copia de seguridad ($(cat "$DEST/LAST_OK"))"
+fi
+
+# SEC-OPEN-02. La copia externa se mira desde que está configurada. Antes, una NOTA (no cuenta como aviso).
+if [ ! -f "$OFFSITE_ENV" ]; then
+  echo "NOTA  copia externa: no configurada (docs/copia-externa.md)"
+elif [ ! -f "$DEST/OFFSITE_LAST_OK" ]; then
+  bad "copia externa: configurada, pero ninguna subida comprobada todavía (sh deploy/offsite_backup.sh)"
+elif [ -n "$(find "$DEST/OFFSITE_LAST_OK" -mmin +$((OFFSITE_MAX_AGE_HOURS * 60)) 2>/dev/null)" ]; then
+  bad "copia externa: la última subida comprobada tiene más de $OFFSITE_MAX_AGE_HOURS horas ($(cat "$DEST/OFFSITE_LAST_OK")); ver backups/offsite_backup.log"
+else
+  ok "copia externa ($(cat "$DEST/OFFSITE_LAST_OK"))"
 fi
 
 # SALES-QUOTE-01. `expire_sales_quotes` corre cada hora y deja una línea por pasada en su registro; si termina bien,

@@ -111,6 +111,8 @@ class _Scripts(SimpleTestCase):
             # The disk of the machine running the tests is not what these tests are about: a developer's full disk
             # must not fail «everything is up». The disk check itself is pinned by its own test below.
             'DISK_MAX_PERCENT': '101',
+            # SEC-OPEN-02: a developer's own deploy/offsite.env must not change what these tests see.
+            'OFFSITE_ENV': str(self.work / 'offsite.env'),
         }
         env.update(extra)
         return subprocess.run(
